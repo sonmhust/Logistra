@@ -1,5 +1,6 @@
 #include "routing/cch_metric.h"
 #include <algorithm>
+#include <thread>
 #include <utility>
 
 void loadRespectingMetric(
@@ -30,54 +31,115 @@ void loadRespectingMetric(
     }
 }
 
+namespace {
+
+// Helper dùng chung cho cả bản serial và bản song song (đảm bảo kết quả giống nhau từng bit)
+inline void customizeSingleArc(const CCHTopology& topo, CCHMetric& metric, uint32_t a) {
+    uint32_t x = topo.up_tail[a];
+    uint32_t y = topo.up_head[a];
+
+    auto relaxTriangle = [&](uint32_t arc_zx, uint32_t arc_zy, uint32_t z) {
+        uint32_t cand_u = sat_add(metric.md[arc_zx], metric.mu[arc_zy]);
+        if (cand_u < metric.mu[a]) {
+            metric.mu[a] = cand_u;
+            metric.mid_u[a] = z;
+        }
+        uint32_t cand_d = sat_add(metric.md[arc_zy], metric.mu[arc_zx]);
+        if (cand_d < metric.md[a]) {
+            metric.md[a] = cand_d;
+            metric.mid_d[a] = z;
+        }
+    };
+
+    if (topo.level[x] < topo.level_threshold) {
+        uint32_t ts = topo.pre_tri_offsets[a];
+        uint32_t te = topo.pre_tri_offsets[a + 1];
+        for (uint32_t t = ts; t < te; ++t) {
+            const auto& tri = topo.pre_triangles[t];
+            relaxTriangle(tri.arc_zx, tri.arc_zy, topo.up_tail[tri.arc_zx]);
+        }
+    } else {
+        uint32_t ix = topo.down_offsets[x], ex = topo.down_offsets[x + 1];
+        uint32_t iy = topo.down_offsets[y], ey = topo.down_offsets[y + 1];
+        while (ix < ex && iy < ey) {
+            uint32_t zx = topo.down_entries[ix].tail;
+            uint32_t zy = topo.down_entries[iy].tail;
+            if (zx == zy) {
+                relaxTriangle(topo.down_entries[ix].arc_id,
+                              topo.down_entries[iy].arc_id,
+                              zx);
+                ++ix;
+                ++iy;
+            } else if (zx < zy) {
+                ++ix;
+            } else {
+                ++iy;
+            }
+        }
+    }
+}
+
+} // namespace
+
 void customizeBasic(const CCHTopology& topo, CCHMetric& metric) {
-    // Duyệt các cung a = (x, y) theo thứ tự rank tăng dần của x (bottom-up, Section 7.1)
     for (uint32_t a = 0; a < topo.num_arcs; ++a) {
-        uint32_t x = topo.up_tail[a];
-        uint32_t y = topo.up_head[a];
+        customizeSingleArc(topo, metric, a);
+    }
+}
 
-        auto relaxTriangle = [&](uint32_t arc_zx, uint32_t arc_zy, uint32_t z) {
-            // x -> z -> y (đi xuống x->z qua md[z,x], đi lên z->y qua mu[z,y])
-            uint32_t cand_u = sat_add(metric.md[arc_zx], metric.mu[arc_zy]);
-            if (cand_u < metric.mu[a]) {
-                metric.mu[a] = cand_u;
-                metric.mid_u[a] = z;
-            }
-            // y -> z -> x (đi xuống y->z qua md[z,y], đi lên z->x qua mu[z,x])
-            uint32_t cand_d = sat_add(metric.md[arc_zy], metric.mu[arc_zx]);
-            if (cand_d < metric.md[a]) {
-                metric.md[a] = cand_d;
-                metric.mid_d[a] = z;
-            }
-        };
+void customizeBasicParallel(const CCHTopology& topo, CCHMetric& metric, uint32_t num_threads) {
+    if (topo.num_arcs == 0) return;
+    if (num_threads == 0) {
+        num_threads = std::max(1u, std::thread::hardware_concurrency());
+    }
+    if (num_threads <= 1) {
+        customizeBasic(topo, metric);
+        return;
+    }
 
-        if (topo.level[x] < topo.level_threshold) {
-            // Nhánh Fast (Precomputed Lower Triangles)
-            uint32_t ts = topo.pre_tri_offsets[a];
-            uint32_t te = topo.pre_tri_offsets[a + 1];
-            for (uint32_t t = ts; t < te; ++t) {
-                const auto& tri = topo.pre_triangles[t];
-                relaxTriangle(tri.arc_zx, tri.arc_zy, topo.up_tail[tri.arc_zx]);
+    // Gom các cung theo level[x] (Section 7.4: các cung cùng level độc lập nhau hoàn toàn)
+    uint32_t max_lv = topo.max_level;
+    std::vector<uint32_t> level_offsets(max_lv + 2, 0);
+    for (uint32_t a = 0; a < topo.num_arcs; ++a) {
+        level_offsets[topo.level[topo.up_tail[a]] + 1]++;
+    }
+    for (uint32_t lv = 1; lv <= max_lv + 1; ++lv) {
+        level_offsets[lv] += level_offsets[lv - 1];
+    }
+
+    std::vector<uint32_t> level_arcs(topo.num_arcs);
+    std::vector<uint32_t> cur = level_offsets;
+    for (uint32_t a = 0; a < topo.num_arcs; ++a) {
+        uint32_t lv = topo.level[topo.up_tail[a]];
+        level_arcs[cur[lv]++] = a;
+    }
+
+    for (uint32_t lv = 0; lv <= max_lv; ++lv) {
+        uint32_t begin = level_offsets[lv];
+        uint32_t end   = level_offsets[lv + 1];
+        uint32_t count = end - begin;
+        if (count == 0) continue;
+
+        if (count < 2048) {
+            for (uint32_t i = begin; i < end; ++i) {
+                customizeSingleArc(topo, metric, level_arcs[i]);
             }
         } else {
-            // Nhánh Tiết kiệm RAM (On-the-fly giao N_d(x) ∩ N_d(y))
-            uint32_t ix = topo.down_offsets[x], ex = topo.down_offsets[x + 1];
-            uint32_t iy = topo.down_offsets[y], ey = topo.down_offsets[y + 1];
-            while (ix < ex && iy < ey) {
-                uint32_t zx = topo.down_entries[ix].tail;
-                uint32_t zy = topo.down_entries[iy].tail;
-                if (zx == zy) {
-                    relaxTriangle(topo.down_entries[ix].arc_id,
-                                  topo.down_entries[iy].arc_id,
-                                  zx);
-                    ++ix;
-                    ++iy;
-                } else if (zx < zy) {
-                    ++ix;
-                } else {
-                    ++iy;
-                }
+            uint32_t n_thr = std::min(num_threads, count / 1024);
+            std::vector<std::thread> workers;
+            workers.reserve(n_thr);
+            uint32_t chunk = (count + n_thr - 1) / n_thr;
+            for (uint32_t t = 0; t < n_thr; ++t) {
+                uint32_t s = begin + t * chunk;
+                uint32_t e = std::min(end, s + chunk);
+                if (s >= e) break;
+                workers.emplace_back([&, s, e]() {
+                    for (uint32_t i = s; i < e; ++i) {
+                        customizeSingleArc(topo, metric, level_arcs[i]);
+                    }
+                });
             }
+            for (auto& w : workers) w.join();
         }
     }
 }

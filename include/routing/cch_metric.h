@@ -46,6 +46,11 @@ void loadRespectingMetric(
 // - level[x] >= level_threshold: giao N_d(x) ∩ N_d(y) on-the-fly
 void customizeBasic(const CCHTopology& topo, CCHMetric& metric);
 
+// Phiên bản song song theo từng DAG level (Section 7.4, 1402.0402v5):
+// Các cung cùng level[x] hoàn toàn độc lập, không cần lock hay atomic.
+// num_threads = 0 -> tự động dùng hardware_concurrency().
+void customizeBasicParallel(const CCHTopology& topo, CCHMetric& metric, uint32_t num_threads = 0);
+
 // Perfect Customization (Section 7.2 & 7.5) + tùy chọn tỉa cung thừa (Perfect Witness Search, Section 7.3)
 // Yêu cầu metric đã chạy customizeBasic() trước đó.
 void customizePerfect(const CCHTopology& topo, CCHMetric& metric, bool prune_redundant_arcs = true);

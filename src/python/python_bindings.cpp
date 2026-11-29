@@ -7,6 +7,7 @@
 #include "snap_tree.h"
 #include "address_parser.h"
 #include "routing.h"   // also declares snapNearestCached
+#include "routing/cch_endpoints.h"
 
 namespace py = pybind11;
 
@@ -116,6 +117,43 @@ PYBIND11_MODULE(routing_engine, m) {
           py::arg("snap_from"),
           py::arg("snap_to"),
           py::arg("transport_mode") = 0x01);
+
+    // ─── P3: CCH Engine Context & Dynamic Metric Store ─────────────────────────
+    py::class_<CCHEngineContext, std::shared_ptr<CCHEngineContext>>(m, "CCHEngineContext")
+        .def(py::init<>())
+        .def_readonly("center_lat", &CCHEngineContext::center_lat)
+        .def_readonly("center_lon", &CCHEngineContext::center_lon)
+        .def("metric_version", [](const CCHEngineContext& ctx) {
+            auto s = ctx.store.acquire();
+            return s ? s->version : 0ULL;
+        })
+        .def("metric_source", [](const CCHEngineContext& ctx) {
+            auto s = ctx.store.acquire();
+            return s ? s->source : std::string("none");
+        })
+        .def("metric_created_unix_ms", [](const CCHEngineContext& ctx) {
+            auto s = ctx.store.acquire();
+            return s ? s->created_unix_ms : 0LL;
+        });
+
+    py::class_<CCHRouteResult>(m, "CCHRouteResult")
+        .def_readonly("valid", &CCHRouteResult::valid)
+        .def_readonly("distance_m", &CCHRouteResult::distance_m)
+        .def_readonly("time_s", &CCHRouteResult::time_s)
+        .def_readonly("metric_version", &CCHRouteResult::metric_version)
+        .def_readonly("path_coords", &CCHRouteResult::path_coords)
+        .def_readonly("path_nodes", &CCHRouteResult::path_nodes);
+
+    m.def("load_cch_context", &loadCCHContext, "Load CCH topology and metric into CCHEngineContext",
+          py::arg("ctx"), py::arg("topo_path"), py::arg("metric_path"));
+
+    m.def("snap_nearest_cch_cached", &snapNearestCCHCached,
+          "Snap GPS point to nearest edge using CCHEngineContext coordinates + sharded cache",
+          py::arg("tree"), py::arg("ctx"), py::arg("lat"), py::arg("lon"));
+
+    m.def("find_shortest_path_cch_endpoints", &findShortestPathCCHEndpoints,
+          "Find shortest path between 2 snap endpoints using CCH + atomic MetricStore",
+          py::arg("ctx"), py::arg("snap_from"), py::arg("snap_to"));
 }
 
 // Cấu trúc sử dụng trong Python:
