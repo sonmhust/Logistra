@@ -149,17 +149,21 @@ def compute_route(lat_a: float, lon_a: float, lat_b: float, lon_b: float, mode: 
     if not graph or not snap:
         raise HTTPException(status_code=503, detail="Engine chưa sẵn sàng hoặc thiếu file data.")
 
-    snap_from = routing_engine.snap_nearest(snap, graph, lat_a, lon_a)
-    snap_to   = routing_engine.snap_nearest(snap, graph, lat_b, lon_b)
+    # P1.5 (D4 fix): sử dụng snap_nearest_cached (sharded LRU cache thread-safe)
+    snap_from = routing_engine.snap_nearest_cached(snap, graph, lat_a, lon_a)
+    snap_to   = routing_engine.snap_nearest_cached(snap, graph, lat_b, lon_b)
 
     if not snap_from.valid or not snap_to.valid:
         raise HTTPException(status_code=400, detail="Toạ độ không nằm trên bản đồ hoặc quá xa đường đi.")
 
-    # Dùng node gần điểm chiếu nhất thay vì luôn dùng edge_u
-    start_node = pick_node(snap_from)
-    end_node   = pick_node(snap_to)
-
-    route = routing_engine.find_shortest_path_ch(graph, start_node, end_node, mode)
+    # P1.4 (D5 fix): Tìm đường chính xác qua 2 đầu mút + offset cost + xử lý cùng cạnh
+    if hasattr(routing_engine, "find_shortest_path_ch_endpoints"):
+        route = routing_engine.find_shortest_path_ch_endpoints(graph, snap_from, snap_to, mode)
+    else:
+        # Fallback an toàn nếu chạy với binding cũ
+        start_node = pick_node(snap_from)
+        end_node   = pick_node(snap_to)
+        route = routing_engine.find_shortest_path_ch(graph, start_node, end_node, mode)
 
     if not route.valid:
         raise HTTPException(status_code=404, detail="Không tìm thấy đường đi giữa 2 điểm.")
@@ -172,8 +176,18 @@ def compute_route(lat_a: float, lon_a: float, lat_b: float, lon_b: float, mode: 
         "time_min": round(route.time_s / 60.0, 2),
         "path_coords": route.path_coords,
         # Tọa độ snap thực tế để frontend hiển thị (debug)
-        "snap_from": {"lat": snap_from.proj_lat, "lon": snap_from.proj_lon, "dist_m": round(snap_from.dist_m, 1)},
-        "snap_to":   {"lat": snap_to.proj_lat,   "lon": snap_to.proj_lon,   "dist_m": round(snap_to.dist_m, 1)},
+        "snap_from": {
+            "lat": snap_from.proj_lat,
+            "lon": snap_from.proj_lon,
+            "dist_m": round(snap_from.dist_m, 1),
+            "t": round(snap_from.t, 4)
+        },
+        "snap_to": {
+            "lat": snap_to.proj_lat,
+            "lon": snap_to.proj_lon,
+            "dist_m": round(snap_to.dist_m, 1),
+            "t": round(snap_to.t, 4)
+        },
     }
 
 
@@ -229,12 +243,17 @@ def search_poi(q: str, limit: int = 10):
 
 @app.get("/health")
 def health():
+    snap_stats = {"hits": 0, "misses": 0}
+    if hasattr(routing_engine, "get_snap_cache_stats"):
+        s = routing_engine.get_snap_cache_stats()
+        snap_stats = {"hits": s.hits, "misses": s.misses}
     return {
         "status": "ok",
         "graph_loaded": graph is not None,
         "snap_loaded": snap is not None,
         "geocoder_loaded": geocoder is not None,
         "redis_connected": cache is not None,
+        "snap_cache": snap_stats,
     }
 
 

@@ -89,6 +89,12 @@ PYBIND11_MODULE(routing_engine, m) {
         return snapNearestCached(tree, graph, lat, lon);
     }, "Snap GPS point to nearest edge, with LRU cache (64 entries, ~1.1m key precision)");
 
+    py::class_<SnapCacheStats>(m, "SnapCacheStats")
+        .def_readonly("hits", &SnapCacheStats::hits)
+        .def_readonly("misses", &SnapCacheStats::misses);
+
+    m.def("get_snap_cache_stats", &getSnapCacheStats, "Get thread-safe ShardedSnapCache hit/miss stats");
+
     // Đăng ký class RouteResult để lưu kết quả tìm đường
     py::class_<RouteResult>(m, "RouteResult")
         .def_readonly("valid", &RouteResult::valid)           // cờ kiểm tra tìm thấy đường hay không
@@ -103,6 +109,13 @@ PYBIND11_MODULE(routing_engine, m) {
           py::arg("source"),
           py::arg("target"),
           py::arg("transport_mode") = 0x01); // Mặc định MODE_CAR = 0x01
+
+    // P1.4: Đăng ký hàm find_shortest_path_ch_endpoints (2 đầu mút + cùng cạnh)
+    m.def("find_shortest_path_ch_endpoints", &findShortestPathCHEndpoints, "Find shortest path between 2 snap endpoints",
+          py::arg("graph"),
+          py::arg("snap_from"),
+          py::arg("snap_to"),
+          py::arg("transport_mode") = 0x01);
 }
 
 // Cấu trúc sử dụng trong Python:

@@ -4,6 +4,7 @@
 #include <iostream>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 
 void buildGraph(CHGraph& graph, const ParsedData& data) {
     auto t0 = std::chrono::steady_clock::now();
@@ -45,17 +46,24 @@ void buildGraph(CHGraph& graph, const ParsedData& data) {
 
             double dist_m = haversine(graph.lat[u], graph.lon[u],
                                       graph.lat[v], graph.lon[v]);
-            float time_s = static_cast<float>(dist_m * 3.6 / speed_kmh);
+            // P1.2: trọng số lưu dạng uint32_t DECISECONDS
+            // w_ds = max(1, round(dist_m * 36.0 / speed_kmh))
+            // = max(1, round(dist_m / (speed_kmh / 3.6) * 10))
+            // = max(1, round(thời_gian_giây * 10))
+            uint32_t weight_ds = static_cast<uint32_t>(
+                std::max(1.0, std::round(dist_m * 36.0 / speed_kmh)));
+            // Giới hạn không vượt W_INF (phòng tránh tràn số)
+            if (weight_ds > W_INF) weight_ds = W_INF;
 
             // Forward edge u -> v
-            graph.addFwdEdge(u, v, time_s, NO_SHORTCUT, mode);
-            graph.addBwdEdge(v, u, time_s, NO_SHORTCUT, mode);
+            graph.addFwdEdge(u, v, weight_ds, NO_SHORTCUT, mode);
+            graph.addBwdEdge(v, u, weight_ds, NO_SHORTCUT, mode);
             edge_count++;
 
             // Reverse edge if not oneway
             if (!way.oneway) {
-                graph.addFwdEdge(v, u, time_s, NO_SHORTCUT, mode);
-                graph.addBwdEdge(u, v, time_s, NO_SHORTCUT, mode);
+                graph.addFwdEdge(v, u, weight_ds, NO_SHORTCUT, mode);
+                graph.addBwdEdge(u, v, weight_ds, NO_SHORTCUT, mode);
                 edge_count++;
             }
         }

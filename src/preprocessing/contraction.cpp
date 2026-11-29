@@ -7,32 +7,32 @@
 #include <queue>
 #include <vector>
 
-static constexpr float INF_WEIGHT = std::numeric_limits<float>::max();
-static constexpr int WITNESS_HOP_LIMIT = 5;      
-static constexpr int WITNESS_SETTLE_LIMIT = 500;  
+// P1.2: dùng W_INF và sat_add từ graph.h (uint32_t deciseconds)
+static constexpr int WITNESS_HOP_LIMIT   = 5;
+static constexpr int WITNESS_SETTLE_LIMIT = 500;
 
 static bool witnessSearch(
     const CHGraph& graph,
     uint32_t source,
     uint32_t target,
-    float max_cost,
+    uint32_t max_cost,       // P1.2: uint32_t ds
     uint32_t excluded_node,
     uint8_t mode_filter,
-    std::vector<float>& dist,
+    std::vector<uint32_t>& dist,     // P1.2: uint32_t ds
     std::vector<uint32_t>& dist_gen,
     uint32_t& current_gen)
 {
     current_gen++;
 
     std::priority_queue<
-        std::pair<float, uint32_t>,
-        std::vector<std::pair<float, uint32_t>>,
-        std::greater<std::pair<float, uint32_t>>
+        std::pair<uint32_t, uint32_t>,
+        std::vector<std::pair<uint32_t, uint32_t>>,
+        std::greater<std::pair<uint32_t, uint32_t>>
     > pq;
 
-    dist[source] = 0.0f;
+    dist[source] = 0u;
     dist_gen[source] = current_gen;
-    pq.push({0.0f, source});
+    pq.push({0u, source});
 
     int settled = 0;
 
@@ -41,9 +41,9 @@ static bool witnessSearch(
         pq.pop();
 
         if (dist_gen[u] != current_gen || d > dist[u]) continue;
-        if (d > max_cost) break;  
+        if (d > max_cost) break;
 
-        if (u == target) return true;  
+        if (u == target) return true;
 
         settled++;
 
@@ -53,7 +53,7 @@ static bool witnessSearch(
             if (e.target == excluded_node) continue;
             if ((e.transport_mode & mode_filter) == 0) continue;
 
-            float new_dist = d + e.weight;
+            uint32_t new_dist = sat_add(d, e.weight_ds);
             if (new_dist > max_cost) continue;
 
             if (dist_gen[e.target] != current_gen || new_dist < dist[e.target]) {
@@ -64,7 +64,7 @@ static bool witnessSearch(
         }
     }
 
-    return false;  
+    return false;
 }
 
 struct ContractionResult {
@@ -77,7 +77,7 @@ static ContractionResult simulateContraction(
     const CHGraph& graph,
     uint32_t v,
     uint8_t mode_filter,
-    std::vector<float>& dist_buf,
+    std::vector<uint32_t>& dist_buf,  // P1.2: uint32_t ds
     std::vector<uint32_t>& gen_buf,
     uint32_t& gen_counter)
 {
@@ -103,7 +103,7 @@ static ContractionResult simulateContraction(
         if ((e_in.transport_mode & mode_filter) == 0) continue;
         
         uint32_t u = e_in.target;
-        float w_uv = e_in.weight;
+        uint32_t w_uv = e_in.weight_ds;  // P1.2
 
         for (uint32_t out_idx = graph.first_fwd[v]; out_idx != NO_EDGE; out_idx = graph.fwd_edges[out_idx].next) {
             const auto& e_out = graph.fwd_edges[out_idx];
@@ -113,8 +113,8 @@ static ContractionResult simulateContraction(
             uint32_t w = e_out.target;
             if (u == w) continue;
             
-            float w_vw = e_out.weight;
-            float shortcut_cost = w_uv + w_vw;
+            uint32_t w_vw = e_out.weight_ds;  // P1.2
+            uint32_t shortcut_cost = sat_add(w_uv, w_vw);  // P1.2: sat_add
 
             if (!witnessSearch(graph, u, w, shortcut_cost, v, mode_filter,
                               dist_buf, gen_buf, gen_counter)) {
@@ -160,7 +160,7 @@ void runContraction(CHGraph& graph, uint8_t transport_mode_filter) {
     }
     std::cout << "  Active nodes (with matching edges): " << active_nodes << "\n";
 
-    std::vector<float> dist_buf(graph.num_nodes, INF_WEIGHT);
+    std::vector<uint32_t> dist_buf(graph.num_nodes, W_INF);  // P1.2: W_INF uint32_t
     std::vector<uint32_t> gen_buf(graph.num_nodes, 0);
     uint32_t gen_counter = 0;
 
@@ -206,7 +206,7 @@ void runContraction(CHGraph& graph, uint8_t transport_mode_filter) {
             if ((e_in.transport_mode & transport_mode_filter) == 0) continue;
             
             uint32_t u = e_in.target;
-            float w_uv = e_in.weight;
+            uint32_t w_uv = e_in.weight_ds;  // P1.2
 
             for (uint32_t out_idx = graph.first_fwd[v]; out_idx != NO_EDGE; out_idx = graph.fwd_edges[out_idx].next) {
                 const auto& e_out = graph.fwd_edges[out_idx];
@@ -215,8 +215,8 @@ void runContraction(CHGraph& graph, uint8_t transport_mode_filter) {
                 
                 uint32_t w = e_out.target;
                 if (u == w) continue;
-                float w_vw = e_out.weight;
-                float shortcut_cost = w_uv + w_vw;
+                uint32_t w_vw = e_out.weight_ds;  // P1.2
+                uint32_t shortcut_cost = sat_add(w_uv, w_vw);  // P1.2: sat_add
 
                 if (!witnessSearch(graph, u, w, shortcut_cost, v, transport_mode_filter,
                                   dist_buf, gen_buf, gen_counter)) {

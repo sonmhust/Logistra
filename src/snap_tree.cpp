@@ -20,6 +20,10 @@
 #include <iostream>
 #include <chrono>
 
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
 // Internal helpers
 
 // Entry dùng khi build: đại diện cho 1 cạnh
@@ -33,37 +37,63 @@ static double clamp(double val, double lo, double hi) {
     return val < lo ? lo : (val > hi ? hi : val);
 }
 
-// Squared Euclidean distance trên lat/lon (dùng để prune, không ra kết quả)
-static double minDistSq(double qlat, double qlon, const STRNode& n) {
-    double dlat = clamp(qlat, n.min_lat, n.max_lat) - qlat;
-    double dlon = clamp(qlon, n.min_lon, n.max_lon) - qlon;
-    return dlat * dlat + dlon * dlon;
+// Lower-bound squared distance (m²) từ điểm Q tới BBox của node (dùng để prune an toàn).
+// Quy đổi sang mét với cos(max_abs_lat) và hệ số an toàn 0.995 để luôn <= haversine thực tế,
+// tránh lỗi prune nhầm tại vĩ độ cao (VD: Washington 47.6°N).
+static double minDistSqMeters(double qlat, double qlon, const STRNode& n) {
+    double clat = clamp(qlat, n.min_lat, n.max_lat);
+    double clon = clamp(qlon, n.min_lon, n.max_lon);
+    double dlat = clat - qlat;
+    double dlon = clon - qlon;
+    double max_abs_lat = std::max({std::fabs(qlat), std::fabs(n.min_lat), std::fabs(n.max_lat)});
+    double cos_lb = std::cos(std::min(89.9, max_abs_lat) * (M_PI / 180.0));
+    static constexpr double DEG_TO_M_LB = 111000.0 * 0.995;
+    double dy = dlat * DEG_TO_M_LB;
+    double dx = dlon * DEG_TO_M_LB * cos_lb;
+    return dx * dx + dy * dy;
 }
 
 // Chiếu điểm Q lên đoạn (U, V), trả về t ∈ [0,1] và tọa độ điểm chiếu
+// Dùng hệ tọa độ phẳng cục bộ (equirectangular) với hiệu chỉnh cos(lat)
+// để dot product có đơn vị nhất quán (mét).
+// lat_ref = trung bình vĩ độ của đoạn → cos(lat_ref) hiệu chỉnh kinh độ → mét.
 static void projectPointOnSegment(
     double qlat, double qlon,
     double ulat, double ulon,
     double vlat, double vlon,
     double& t_out, double& proj_lat, double& proj_lon)
 {
-    double dx = vlat - ulat;
-    double dy = vlon - ulon;
+    // Vĩ độ tham chiếu: trung bình đoạn (tránh sai số lớn khi đoạn dài)
+    static constexpr double DEG_TO_M_LAT = 111000.0; // 1 degree lat ≈ 111 km
+    double lat_ref = (ulat + vlat) * 0.5;
+    double cos_lat = std::cos(lat_ref * (M_PI / 180.0));
+
+    // Chuyển sang đơn vị mét (equirectangular xấp xỉ cục bộ)
+    double qy = qlat * DEG_TO_M_LAT;
+    double qx = qlon * DEG_TO_M_LAT * cos_lat;
+    double uy = ulat * DEG_TO_M_LAT;
+    double ux = ulon * DEG_TO_M_LAT * cos_lat;
+    double vy = vlat * DEG_TO_M_LAT;
+    double vx = vlon * DEG_TO_M_LAT * cos_lat;
+
+    double dx = vx - ux;
+    double dy = vy - uy;
     double len2 = dx * dx + dy * dy;
 
-    if (len2 < 1e-18) {
-        // Cạnh suy biến (u == v)
+    if (len2 < 1e-6) {
+        // Cạnh suy biến (u == v sau khi quy đổi mét)
         t_out = 0.0;
         proj_lat = ulat;
         proj_lon = ulon;
         return;
     }
 
-    double t = ((qlat - ulat) * dx + (qlon - ulon) * dy) / len2;
+    double t = ((qx - ux) * dx + (qy - uy) * dy) / len2;
     t = clamp(t, 0.0, 1.0);
 
-    proj_lat = ulat + t * dx;
-    proj_lon = ulon + t * dy;
+    // Điểm chiếu trả về theo lat/lon gốc (nội suy tuyến tính)
+    proj_lat = ulat + t * (vlat - ulat);
+    proj_lon = ulon + t * (vlon - ulon);
     t_out    = t;
 }
 
@@ -245,143 +275,6 @@ SnapTree buildSnapTreeQuery(const CHGraphQuery& graph, int leaf_capacity) {
     return tree;
 }
 
-#pragma pack(push, 1)
-struct FileHeaderV2 {
-    uint32_t magic;
-    uint32_t version;
-    uint32_t num_nodes;
-    uint32_t num_fwd_edges;
-    uint32_t num_bwd_edges;
-};
-struct SerNodeV2 {
-    double lat;
-    double lon;
-    int32_t rank;
-    uint32_t fwd_offset;  
-    uint32_t bwd_offset;  
-};
-#pragma pack(pop)
-
-SnapTree buildSnapTreeFromFile(const std::string& filepath, int leaf_capacity) {
-    auto t0 = std::chrono::steady_clock::now();
-    std::cout << "=== Building SnapTree directly from file (Low RAM mode) ===\n";
-
-    FILE* f = fopen(filepath.c_str(), "rb");
-    if (!f) {
-        std::cerr << "  ERROR: Cannot open " << filepath << "\n";
-        return {};
-    }
-
-    FileHeaderV2 header;
-    if (fread(&header, sizeof(header), 1, f) != 1) {
-        fclose(f); return {};
-    }
-    
-    uint32_t n = header.num_nodes;
-    std::cout << "  Reading " << n << " nodes...\n";
-
-    std::vector<double> lats(n);
-    std::vector<double> lons(n);
-    std::vector<uint32_t> fwd_offsets(n + 1);
-    std::vector<uint32_t> bwd_offsets(n + 1);
-
-    std::vector<SerNodeV2> ser_nodes(n + 1);
-    fread(ser_nodes.data(), sizeof(SerNodeV2), n + 1, f);
-    
-    for (uint32_t i = 0; i < n; i++) {
-        lats[i] = ser_nodes[i].lat;
-        lons[i] = ser_nodes[i].lon;
-    }
-    for (uint32_t i = 0; i <= n; i++) {
-        fwd_offsets[i] = ser_nodes[i].fwd_offset;
-        bwd_offsets[i] = ser_nodes[i].bwd_offset;
-    }
-    
-    uint64_t offset_fwd_hot = sizeof(FileHeaderV2) + (n + 1) * sizeof(SerNodeV2);
-    uint64_t offset_fwd_cold = offset_fwd_hot + header.num_fwd_edges * sizeof(HotEdge);
-
-    FILE* f_hot = fopen(filepath.c_str(), "rb");
-    FILE* f_cold = fopen(filepath.c_str(), "rb");
-    
-    fseek64(f_hot, offset_fwd_hot, SEEK_SET);
-    fseek64(f_cold, offset_fwd_cold, SEEK_SET);
-
-    std::cout << "  Streaming " << header.num_fwd_edges << " forward edges...\n";
-    std::vector<EdgeEntry> entries;
-    // We know from a previous run that there are exactly 88083243 non-shortcut edges.
-    // Reserve enough memory (100M) to prevent vector reallocation (which causes OOM).
-    entries.reserve(100000000);
-
-    const int BATCH = 1000000;
-    std::vector<HotEdge> hot_batch(BATCH);
-    std::vector<ColdEdge> cold_batch(BATCH);
-
-    uint32_t edges_read = 0;
-    uint32_t current_u = 0;
-
-    while (edges_read < header.num_fwd_edges) {
-        uint32_t to_read = std::min((uint32_t)BATCH, header.num_fwd_edges - edges_read);
-        fread(hot_batch.data(), sizeof(HotEdge), to_read, f_hot);
-        fread(cold_batch.data(), sizeof(ColdEdge), to_read, f_cold);
-
-        for (uint32_t i = 0; i < to_read; i++) {
-            uint32_t global_idx = edges_read + i;
-            // Advance current_u if needed
-            while (current_u < n && global_idx >= fwd_offsets[current_u + 1]) {
-                current_u++;
-            }
-
-            if (cold_batch[i].mid_node == (uint32_t)-1) {
-                uint32_t v = hot_batch[i].target;
-                if (v < n) {
-                    double ulat = lats[current_u];
-                    double ulon = lons[current_u];
-                    double vlat = lats[v];
-                    double vlon = lons[v];
-
-                    EdgeEntry ee;
-                    ee.min_lat = std::min(ulat, vlat);
-                    ee.min_lon = std::min(ulon, vlon);
-                    ee.max_lat = std::max(ulat, vlat);
-                    ee.max_lon = std::max(ulon, vlon);
-                    ee.cx = (ulat + vlat) * 0.5;
-                    ee.cy = (ulon + vlon) * 0.5;
-                    ee.u  = current_u;
-                    ee.v  = v;
-                    entries.push_back(ee);
-                }
-            }
-        }
-        edges_read += to_read;
-        printf("Read %u edges, entries=%u\r", edges_read, (uint32_t)entries.size());
-        fflush(stdout);
-    }
-    printf("\n");
-
-    fclose(f_hot);
-    fclose(f_cold);
-    fclose(f);
-
-    std::cout << "  Filtering left " << entries.size() << " actual road segments (non-shortcuts)\n";
-
-    SnapTree tree;
-    if (entries.empty()) return tree;
-
-    // Free memory before recursive build
-    lats.clear(); lats.shrink_to_fit();
-    lons.clear(); lons.shrink_to_fit();
-    fwd_offsets.clear(); fwd_offsets.shrink_to_fit();
-
-    buildBottomUpSTR(entries, leaf_capacity, tree.nodes);
-    
-    auto t1 = std::chrono::steady_clock::now();
-    double total_sec = std::chrono::duration<double>(t1 - t0).count();
-    std::cout << "=== SnapTree built in " << total_sec << " seconds, " 
-              << tree.nodes.size() << " nodes created ===\n\n";
-
-    return tree;
-}
-
 // ---------------------------------------------------------
 // buildSnapTree
 // ---------------------------------------------------------
@@ -452,23 +345,20 @@ static SnapResult snapNearestImpl(const SnapTree& tree,
 
     if (tree.nodes.empty()) return best;
 
-    // Priority queue: {min_dist_sq, node_idx}
+    // Priority queue: {min_dist_sq_m, node_idx}
     using PQItem = std::pair<double, uint32_t>;
     std::priority_queue<PQItem, std::vector<PQItem>, std::greater<PQItem>> pq;
 
     // Push root (index 0)
-    double root_dist = minDistSq(qlat, qlon, tree.nodes[0]);
+    double root_dist = minDistSqMeters(qlat, qlon, tree.nodes[0]);
     pq.push({root_dist, 0});
 
     while (!pq.empty()) {
-        auto [dist_sq, idx] = pq.top();
+        auto [dist_sq_m, idx] = pq.top();
         pq.pop();
 
-        // Pruning: nếu dist đến bbox >= best, bỏ toàn bộ subtree
-        // best.dist_m tính bằng mét, dist_sq tính bằng degree²
-        // Xấp xỉ: 1 degree lat ≈ 111km → 1 degree² ≈ (111000)² m²
-        double best_sq_approx = (best.dist_m / 111000.0) * (best.dist_m / 111000.0);
-        if (dist_sq >= best_sq_approx && best.valid) continue;
+        // Pruning: nếu lower-bound dist_m² tới bbox >= best.dist_m², bỏ toàn bộ subtree
+        if (best.valid && dist_sq_m >= best.dist_m * best.dist_m) continue;
 
         const STRNode& node = tree.nodes[idx];
 
@@ -500,8 +390,10 @@ static SnapResult snapNearestImpl(const SnapTree& tree,
         } else {
             // Internal node: push tất cả children
             for (uint32_t c = childStart(node); c < childEnd(node); ++c) {
-                double cd = minDistSq(qlat, qlon, tree.nodes[c]);
-                pq.push({cd, c});
+                double cd = minDistSqMeters(qlat, qlon, tree.nodes[c]);
+                if (!best.valid || cd < best.dist_m * best.dist_m) {
+                    pq.push({cd, c});
+                }
             }
         }
     }
