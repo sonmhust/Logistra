@@ -521,24 +521,44 @@ function checkHealth() {
       if (data.redis_connected) parts.push('Redis OK');
       if (data.metric_version)  parts.push('v' + data.metric_version);
       txt.textContent = parts.length ? parts.join(' | ') : 'API online';
-      if (data.bounds && !boundsMaskLayer) {
-        var b = data.bounds;
-        var world = [[-85, -180], [-85, 180], [85, 180], [85, -180]];
-        var hole = [[b.min_lat, b.min_lon], [b.max_lat, b.min_lon], [b.max_lat, b.max_lon], [b.min_lat, b.max_lon]];
-        boundsMaskLayer = L.polygon([world, hole], {
-          color: '#c68a42',
-          weight: 1.5,
-          dashArray: '6,6',
-          fillColor: '#000000',
-          fillOpacity: 0.48,
-          interactive: false
-        }).addTo(map);
+      if (!boundsMaskLayer) {
+        loadCoverageMask(data.bounds);
       }
     })
     .catch(function() {
       dot.className = 'status-dot error';
       txt.textContent = 'API offline -- run docker-compose up';
     });
+}
+
+function loadCoverageMask(fallbackBounds) {
+  var world = [[-85, -180], [-85, 180], [85, 180], [85, -180]];
+  fetch(API_BASE + '/coverage')
+    .then(function(r) { return r.ok ? r.json() : null; })
+    .then(function(cov) {
+      if (boundsMaskLayer) return;
+      if (cov && cov.rings && cov.rings.length > 0) {
+        boundsMaskLayer = L.polygon([world].concat(cov.rings), {
+          color: '#c68a42',
+          weight: 1.5,
+          dashArray: '5,5',
+          fillColor: '#000000',
+          fillOpacity: 0.52,
+          fillRule: 'evenodd',
+          interactive: false
+        }).addTo(map);
+        return;
+      }
+      if (fallbackBounds) {
+        var b = fallbackBounds;
+        var hole = [[b.min_lat, b.min_lon], [b.max_lat, b.min_lon], [b.max_lat, b.max_lon], [b.min_lat, b.max_lon]];
+        boundsMaskLayer = L.polygon([world, hole], {
+          color: '#c68a42', weight: 1.5, dashArray: '6,6',
+          fillColor: '#000000', fillOpacity: 0.48, interactive: false
+        }).addTo(map);
+      }
+    })
+    .catch(function() {});
 }
 
 // Hide hint after first click

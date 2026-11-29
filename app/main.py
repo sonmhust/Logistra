@@ -21,6 +21,7 @@ import json
 import redis
 
 from app.batcher import SelfClockingBatcher, QueueFullError
+from app.coverage import build_or_load_coverage_mask
 from app.weather.provider import OpenMeteoProvider, FixtureProvider
 from app.weather.rules import WeatherRuleEngine
 
@@ -62,6 +63,7 @@ if os.path.isdir(STATIC_DIR):
 
 # Các biến toàn cục nạp lên RAM một lần duy nhất lúc startup
 cch_ctx = None
+coverage_data = None
 snap = None
 geocoder = None
 cache: redis.Redis = None
@@ -103,7 +105,7 @@ def _refresh_weather_internal(provider_mode: Optional[str] = None) -> dict:
 
 @app.on_event("startup")
 def load_data():
-    global cch_ctx, snap, geocoder, cache, weather_grid
+    global cch_ctx, snap, geocoder, cache, weather_grid, coverage_data
 
     # --- Kết nối Redis (Application Cache) ---
     redis_url = os.environ.get("REDIS_URL", "redis://localhost:6379")
@@ -146,6 +148,25 @@ def load_data():
     except Exception as e:
         print(f"[startup] Lỗi nạp snap tree: {e}")
         snap = None
+
+    # --- Nạp hoặc tính vùng phủ Largest-SCC thực tế (coverage_mask.json) ---
+    if cch_ctx is not None and snap is not None:
+        try:
+            cov_path = os.path.join(DATA_DIR, "coverage_mask.json")
+            coverage_data = build_or_load_coverage_mask(
+                routing_engine,
+                cch_ctx,
+                snap,
+                cov_path,
+                max_snap_dist_m=min(MAX_SNAP_DIST_M, 4800.0),
+            )
+            print(
+                f"[startup] Coverage mask ready: {coverage_data.get('active_cells', 0)} active cells, "
+                f"{len(coverage_data.get('rings', []))} rings"
+            )
+        except Exception as e:
+            print(f"[startup] Lỗi tạo coverage mask: {e}")
+            coverage_data = None
 
     # --- Mở kết nối GeocodingDB (SQLite, đọc từ ổ cứng khi cần) ---
     try:
@@ -494,6 +515,13 @@ def health():
         "largest_scc_nodes": getattr(cch_ctx, "largest_scc_nodes", 0) if cch_ctx else 0,
         "total_nodes": cch_ctx.num_nodes() if (cch_ctx and hasattr(cch_ctx, "num_nodes")) else 0,
     }
+
+
+@app.get("/coverage")
+def get_coverage():
+    if not coverage_data:
+        raise HTTPException(status_code=503, detail="Coverage mask chưa sẵn sàng.")
+    return coverage_data
 
 
 @app.get("/")
