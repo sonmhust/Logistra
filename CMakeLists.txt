@@ -50,6 +50,7 @@ pybind11_add_module(routing_engine
     src/routing/metric_manager.cpp
     src/routing/polyline.cpp
     src/routing/cch_batch.cpp
+    src/routing/cch_matrix.cpp
     src/routing/weather_grid.cpp
 )
 target_include_directories(routing_engine PRIVATE include)
@@ -62,4 +63,24 @@ target_link_libraries(routing_engine PRIVATE
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_unit.cpp")
     add_executable(test_unit tests/cpp/test_unit.cpp)
     target_include_directories(test_unit PRIVATE include)
+endif()
+
+# 6. Unit Tests cho CCH Dual-Channel Matrix (Phase 6.1-A)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_cch_matrix.cpp")
+    find_package(Threads REQUIRED)
+    add_executable(test_cch_matrix
+        tests/cpp/test_cch_matrix.cpp
+        src/routing/cch_matrix.cpp
+        src/routing/cch_endpoints.cpp
+        src/routing/cch_backend.cpp
+        src/routing/cch_customizer.cpp
+        src/routing/cch_topology.cpp
+        src/routing/cch_order.cpp
+        src/routing/cch_serializer.cpp
+        src/snap_tree.cpp
+        src/graph.cpp
+        src/serializer.cpp
+    )
+    target_include_directories(test_cch_matrix PRIVATE include)
+    target_link_libraries(test_cch_matrix PRIVATE ZLIB::ZLIB Threads::Threads)
 endif()

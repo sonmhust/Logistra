@@ -9,6 +9,7 @@
 #include "routing.h"   // also declares snapNearestCached
 #include "routing/cch_endpoints.h"
 #include "routing/cch_batch.h"
+#include "routing/cch_matrix.h"
 #include "routing/polyline.h"
 #include "routing/weather_grid.h"
 
@@ -241,6 +242,82 @@ PYBIND11_MODULE(routing_engine, m) {
         .def("num_cells", &WeatherGrid::numCells)
         .def("get_cell_id", &WeatherGrid::getCellId)
         .def("get_cell_bbox", &WeatherGrid::getCellBBox);
+
+    // ─── Phase 6.1-A: Dual-Channel CCH Matrix & Incremental Expansion ─────────
+    py::class_<MatrixStopInput>(m, "MatrixStopInput")
+        .def(py::init<>())
+        .def(py::init([](double lat, double lon) {
+            MatrixStopInput s; s.lat = lat; s.lon = lon; return s;
+        }), py::arg("lat"), py::arg("lon"))
+        .def_readwrite("lat", &MatrixStopInput::lat)
+        .def_readwrite("lon", &MatrixStopInput::lon);
+
+    py::class_<MatrixSnapMeta>(m, "MatrixSnapMeta")
+        .def(py::init<>())
+        .def_readonly("valid", &MatrixSnapMeta::valid)
+        .def_readonly("error_code", &MatrixSnapMeta::error_code)
+        .def_readonly("proj_lat", &MatrixSnapMeta::proj_lat)
+        .def_readonly("proj_lon", &MatrixSnapMeta::proj_lon)
+        .def_readonly("snap_dist_m", &MatrixSnapMeta::snap_dist_m)
+        .def_readonly("edge_u", &MatrixSnapMeta::edge_u)
+        .def_readonly("edge_v", &MatrixSnapMeta::edge_v)
+        .def_readonly("t", &MatrixSnapMeta::t);
+
+    py::class_<CCHMatrixResult>(m, "CCHMatrixResult")
+        .def(py::init<>())
+        .def_readwrite("n", &CCHMatrixResult::n)
+        .def_readwrite("metric_version", &CCHMatrixResult::metric_version)
+        .def_readwrite("valid", &CCHMatrixResult::valid)
+        .def_readwrite("recomputed_full", &CCHMatrixResult::recomputed_full)
+        .def_readwrite("stops", &CCHMatrixResult::stops)
+        .def_readwrite("time_s", &CCHMatrixResult::time_s)
+        .def_readwrite("dist_m", &CCHMatrixResult::dist_m)
+        .def_readwrite("reachable", &CCHMatrixResult::reachable)
+        .def_readwrite("compute_ms", &CCHMatrixResult::compute_ms);
+
+    m.def("compute_cch_matrix",
+          [](const CCHEngineContext& ctx, const SnapTree& tree,
+             const py::list& py_stops, uint32_t num_threads,
+             double max_snap_dist_m, bool use_base_metric) {
+              std::vector<MatrixStopInput> stops;
+              stops.reserve(py_stops.size());
+              for (const auto& obj : py_stops) {
+                  if (py::isinstance<MatrixStopInput>(obj)) {
+                      stops.push_back(obj.cast<MatrixStopInput>());
+                  } else {
+                      auto tup = obj.cast<std::pair<double, double>>();
+                      stops.push_back(MatrixStopInput{tup.first, tup.second});
+                  }
+              }
+              py::gil_scoped_release release;
+              return computeCCHMatrix(ctx, tree, stops, num_threads, max_snap_dist_m, use_base_metric);
+          },
+          "Compute N x N dual-channel (time_s, dist_m) CCH matrix (GIL released)",
+          py::arg("ctx"), py::arg("tree"), py::arg("stops"),
+          py::arg("num_threads") = 4, py::arg("max_snap_dist_m") = 5000.0,
+          py::arg("use_base_metric") = false);
+
+    m.def("expand_cch_matrix",
+          [](const CCHEngineContext& ctx, const SnapTree& tree,
+             const CCHMatrixResult& prev_matrix, const py::list& py_new_stops,
+             uint32_t num_threads, double max_snap_dist_m, bool use_base_metric) {
+              std::vector<MatrixStopInput> new_stops;
+              new_stops.reserve(py_new_stops.size());
+              for (const auto& obj : py_new_stops) {
+                  if (py::isinstance<MatrixStopInput>(obj)) {
+                      new_stops.push_back(obj.cast<MatrixStopInput>());
+                  } else {
+                      auto tup = obj.cast<std::pair<double, double>>();
+                      new_stops.push_back(MatrixStopInput{tup.first, tup.second});
+                  }
+              }
+              py::gil_scoped_release release;
+              return expandCCHMatrix(ctx, tree, prev_matrix, new_stops, num_threads, max_snap_dist_m, use_base_metric);
+          },
+          "Incrementally expand CCH matrix from N x N to (N+m) x (N+m) without recomputing old block (GIL released)",
+          py::arg("ctx"), py::arg("tree"), py::arg("prev_matrix"), py::arg("new_stops"),
+          py::arg("num_threads") = 4, py::arg("max_snap_dist_m") = 5000.0,
+          py::arg("use_base_metric") = false);
 }
 
 // Cấu trúc sử dụng trong Python:

@@ -1,5 +1,5 @@
 # pyrefly: ignore [missing-import]
-from fastapi import FastAPI, HTTPException, Header, Response
+from fastapi import FastAPI, File, Header, HTTPException, Query, Response, UploadFile
 # pyrefly: ignore [missing-import]
 from fastapi.staticfiles import StaticFiles
 # pyrefly: ignore [missing-import]
@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional, List
 import asyncio
+import base64
 import sys
 import os
 import json
@@ -22,6 +23,10 @@ import redis
 
 from app.batcher import SelfClockingBatcher, QueueFullError
 from app.coverage import build_or_load_coverage_mask, point_in_coverage
+from app.vrp.confirmation_store import DriverConfirmationStore
+from app.vrp.geocoder import WA5TierGeocoder, export_locations_resolved_xlsx
+from app.vrp.us_address import parse_us_address
+from app.vrp.xlsx_importer import import_vrp_workbook
 from app.weather.provider import OpenMeteoProvider, FixtureProvider
 from app.weather.rules import WeatherRuleEngine
 
@@ -30,6 +35,7 @@ ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
 DYNAMIC_METRIC = os.environ.get("DYNAMIC_METRIC", "1") != "0"
 BATCHING_ENABLED = os.environ.get("BATCHING", "1") != "0"
 ENGINE_THREADS = int(os.environ.get("ENGINE_THREADS", str(min(os.cpu_count() or 2, 2))))
+MATRIX_THREADS = int(os.environ.get("MATRIX_THREADS", str(min(os.cpu_count() or 4, 4))))
 MAX_SNAP_DIST_M = float(os.environ.get("MAX_SNAP_DIST_M", "5000.0"))
 MAX_INTERIOR_SNAP_DIST_M = float(os.environ.get("MAX_INTERIOR_SNAP_DIST_M", "30000.0"))
 
@@ -67,6 +73,8 @@ cch_ctx = None
 coverage_data = None
 snap = None
 geocoder = None
+vrp_confirm_store: Optional[DriverConfirmationStore] = None
+vrp_geocoder: Optional[WA5TierGeocoder] = None
 cache: redis.Redis = None
 admin_overrides: dict = {}
 next_override_id: int = 1
@@ -170,13 +178,32 @@ def load_data():
             coverage_data = None
 
     # --- Mở kết nối GeocodingDB (SQLite, đọc từ ổ cứng khi cần) ---
+    global vrp_confirm_store, vrp_geocoder
+    db_path = os.path.join(DATA_DIR, "database.sqlite")
     try:
-        db_path = os.path.join(DATA_DIR, "database.sqlite")
         geocoder = routing_engine.GeocodingDB(db_path)
         print(f"[startup] GeocodingDB connected: {db_path}")
     except Exception as e:
         print(f"[startup] Lỗi kết nối GeocodingDB: {e}")
         geocoder = None
+
+    # --- Khởi tạo SQLite WAL DriverConfirmationStore & 5-Tier WA Geocoder (Phase 6.1-A) ---
+    try:
+        conf_path = os.environ.get("CONFIRMED_DB_PATH", os.path.join(DATA_DIR, "locations_confirmed.sqlite"))
+        vrp_confirm_store = DriverConfirmationStore(conf_path)
+        vrp_geocoder = WA5TierGeocoder(
+            db_path=db_path,
+            confirmation_store=vrp_confirm_store,
+            routing_engine_mod=routing_engine,
+            cch_ctx=cch_ctx,
+            snap_tree=snap,
+            coverage_data=coverage_data,
+            max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
+        )
+        print(f"[startup] Phase 6.1-A 5-Tier Geocoder & WAL Store ready: {conf_path}")
+    except Exception as e:
+        print(f"[startup] Lỗi khởi tạo WA5TierGeocoder: {e}")
+        vrp_geocoder = None
 
 
 # ──────────────────────────────────────────────
@@ -496,6 +523,256 @@ def get_weather_cells():
 def refresh_weather(provider: Optional[str] = None, authorization: Optional[str] = Header(default=None)):
     _verify_admin(authorization)
     return _refresh_weather_internal(provider)
+
+
+from collections import OrderedDict
+import uuid
+
+matrix_sessions: "OrderedDict[str, object]" = OrderedDict()
+MAX_MATRIX_SESSIONS = 4
+
+
+class MatrixPoint(BaseModel):
+    lat: float
+    lon: float
+    id: Optional[str] = None
+
+
+class MatrixRequest(BaseModel):
+    points: List[MatrixPoint] = []
+    matrix_id: Optional[str] = None
+    new_points: List[MatrixPoint] = []
+    metric: str = "current"
+    flat: bool = False
+    store_session: bool = True
+
+
+def _serialize_matrix_result(mat, point_ids: List[Optional[str]], matrix_id: Optional[str], flat: bool) -> dict:
+    n = int(mat.n)
+    stops_out = []
+    for idx, sm in enumerate(mat.stops):
+        stops_out.append({
+            "index": idx,
+            "id": point_ids[idx] if idx < len(point_ids) else None,
+            "valid": bool(sm.valid),
+            "error_code": sm.error_code,
+            "proj_lat": round(sm.proj_lat, 6) if sm.valid else None,
+            "proj_lon": round(sm.proj_lon, 6) if sm.valid else None,
+            "snap_dist_m": round(sm.snap_dist_m, 1) if sm.valid else None,
+        })
+
+    if flat:
+        time_out = [None if r == 0 else round(t, 2) for r, t in zip(mat.reachable, mat.time_s)]
+        dist_out = [None if r == 0 else round(d, 2) for r, d in zip(mat.reachable, mat.dist_m)]
+    else:
+        time_out = []
+        dist_out = []
+        reach = mat.reachable
+        ts = mat.time_s
+        dm = mat.dist_m
+        for i in range(n):
+            base = i * n
+            time_out.append([None if reach[base + j] == 0 else round(ts[base + j], 2) for j in range(n)])
+            dist_out.append([None if reach[base + j] == 0 else round(dm[base + j], 2) for j in range(n)])
+
+    return {
+        "success": bool(mat.valid),
+        "matrix_id": matrix_id,
+        "n": n,
+        "metric_version": int(mat.metric_version),
+        "recomputed_full": bool(mat.recomputed_full),
+        "compute_ms": round(float(mat.compute_ms), 2),
+        "stops": stops_out,
+        "time_s": time_out,
+        "dist_m": dist_out,
+    }
+
+
+@app.post("/route/matrix", summary="Ma trận CCH 2 kênh (time_s, dist_m) & mở rộng động (N+m)x(N+m)")
+def compute_route_matrix(req: MatrixRequest, response: Response):
+    if not cch_ctx or not snap or not hasattr(routing_engine, "compute_cch_matrix"):
+        raise HTTPException(status_code=503, detail="CCH Matrix Engine chưa sẵn sàng.")
+    use_base = (req.metric == "base")
+
+    if req.matrix_id:
+        entry = matrix_sessions.get(req.matrix_id)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy matrix_id hoặc session đã hết hạn.")
+        prev_mat, prev_ids = entry
+        new_inputs = [routing_engine.MatrixStopInput(p.lat, p.lon) for p in req.new_points]
+        mat = routing_engine.expand_cch_matrix(
+            cch_ctx, snap, prev_mat, new_inputs, MATRIX_THREADS, MAX_INTERIOR_SNAP_DIST_M, use_base
+        )
+        all_ids = list(prev_ids) + [p.id for p in req.new_points]
+        mid = req.matrix_id
+        if req.store_session:
+            matrix_sessions.move_to_end(mid)
+            matrix_sessions[mid] = (mat, all_ids)
+    else:
+        if not req.points:
+            raise HTTPException(status_code=400, detail="Cần cung cấp danh sách points hoặc matrix_id.")
+        if len(req.points) > 2500:
+            raise HTTPException(status_code=400, detail="Số điểm vượt quá giới hạn an toàn (2500 điểm).")
+        inputs = [routing_engine.MatrixStopInput(p.lat, p.lon) for p in req.points]
+        mat = routing_engine.compute_cch_matrix(
+            cch_ctx, snap, inputs, MATRIX_THREADS, MAX_INTERIOR_SNAP_DIST_M, use_base
+        )
+        all_ids = [p.id for p in req.points]
+        mid = None
+        if req.store_session:
+            mid = uuid.uuid4().hex[:12]
+            matrix_sessions[mid] = (mat, all_ids)
+            while len(matrix_sessions) > MAX_MATRIX_SESSIONS:
+                matrix_sessions.popitem(last=False)
+
+    response.headers["X-Metric-Version"] = str(int(mat.metric_version))
+    response.headers["Cache-Control"] = "no-store"
+    return _serialize_matrix_result(mat, all_ids, mid, req.flat)
+
+
+class LocationConfirmReq(BaseModel):
+    lat: float
+    lon: float
+    driver_id: str = ""
+    vehicle_id: str = ""
+    notes: str = ""
+    house_number: str = ""
+    street: str = ""
+    city: str = ""
+    state: str = "WA"
+    zip_code: str = ""
+
+
+def _ensure_vrp_geocoder() -> WA5TierGeocoder:
+    global vrp_confirm_store, vrp_geocoder
+    if vrp_geocoder is None:
+        conf_path = os.environ.get("CONFIRMED_DB_PATH", os.path.join(DATA_DIR, "locations_confirmed.sqlite"))
+        if vrp_confirm_store is None:
+            vrp_confirm_store = DriverConfirmationStore(conf_path)
+        vrp_geocoder = WA5TierGeocoder(
+            db_path=os.path.join(DATA_DIR, "database.sqlite"),
+            confirmation_store=vrp_confirm_store,
+            routing_engine_mod=routing_engine,
+            cch_ctx=cch_ctx,
+            snap_tree=snap,
+            coverage_data=coverage_data,
+            max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
+        )
+    return vrp_geocoder
+
+
+@app.post("/vrp/import-xlsx", summary="Đọc & kiểm định XLSX 6 sheet + Geocoding 5 tầng Washington (Phase 6.1-A)")
+async def vrp_import_xlsx(
+    file: UploadFile = File(...),
+    require_order_items: bool = Query(default=True),
+    export_resolved: bool = Query(default=False),
+):
+    raw_bytes = await file.read()
+    imp = import_vrp_workbook(raw_bytes, require_order_items=require_order_items)
+    geo = _ensure_vrp_geocoder()
+    resolved = geo.resolve_batch(imp.locations) if imp.locations else []
+
+    tier_counts: dict = {}
+    needs_review_count = 0
+    rejected_count = 0
+    for loc in resolved:
+        t = loc.tier.value
+        tier_counts[t] = tier_counts.get(t, 0) + 1
+        if loc.needs_review:
+            needs_review_count += 1
+        if loc.rejected:
+            rejected_count += 1
+
+    out = {
+        "ok": imp.ok and rejected_count == 0,
+        "xlsx_valid": imp.ok,
+        "summary": imp.summary,
+        "issues": [iss.dict() for iss in imp.issues],
+        "geocoding_summary": {
+            "total": len(resolved),
+            "needs_review": needs_review_count,
+            "rejected": rejected_count,
+            "tiers": tier_counts,
+        },
+        "locations_resolved": [r.dict() for r in resolved],
+        "depots": [d.dict() for d in imp.depots],
+        "vehicles": [v.dict() for v in imp.vehicles],
+        "orders": [o.dict() for o in imp.orders],
+        "rules": imp.rules.dict(),
+    }
+    if export_resolved:
+        xlsx_bytes = export_locations_resolved_xlsx(resolved)
+        out["locations_resolved_xlsx_b64"] = base64.b64encode(xlsx_bytes).decode("ascii")
+    return out
+
+
+@app.post("/vrp/import-xlsx/download-resolved", summary="Xuất file Locations_resolved.xlsx để điều phối viên hiệu đính")
+async def vrp_download_resolved(file: UploadFile = File(...)):
+    raw_bytes = await file.read()
+    imp = import_vrp_workbook(raw_bytes, require_order_items=False)
+    geo = _ensure_vrp_geocoder()
+    resolved = geo.resolve_batch(imp.locations) if imp.locations else []
+    xlsx_bytes = export_locations_resolved_xlsx(resolved)
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="Locations_resolved.xlsx"'},
+    )
+
+
+@app.post("/vrp/locations/{location_id}/confirm", summary="Lưu tọa độ tài xế/điều phối xác nhận (Tầng 2 WAL)")
+def vrp_confirm_location(location_id: str, req: LocationConfirmReq):
+    geo = _ensure_vrp_geocoder()
+    ok, s_lat, s_lon, s_dist, reason = geo._snap_point(req.lat, req.lon)
+    if not ok:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Tọa độ xác nhận không nằm trong vùng phục vụ / không snap được ({reason}).",
+        )
+    canon = ""
+    if req.street or req.city or req.zip_code:
+        canon = parse_us_address(
+            house_number=req.house_number,
+            street=req.street,
+            city=req.city,
+            state=req.state,
+            zip_code=req.zip_code,
+        ).canonical_key
+    assert vrp_confirm_store is not None
+    rec = vrp_confirm_store.confirm(
+        location_id=location_id,
+        lat=req.lat,
+        lon=req.lon,
+        canonical_addr=canon,
+        snapped_lat=s_lat,
+        snapped_lon=s_lon,
+        snap_dist_m=s_dist,
+        driver_id=req.driver_id,
+        vehicle_id=req.vehicle_id,
+        notes=req.notes,
+    )
+    return {
+        "ok": True,
+        "location_id": rec.location_id,
+        "canonical_addr": rec.canonical_addr,
+        "lat": rec.lat,
+        "lon": rec.lon,
+        "snapped_lat": rec.snapped_lat,
+        "snapped_lon": rec.snapped_lon,
+        "snap_dist_m": rec.snap_dist_m,
+        "confirm_count": rec.confirm_count,
+        "updated_at": rec.updated_at,
+    }
+
+
+@app.get("/vrp/locations/{location_id}", summary="Xem tọa độ Tầng 2 đã xác nhận cho location_id")
+def vrp_get_confirmed_location(location_id: str):
+    _ensure_vrp_geocoder()
+    assert vrp_confirm_store is not None
+    rec = vrp_confirm_store.get_by_id(location_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail=f"Chưa có xác nhận thực tế cho '{location_id}'.")
+    return rec.__dict__
 
 
 @app.get("/health")
