@@ -164,9 +164,32 @@ void GeocodingDB::finalizeFTS() {
     std::cout << "  FTS5 index done.\n";
 }
 
+// sanitizeFTS5: loại bỏ ký tự đặc biệt gây lỗi FTS5 parser.
+// FTS5 dùng: " - * ( ) : ^ ~ để điều hướng query → phải escape/xóa.
+// Chiến lược: xóa toàn bộ các ký tự này, giữ lại chữ, số, khoảng trắng, dấu tiếng Việt.
+static std::string sanitizeFTS5(const std::string& input) {
+    std::string out;
+    out.reserve(input.size());
+    for (unsigned char c : input) {
+        // Xóa các ký tự đặc biệt của FTS5 syntax
+        // Giữ lại: chữ cái (kể cả UTF-8 multibyte), số, khoảng trắng
+        if (c == '"' || c == '-' || c == '*' || c == '(' || c == ')' ||
+            c == ':' || c == '^' || c == '~') {
+            out += ' '; // thay bằng khoảng trắng để không ảnh hưởng tokenization
+        } else {
+            out += static_cast<char>(c);
+        }
+    }
+    // Trim leading/trailing whitespace
+    size_t start = out.find_first_not_of(' ');
+    if (start == std::string::npos) return ""; // toàn khoảng trắng
+    size_t end = out.find_last_not_of(' ');
+    return out.substr(start, end - start + 1);
+}
+
 // searchPOI
 // Query FTS5 trên name_norm (không dấu), rank = bm25 × dist_weight
-// sử dụng full text search để tìm kiếm POI & trả về lat lon & nội suy tuyến tính dựa trên đầu vào 
+// sử dụng full text search để tìm kiếm POI & trả về lat lon & nội suy tuyến tính dựa trên đầu vào
 
 std::vector<SearchResult> GeocodingDB::searchPOI(
     const std::string& query_norm,
@@ -177,8 +200,12 @@ std::vector<SearchResult> GeocodingDB::searchPOI(
     std::vector<SearchResult> results;
     if (query_norm.empty()) return results;
 
+    // D7 fix: sanitize ký tự đặc biệt FTS5 trước khi build query
+    std::string safe_query = sanitizeFTS5(query_norm);
+    if (safe_query.empty()) return results; // query toàn ký tự đặc biệt → trả []
+
     // Xây FTS5 query: "token1* token2* ..."
-    std::istringstream iss(query_norm);
+    std::istringstream iss(safe_query);
     std::string tok, fts_query;
     while (iss >> tok) {
         if (!fts_query.empty()) fts_query += " ";

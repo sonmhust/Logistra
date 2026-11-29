@@ -55,9 +55,6 @@ SnapTree buildSnapTree(const CHGraph& graph, int leaf_capacity = 16);
 // Build tree from online query graph (filtering shortcuts)
 SnapTree buildSnapTreeQuery(const CHGraphQuery& graph, int leaf_capacity = 16);
 
-// Build tree from binary file directly to save RAM
-SnapTree buildSnapTreeFromFile(const std::string& filepath, int leaf_capacity = 16);
-
 // Tìm điểm trên cạnh gần nhất với (query_lat, query_lon).
 // Trả SnapResult.valid = false nếu tree rỗng.
 SnapResult snapNearest(const SnapTree& tree,

@@ -45,19 +45,32 @@ inline float getSpeedKmh(const std::string& highway_type) {
 }
 
 
-// Constants
-static constexpr uint32_t NO_SHORTCUT = std::numeric_limits<uint32_t>::max();
-static constexpr uint32_t NO_EDGE = std::numeric_limits<uint32_t>::max();
+// ─── Hằng số trọng số (P1.2 — integer metric) ───────────────────────────────
+// Trọng số lưu dưới dạng uint32_t DECISECONDS (0.1 giây).
+// w_ds = max(1, round(dist_m * 36.0 / speed_kmh))
+//       = max(1, round(dist_m / speed_m_per_s * 10))
+// Tuyến dài nhất hợp lý ~10 giờ = 360.000 ds << W_INF.
+// Dùng sat_add để tránh tràn số nguyên.
+static constexpr uint32_t W_INF    = 0x3FFFFFFFu;  // ~107 năm — sentinel "vô cực"
+static constexpr uint32_t NO_SHORTCUT = 0xFFFFFFFFu;
+static constexpr uint32_t NO_EDGE     = 0xFFFFFFFFu;
+
+// Cộng bão hòa: a + b không tràn W_INF
+inline uint32_t sat_add(uint32_t a, uint32_t b) {
+    return (a > W_INF - b) ? W_INF : a + b;
+}
+
+// Chuyển đổi giây ↔ deciseconds (cho API output)
+inline double ds_to_seconds(uint32_t ds) { return ds * 0.1; }
 
 
-// CH Edge for PREPROCESSING (Edge Pool linked list)
-
+// ─── CH Edge for PREPROCESSING (Edge Pool linked list) ───────────────────────
 struct CHEdge {
     uint32_t target;
-    float weight;
+    uint32_t weight_ds;    // P1.2: đơn vị deciseconds (thay float weight)
     uint32_t mid_node;
     uint8_t transport_mode;
-    uint32_t next;  // linked list pointer
+    uint32_t next;         // linked list pointer
 
     bool isShortcut() const {
         return mid_node != NO_SHORTCUT;
@@ -65,7 +78,7 @@ struct CHEdge {
 };
 
 
-// CH Graph for PREPROCESSING (Edge Pool)
+// ─── CH Graph for PREPROCESSING (Edge Pool) ──────────────────────────────────
 // Optimized for dynamic shortcut insertion during contraction.
 
 struct CHGraph {
@@ -97,15 +110,15 @@ struct CHGraph {
         osm_id.resize(n);
     }
 
-    void addFwdEdge(uint32_t u, uint32_t v, float weight, uint32_t mid, uint8_t mode) {
+    void addFwdEdge(uint32_t u, uint32_t v, uint32_t weight_ds, uint32_t mid, uint8_t mode) {
         uint32_t idx = static_cast<uint32_t>(fwd_edges.size());
-        fwd_edges.push_back({v, weight, mid, mode, first_fwd[u]});
+        fwd_edges.push_back({v, weight_ds, mid, mode, first_fwd[u]});
         first_fwd[u] = idx;
     }
 
-    void addBwdEdge(uint32_t u, uint32_t v, float weight, uint32_t mid, uint8_t mode) {
+    void addBwdEdge(uint32_t u, uint32_t v, uint32_t weight_ds, uint32_t mid, uint8_t mode) {
         uint32_t idx = static_cast<uint32_t>(bwd_edges.size());
-        bwd_edges.push_back({v, weight, mid, mode, first_bwd[u]});
+        bwd_edges.push_back({v, weight_ds, mid, mode, first_bwd[u]});
         first_bwd[u] = idx;
     }
 
@@ -121,14 +134,14 @@ struct CHGraph {
 };
 
 
-// SoA Edge structs for ONLINE QUERY (CSR layout)
+// ─── SoA Edge structs for ONLINE QUERY (CSR layout) ──────────────────────────
 // Optimized for Dijkstra cache performance.
 
 // HOT: touched every Dijkstra iteration
 #pragma pack(push, 1)
 struct HotEdge {
     uint32_t target;          // 4B
-    float weight;             // 4B
+    uint32_t weight_ds;       // 4B  P1.2: uint32_t deciseconds (thay float weight)
     uint8_t transport_mode;   // 1B
     uint8_t padding[3];       // 3B  → total 12 bytes aligned
 };
@@ -139,8 +152,8 @@ struct ColdEdge {
 };
 #pragma pack(pop)
 
-// CSR + SoA query graph (online server — loaded from hanoi_ch.bin v2)
-// File format: SerNodeHot(N+1)×12B → SerNodeCold(N)×16B → FwdHot/Cold → BwdHot/Cold
+// CSR + SoA query graph (online server — loaded from hanoi_ch.bin v3)
+// File format v3: SerNodeHot(N+1)×12B → SerNodeCold(N)×16B → FwdHot/Cold → BwdHot/Cold
 // In-memory layout: separate vectors → Dijkstra only touches rank[] + fwd/bwd_offset[]
 struct CHGraphQuery {
     uint32_t num_nodes = 0;
@@ -165,3 +178,4 @@ struct CHGraphQuery {
 
 struct ParsedData;
 void buildGraph(CHGraph& graph, const ParsedData& data);
+

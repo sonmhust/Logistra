@@ -40,9 +40,19 @@ pybind11_add_module(routing_engine
     src/snap_tree.cpp
     src/address_parser.cpp
     src/routing.cpp
+    src/routing/dijkstra_backend.cpp
+    src/routing/cch_order.cpp
+    src/routing/cch_topology.cpp
+    src/routing/cch_customizer.cpp
+    src/routing/cch_backend.cpp
+    src/routing/cch_serializer.cpp
 )
 target_include_directories(routing_engine PRIVATE include)
 target_link_libraries(routing_engine PRIVATE
     ZLIB::ZLIB
     ${SQLITE3_LIB}
 )
+
+# 5. Unit Tests target (P1)
+add_executable(test_unit tests/cpp/test_unit.cpp)
+target_include_directories(test_unit PRIVATE include)

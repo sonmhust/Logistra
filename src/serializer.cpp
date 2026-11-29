@@ -27,9 +27,10 @@
 #include <cstring>
 #include <chrono>
 #include <iostream>
+#include <cmath>
 
 static constexpr uint32_t MAGIC   = 0x43484752;  // "CHGR"
-static constexpr uint32_t VERSION = 1;
+static constexpr uint32_t VERSION = 2;           // P1.2: format v2 with uint32_t weight_ds
 
 #pragma pack(push, 1)
 
@@ -38,7 +39,7 @@ struct FileHeader {
     uint32_t num_nodes;
     uint32_t num_fwd_edges;
     uint32_t num_bwd_edges;
-    uint32_t version;    // = 1
+    uint32_t version;    // 1 or 2
 };  // = 20 bytes
 
 // HOT: read every Dijkstra relaxation — 5.3 nodes per 64B cache line
@@ -54,9 +55,18 @@ struct SerNodeCold {
     double lon;  // 8B
 };  // = 16B
 
-struct SerHotEdge {
+// Format v1 HotEdge (float weight in seconds)
+struct SerHotEdgeV1 {
     uint32_t target;
     float    weight;
+    uint8_t  transport_mode;
+    uint8_t  padding[3];
+};  // = 12 bytes
+
+// Format v2 HotEdge (uint32_t weight_ds in deciseconds, P1.2)
+struct SerHotEdgeV2 {
+    uint32_t target;
+    uint32_t weight_ds;
     uint8_t  transport_mode;
     uint8_t  padding[3];
 };  // = 12 bytes
@@ -68,17 +78,17 @@ struct SerColdEdge {
 #pragma pack(pop)
 
 // ============================================================
-// serializeGraph — write SoA CSR binary
+// serializeGraph — write SoA CSR binary (Format v2)
 // ============================================================
 void serializeGraph(const CHGraph& graph, const std::string& filepath) {
-    // v1 format: SerNodeHot(N+1) then SerNodeCold(N)
+    // v2 format: SerNodeHot(N+1) then SerNodeCold(N) + SerHotEdgeV2 (weight_ds)
     auto t0 = std::chrono::steady_clock::now();
 
     uint32_t n       = graph.num_nodes;
     uint32_t num_fwd = static_cast<uint32_t>(graph.fwd_edges.size());
     uint32_t num_bwd = static_cast<uint32_t>(graph.bwd_edges.size());
 
-    std::cout << "=== Serializing Graph ===\n";
+    std::cout << "=== Serializing Graph (Format v2 - Integer Deciseconds) ===\n";
     std::cout << "  Nodes:          " << n       << "\n";
     std::cout << "  Forward edges:  " << num_fwd << "\n";
     std::cout << "  Backward edges: " << num_bwd << "\n";
@@ -95,7 +105,7 @@ void serializeGraph(const CHGraph& graph, const std::string& filepath) {
     hdr.num_nodes     = n;
     hdr.num_fwd_edges = num_fwd;
     hdr.num_bwd_edges = num_bwd;
-    hdr.version       = VERSION;
+    hdr.version       = VERSION;  // 2
     fwrite(&hdr, sizeof(hdr), 1, f);
 
     // ── SerNodeHot (N+1): CSR offsets + sentinel ──────────────
@@ -119,36 +129,36 @@ void serializeGraph(const CHGraph& graph, const std::string& filepath) {
         fwrite(cold.data(), sizeof(SerNodeCold), n, f);
     }
 
-    // Forward edges: Hot block then Cold block
+    // Forward edges: Hot block (v2) then Cold block
     {
-        std::vector<SerHotEdge>  hot(num_fwd);
-        std::vector<SerColdEdge> cold(num_fwd);
+        std::vector<SerHotEdgeV2> hot(num_fwd);
+        std::vector<SerColdEdge>  cold(num_fwd);
         uint32_t idx = 0;
         for (uint32_t i = 0; i < n; i++)
             for (uint32_t e = graph.first_fwd[i]; e != NO_EDGE; e = graph.fwd_edges[e].next) {
                 const auto& ed = graph.fwd_edges[e];
-                hot[idx]  = {ed.target, ed.weight, ed.transport_mode, {0,0,0}};
+                hot[idx]  = {ed.target, ed.weight_ds, ed.transport_mode, {0,0,0}};
                 cold[idx] = {ed.mid_node};
                 idx++;
             }
-        fwrite(hot.data(),  sizeof(SerHotEdge),  num_fwd, f);
-        fwrite(cold.data(), sizeof(SerColdEdge), num_fwd, f);
+        fwrite(hot.data(),  sizeof(SerHotEdgeV2), num_fwd, f);
+        fwrite(cold.data(), sizeof(SerColdEdge),  num_fwd, f);
     }
 
-    // Backward edges: Hot block then Cold block
+    // Backward edges: Hot block (v2) then Cold block
     {
-        std::vector<SerHotEdge>  hot(num_bwd);
-        std::vector<SerColdEdge> cold(num_bwd);
+        std::vector<SerHotEdgeV2> hot(num_bwd);
+        std::vector<SerColdEdge>  cold(num_bwd);
         uint32_t idx = 0;
         for (uint32_t i = 0; i < n; i++)
             for (uint32_t e = graph.first_bwd[i]; e != NO_EDGE; e = graph.bwd_edges[e].next) {
                 const auto& ed = graph.bwd_edges[e];
-                hot[idx]  = {ed.target, ed.weight, ed.transport_mode, {0,0,0}};
+                hot[idx]  = {ed.target, ed.weight_ds, ed.transport_mode, {0,0,0}};
                 cold[idx] = {ed.mid_node};
                 idx++;
             }
-        fwrite(hot.data(),  sizeof(SerHotEdge),  num_bwd, f);
-        fwrite(cold.data(), sizeof(SerColdEdge), num_bwd, f);
+        fwrite(hot.data(),  sizeof(SerHotEdgeV2), num_bwd, f);
+        fwrite(cold.data(), sizeof(SerColdEdge),  num_bwd, f);
     }
 
     fclose(f);
@@ -185,9 +195,9 @@ bool loadGraphQuery(CHGraphQuery& graph, const std::string& filepath) {
         std::cerr << "  ERROR: Invalid magic (got 0x" << std::hex << hdr.magic << ")\n";
         fclose(f); return false;
     }
-    if (hdr.version != VERSION) {
+    if (hdr.version != 1 && hdr.version != 2) {
         std::cerr << "  ERROR: Unsupported version " << std::dec << hdr.version
-                  << " (expected " << VERSION << "). Rebuild hanoi_ch.bin.\n";
+                  << " (expected 1 or 2). Rebuild graph binary.\n";
         fclose(f); return false;
     }
 
@@ -199,9 +209,10 @@ bool loadGraphQuery(CHGraphQuery& graph, const std::string& filepath) {
     graph.lat.resize(n);
     graph.lon.resize(n);
 
-    std::cout << "  Nodes:          " << n                 << "\n";
-    std::cout << "  Forward edges:  " << hdr.num_fwd_edges << "\n";
-    std::cout << "  Backward edges: " << hdr.num_bwd_edges << "\n";
+    std::cout << "  Format version: " << hdr.version          << "\n";
+    std::cout << "  Nodes:          " << n                    << "\n";
+    std::cout << "  Forward edges:  " << hdr.num_fwd_edges    << "\n";
+    std::cout << "  Backward edges: " << hdr.num_bwd_edges    << "\n";
 
     // ── SerNodeHot (N+1) ─────────────────────────────────────
     {
@@ -229,13 +240,27 @@ bool loadGraphQuery(CHGraphQuery& graph, const std::string& filepath) {
     auto read_hot = [&](std::vector<HotEdge>& out, uint32_t count) -> bool {
         out.resize(count);
         if (count == 0) return true;
-        std::vector<SerHotEdge> tmp(count);
-        if (fread(tmp.data(), sizeof(SerHotEdge), count, f) != count) return false;
-        for (uint32_t i = 0; i < count; i++) {
-            out[i].target         = tmp[i].target;
-            out[i].weight         = tmp[i].weight;
-            out[i].transport_mode = tmp[i].transport_mode;
-            out[i].padding[0] = out[i].padding[1] = out[i].padding[2] = 0;
+
+        if (hdr.version == 1) {
+            // Backward compatibility: read float weight and convert to deciseconds
+            std::vector<SerHotEdgeV1> tmp(count);
+            if (fread(tmp.data(), sizeof(SerHotEdgeV1), count, f) != count) return false;
+            for (uint32_t i = 0; i < count; i++) {
+                out[i].target         = tmp[i].target;
+                out[i].weight_ds      = static_cast<uint32_t>(std::max(1.0f, std::round(tmp[i].weight * 10.0f)));
+                out[i].transport_mode = tmp[i].transport_mode;
+                out[i].padding[0] = out[i].padding[1] = out[i].padding[2] = 0;
+            }
+        } else {
+            // Version 2: direct uint32_t weight_ds
+            std::vector<SerHotEdgeV2> tmp(count);
+            if (fread(tmp.data(), sizeof(SerHotEdgeV2), count, f) != count) return false;
+            for (uint32_t i = 0; i < count; i++) {
+                out[i].target         = tmp[i].target;
+                out[i].weight_ds      = tmp[i].weight_ds;
+                out[i].transport_mode = tmp[i].transport_mode;
+                out[i].padding[0] = out[i].padding[1] = out[i].padding[2] = 0;
+            }
         }
         return true;
     };
@@ -276,7 +301,7 @@ bool loadGraphCoordinates(CHGraphQuery& graph, const std::string& filepath) {
 
     FileHeader hdr;
     if (fread(&hdr, sizeof(hdr), 1, f) != 1 || hdr.magic != MAGIC) { fclose(f); return false; }
-    if (hdr.version != VERSION) { fclose(f); return false; }
+    if (hdr.version != 1 && hdr.version != 2) { fclose(f); return false; }
 
     uint32_t n = hdr.num_nodes;
     graph.num_nodes = n;

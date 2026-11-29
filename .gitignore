@@ -40,8 +40,11 @@ compile_commands.json
 .env
 
 # Test directories
+/test
+/test/
 test/
 tests/
+/tests
 
 OptimizationTechnique.md
 structure.md
