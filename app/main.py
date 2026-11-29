@@ -21,7 +21,7 @@ import json
 import redis
 
 from app.batcher import SelfClockingBatcher, QueueFullError
-from app.coverage import build_or_load_coverage_mask
+from app.coverage import build_or_load_coverage_mask, point_in_coverage
 from app.weather.provider import OpenMeteoProvider, FixtureProvider
 from app.weather.rules import WeatherRuleEngine
 
@@ -31,6 +31,7 @@ DYNAMIC_METRIC = os.environ.get("DYNAMIC_METRIC", "1") != "0"
 BATCHING_ENABLED = os.environ.get("BATCHING", "1") != "0"
 ENGINE_THREADS = int(os.environ.get("ENGINE_THREADS", str(min(os.cpu_count() or 2, 2))))
 MAX_SNAP_DIST_M = float(os.environ.get("MAX_SNAP_DIST_M", "5000.0"))
+MAX_INTERIOR_SNAP_DIST_M = float(os.environ.get("MAX_INTERIOR_SNAP_DIST_M", "30000.0"))
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "build")))
 
@@ -213,7 +214,7 @@ batcher: Optional[SelfClockingBatcher] = None
 
 
 def _run_cch_batch(reqs: list) -> list:
-    return routing_engine.route_batch_cch(cch_ctx, snap, reqs, ENGINE_THREADS, MAX_SNAP_DIST_M)
+    return routing_engine.route_batch_cch(cch_ctx, snap, reqs, ENGINE_THREADS, MAX_INTERIOR_SNAP_DIST_M)
 
 
 def _format_batch_item(item, fmt: str, response: Optional[Response]) -> dict:
@@ -275,6 +276,10 @@ async def compute_route(
         if not cch_ctx.is_within_bounds(lat_a, lon_a) or not cch_ctx.is_within_bounds(lat_b, lon_b):
             raise HTTPException(status_code=400, detail="Toạ độ nằm ngoài phạm vi bản đồ phục vụ.")
 
+    rings = coverage_data.get("rings") if coverage_data else None
+    in_cov_a = point_in_coverage(lat_a, lon_a, rings) if rings else True
+    in_cov_b = point_in_coverage(lat_b, lon_b, rings) if rings else True
+
     if BATCHING_ENABLED and hasattr(routing_engine, "route_batch_cch"):
         if batcher is None:
             batcher = SelfClockingBatcher(_run_cch_batch, max_batch=64, max_queue=1024, deadline_s=2.0)
@@ -297,13 +302,18 @@ async def compute_route(
             )
         except asyncio.TimeoutError:
             raise HTTPException(status_code=504, detail="Hết thời gian chờ xử lý tuyến đường.")
+        if item.valid and ((not in_cov_a and item.snap_from_dist_m > MAX_SNAP_DIST_M) or
+                          (not in_cov_b and item.snap_to_dist_m > MAX_SNAP_DIST_M)):
+            raise HTTPException(status_code=400, detail="Toạ độ không hợp lệ (snap_too_far).")
         return _format_batch_item(item, fmt, response)
 
     # Fallback trực tiếp (khi BATCHING=0) — đã nhả GIL ở tầng C++
     snap_from = routing_engine.snap_nearest_cch_cached(snap, cch_ctx, lat_a, lon_a)
     snap_to   = routing_engine.snap_nearest_cch_cached(snap, cch_ctx, lat_b, lon_b)
 
-    if not snap_from.valid or not snap_to.valid or snap_from.dist_m > MAX_SNAP_DIST_M or snap_to.dist_m > MAX_SNAP_DIST_M:
+    limit_a = MAX_INTERIOR_SNAP_DIST_M if in_cov_a else MAX_SNAP_DIST_M
+    limit_b = MAX_INTERIOR_SNAP_DIST_M if in_cov_b else MAX_SNAP_DIST_M
+    if not snap_from.valid or not snap_to.valid or snap_from.dist_m > limit_a or snap_to.dist_m > limit_b:
         raise HTTPException(status_code=400, detail="Toạ độ không nằm trên bản đồ hoặc quá xa đường đi.")
 
     route = routing_engine.find_shortest_path_cch_endpoints(cch_ctx, snap_from, snap_to, use_base)

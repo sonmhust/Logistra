@@ -1,8 +1,67 @@
 import json
 import math
 import os
-from collections import defaultdict
+from collections import defaultdict, deque
 from typing import List, Tuple
+
+
+def _fill_interior_holes(grid: List[List[bool]]) -> int:
+    """Flood-fill False cells from the outer grid border; any unreachable False cell is an interior hole -> fill True."""
+    rows = len(grid)
+    cols = len(grid[0]) if rows > 0 else 0
+    if rows == 0 or cols == 0:
+        return 0
+
+    exterior = [[False] * cols for _ in range(rows)]
+    q = deque()
+
+    for r in range(rows):
+        for c in (0, cols - 1):
+            if not grid[r][c] and not exterior[r][c]:
+                exterior[r][c] = True
+                q.append((r, c))
+    for c in range(cols):
+        for r in (0, rows - 1):
+            if not grid[r][c] and not exterior[r][c]:
+                exterior[r][c] = True
+                q.append((r, c))
+
+    while q:
+        r, c = q.popleft()
+        for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < rows and 0 <= nc < cols and not grid[nr][nc] and not exterior[nr][nc]:
+                exterior[nr][nc] = True
+                q.append((nr, nc))
+
+    filled = 0
+    for r in range(rows):
+        for c in range(cols):
+            if not grid[r][c] and not exterior[r][c]:
+                grid[r][c] = True
+                filled += 1
+    return filled
+
+
+def point_in_ring(lat: float, lon: float, ring: List[List[float]]) -> bool:
+    inside = False
+    n = len(ring)
+    j = n - 1
+    for i in range(n):
+        yi, xi = ring[i]
+        yj, xj = ring[j]
+        if ((yi > lat) != (yj > lat)) and (lon < (xj - xi) * (lat - yi) / (yj - yi + 1e-15) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def point_in_coverage(lat: float, lon: float, rings: List[List[List[float]]]) -> bool:
+    cnt = 0
+    for r in rings:
+        if point_in_ring(lat, lon, r):
+            cnt += 1
+    return (cnt % 2) == 1
 
 
 def _trace_grid_rings(
@@ -108,7 +167,7 @@ def build_or_load_coverage_mask(
         try:
             with open(cache_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            if isinstance(data, dict) and data.get("rings"):
+            if isinstance(data, dict) and data.get("version") == 2 and data.get("rings"):
                 return data
         except Exception:
             pass
@@ -133,14 +192,18 @@ def build_or_load_coverage_mask(
             if ok:
                 active_cells += 1
 
+    filled_holes = _fill_interior_holes(grid)
+    active_cells += filled_holes
     rings = _trace_grid_rings(grid, min_lat, min_lon, step_lat, step_lon)
     payload = {
+        "version": 2,
         "max_snap_dist_m": max_snap_dist_m,
         "step_lat": step_lat,
         "step_lon": step_lon,
         "rows": rows,
         "cols": cols,
         "active_cells": active_cells,
+        "filled_interior_cells": filled_holes,
         "rings": rings,
     }
     try:
