@@ -1,0 +1,22 @@
+{
+  "scenario": "Seattle Downtown & I-5 Heavy Storm (Demo Fixture)",
+  "default_mm_h": 0.2,
+  "zones": [
+    {
+      "name": "Downtown Seattle / I-5 Corridor",
+      "min_lat": 47.55,
+      "max_lat": 47.66,
+      "min_lon": -122.38,
+      "max_lon": -122.28,
+      "mm_h": 35.0
+    },
+    {
+      "name": "Bellevue / I-405 Moderate Rain",
+      "min_lat": 47.56,
+      "max_lat": 47.65,
+      "min_lon": -122.24,
+      "max_lon": -122.14,
+      "mm_h": 6.0
+    }
+  ]
+}

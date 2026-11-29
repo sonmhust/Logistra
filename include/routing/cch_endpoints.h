@@ -18,6 +18,9 @@ struct CCHEngineContext {
     double min_lat = 0.0, max_lat = 0.0;
     double min_lon = 0.0, max_lon = 0.0;
     MetricStore store;
+    std::shared_ptr<const MetricSnapshot> base_snapshot; // Snapshot nền (khô) cho so sánh (P5.4)
+    std::vector<uint8_t> in_largest_scc; // Bitmask theo old_id: 1 nếu đỉnh thuộc Largest SCC của MODE_CAR
+    uint32_t largest_scc_nodes = 0;
     uint64_t topology_id = 1;
 
     // Lớp 1 kiểm tra vùng bản đồ phục vụ (Dynamic Bounding Box)
@@ -43,6 +46,21 @@ bool loadCCHContext(CCHEngineContext& ctx,
                     const std::string& topo_path,
                     const std::string& metric_path);
 
+// Tính Largest Strongly Connected Component (Iterative Tarjan) cho các cạnh MODE_CAR (< W_INF).
+// Trả về số đỉnh trong Largest SCC và ghi bitmask theo old_id vào out_in_largest_scc.
+uint32_t computeLargestSCC(const CCHTopology& topo,
+                           const CCHMetric& metric,
+                           std::vector<uint8_t>& out_in_largest_scc);
+
+// Lưu / nạp scc_mask.bin để tránh chạy lại Tarjan mỗi lần khởi động API
+bool saveSCCMask(const std::string& mask_path, uint32_t num_nodes,
+                 uint32_t largest_scc_nodes, const std::vector<uint8_t>& mask);
+bool loadSCCMask(const std::string& mask_path, uint32_t expected_num_nodes,
+                 uint32_t& out_largest_scc_nodes, std::vector<uint8_t>& out_mask);
+
+// Xóa cache snap CCH (hữu ích khi reload context hoặc chạy unit test)
+void clearCCHSnapCache();
+
 // Snap có cache dùng ShardedSnapCache trên tọa độ của CCHEngineContext
 SnapResult snapNearestCCHCached(const SnapTree& tree,
                                 const CCHEngineContext& ctx,
@@ -51,4 +69,5 @@ SnapResult snapNearestCCHCached(const SnapTree& tree,
 // Tìm đường giữa 2 điểm snap (xét 2 đầu mút + offset + trường hợp cùng cạnh) trên CCH
 CCHRouteResult findShortestPathCCHEndpoints(const CCHEngineContext& ctx,
                                             const SnapResult& snap_from,
-                                            const SnapResult& snap_to);
+                                            const SnapResult& snap_to,
+                                            bool use_base_metric = false);

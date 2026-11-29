@@ -1,0 +1,38 @@
+# Bảng hệ số tốc độ theo cường độ mưa (Phase 5 - Rule-based Baseline)
+# [Assumption] Toàn bộ hệ số dưới đây là giả định khởi điểm, chưa hiệu chỉnh bằng dữ liệu giao thông thực.
+# weather_time_mult = 1.0 / speed_mult (giới hạn [1.0, 5.0]); "closed" -> W_INF.
+
+thresholds_mm_h:
+  light: 0.1
+  moderate: 2.5
+  heavy: 7.6
+  extreme: 50.0
+
+hysteresis_cycles: 2
+stale_timeout_minutes: 60
+
+speed_multipliers:
+  motorway_trunk:
+    none: 1.00
+    light: 0.97
+    moderate: 0.92
+    heavy: 0.85
+    extreme: 0.75
+  primary_secondary:
+    none: 1.00
+    light: 0.95
+    moderate: 0.88
+    heavy: 0.78
+    extreme: 0.65
+  tertiary_residential:
+    none: 1.00
+    light: 0.95
+    moderate: 0.87
+    heavy: 0.75
+    extreme: 0.60
+  flood_prone:
+    none: 1.00
+    light: 1.00
+    moderate: 0.80
+    heavy: 0.40
+    extreme: closed

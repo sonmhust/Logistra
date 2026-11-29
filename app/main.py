@@ -21,6 +21,8 @@ import json
 import redis
 
 from app.batcher import SelfClockingBatcher, QueueFullError
+from app.weather.provider import OpenMeteoProvider, FixtureProvider
+from app.weather.rules import WeatherRuleEngine
 
 DATA_DIR = os.environ.get("DATA_DIR", "/app/data")
 ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
@@ -65,11 +67,43 @@ geocoder = None
 cache: redis.Redis = None
 admin_overrides: dict = {}
 next_override_id: int = 1
+weather_grid = None
+weather_engine = WeatherRuleEngine()
+WEATHER_FIXTURE_PATH = os.environ.get(
+    "WEATHER_FIXTURE",
+    os.path.join(os.path.dirname(__file__), "weather", "fixtures", "seattle_heavy_rain.json"),
+)
+WEATHER_PROVIDER_MODE = os.environ.get("WEATHER_PROVIDER", "openmeteo")
+
+
+def _refresh_weather_internal(provider_mode: Optional[str] = None) -> dict:
+    if weather_grid is None:
+        return {"ok": False, "reason": "weather_grid_not_ready"}
+    mode = provider_mode or WEATHER_PROVIDER_MODE
+    try:
+        if mode == "fixture":
+            prov = FixtureProvider(WEATHER_FIXTURE_PATH)
+        else:
+            prov = OpenMeteoProvider(timeout_s=5.0, max_retries=1)
+
+        # Lấy tối đa 150 ô quanh tâm để đảm bảo latency < 5s khi demo
+        n_cells = weather_grid.num_cells()
+        centers = []
+        for cid in range(min(n_cells, 150)):
+            b = weather_grid.get_cell_bbox(cid)
+            centers.append((cid, b.center_lat, b.center_lon))
+
+        mm_map = prov.fetch_precipitation(centers)
+        changed = weather_engine.update(mm_map)
+        return {"ok": True, "cells": len(mm_map), "changed": changed, "stale": False}
+    except Exception as exc:
+        weather_engine.check_stale()
+        return {"ok": False, "error": str(exc), "stale": weather_engine.stale}
 
 
 @app.on_event("startup")
 def load_data():
-    global cch_ctx, snap, geocoder, cache
+    global cch_ctx, snap, geocoder, cache, weather_grid
 
     # --- Kết nối Redis (Application Cache) ---
     redis_url = os.environ.get("REDIS_URL", "redis://localhost:6379")
@@ -93,6 +127,11 @@ def load_data():
         if not routing_engine.load_cch_context(cch_ctx, topo_path, metric_path):
             raise RuntimeError(f"Không thể nạp {topo_path} / {metric_path}")
         print(f"[startup] CCH loaded (version={cch_ctx.metric_version()}, center=({cch_ctx.center_lat:.4f}, {cch_ctx.center_lon:.4f}))")
+        if hasattr(routing_engine, "WeatherGrid"):
+            weather_grid = routing_engine.WeatherGrid.build(
+                cch_ctx.min_lat, cch_ctx.max_lat, cch_ctx.min_lon, cch_ctx.max_lon, 0.1
+            )
+            print(f"[startup] WeatherGrid built: {weather_grid.num_cells()} cells (0.1 deg)")
     except Exception as e:
         print(f"[startup] Lỗi nạp CCH: {e}")
         cch_ctx = None
@@ -203,8 +242,10 @@ async def compute_route(
     mode: int,
     fmt: str = "legacy",
     response: Optional[Response] = None,
+    metric: str = "current",
 ) -> dict:
     global batcher
+    use_base = (metric == "base")
     if not cch_ctx or not snap:
         raise HTTPException(status_code=503, detail="CCH Engine chưa sẵn sàng hoặc thiếu file data.")
 
@@ -224,6 +265,7 @@ async def compute_route(
         req_obj.mode = mode
         req_obj.include_polyline = (fmt == "polyline")
         req_obj.include_coords = (fmt != "polyline")
+        req_obj.use_base_metric = use_base
         try:
             item = await batcher.submit(req_obj)
         except QueueFullError:
@@ -243,7 +285,7 @@ async def compute_route(
     if not snap_from.valid or not snap_to.valid or snap_from.dist_m > MAX_SNAP_DIST_M or snap_to.dist_m > MAX_SNAP_DIST_M:
         raise HTTPException(status_code=400, detail="Toạ độ không nằm trên bản đồ hoặc quá xa đường đi.")
 
-    route = routing_engine.find_shortest_path_cch_endpoints(cch_ctx, snap_from, snap_to)
+    route = routing_engine.find_shortest_path_cch_endpoints(cch_ctx, snap_from, snap_to, use_base)
 
     if not route.valid:
         raise HTTPException(status_code=404, detail="Không tìm thấy đường đi giữa 2 điểm.")
@@ -290,8 +332,8 @@ class CoordsRouteRequest(BaseModel):
     mode: int = 1  # 1 = MODE_CAR
 
 @app.post("/route/coords", summary="Tìm đường từ toạ độ GPS")
-async def route_from_coords(req: CoordsRouteRequest, response: Response, format: str = "legacy"):
-    return await compute_route(req.lat_a, req.lon_a, req.lat_b, req.lon_b, req.mode, format, response)
+async def route_from_coords(req: CoordsRouteRequest, response: Response, format: str = "legacy", metric: str = "current"):
+    return await compute_route(req.lat_a, req.lon_a, req.lat_b, req.lon_b, req.mode, format, response, metric)
 
 
 # ──────────────────────────────────────────────
@@ -303,7 +345,7 @@ class PoiRouteRequest(BaseModel):
     mode: int = 1
 
 @app.post("/route/poi", summary="Tìm đường từ tên địa điểm (Geocoding + Routing)")
-async def route_from_poi(req: PoiRouteRequest, response: Response, format: str = "legacy"):
+async def route_from_poi(req: PoiRouteRequest, response: Response, format: str = "legacy", metric: str = "current"):
     origin = geocode_with_cache(req.from_poi)
     if not origin:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy địa điểm: '{req.from_poi}'")
@@ -312,7 +354,7 @@ async def route_from_poi(req: PoiRouteRequest, response: Response, format: str =
     if not destination:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy địa điểm: '{req.to_poi}'")
 
-    result = await compute_route(origin["lat"], origin["lon"], destination["lat"], destination["lon"], req.mode, format, response)
+    result = await compute_route(origin["lat"], origin["lon"], destination["lat"], destination["lon"], req.mode, format, response, metric)
     result["from"] = origin
     result["to"] = destination
     return result
@@ -412,12 +454,33 @@ def force_metric_rebuild(authorization: Optional[str] = Header(default=None)):
     return {"status": "scheduled", "version": cch_ctx.metric_version() if cch_ctx else 0}
 
 
+@app.get("/weather/cells", summary="GeoJSON lưới ô thời tiết & hệ số tốc độ (P5.4)")
+def get_weather_cells():
+    if weather_grid is None:
+        return {"type": "FeatureCollection", "features": []}
+    return weather_engine.to_geojson(weather_grid)
+
+
+@app.post("/admin/weather/refresh", summary="Cập nhật dữ liệu mưa ngay lập tức (OpenMeteo/Fixture)")
+def refresh_weather(provider: Optional[str] = None, authorization: Optional[str] = Header(default=None)):
+    _verify_admin(authorization)
+    return _refresh_weather_internal(provider)
+
+
 @app.get("/health")
 def health():
     snap_stats = {"hits": 0, "misses": 0}
     if hasattr(routing_engine, "get_snap_cache_stats"):
         s = routing_engine.get_snap_cache_stats()
         snap_stats = {"hits": s.hits, "misses": s.misses}
+    bounds = None
+    if cch_ctx is not None and hasattr(cch_ctx, "min_lat"):
+        bounds = {
+            "min_lat": cch_ctx.min_lat,
+            "max_lat": cch_ctx.max_lat,
+            "min_lon": cch_ctx.min_lon,
+            "max_lon": cch_ctx.max_lon,
+        }
     return {
         "status": "ok",
         "backend": "cch",
@@ -427,6 +490,9 @@ def health():
         "geocoder_loaded": geocoder is not None,
         "redis_connected": cache is not None,
         "snap_cache": snap_stats,
+        "bounds": bounds,
+        "largest_scc_nodes": getattr(cch_ctx, "largest_scc_nodes", 0) if cch_ctx else 0,
+        "total_nodes": cch_ctx.num_nodes() if (cch_ctx and hasattr(cch_ctx, "num_nodes")) else 0,
     }
 
 

@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SoosleMap — Routing Engine Hanoi</title>
-  <meta name="description" content="Demo routing in Hanoi using C++ Contraction Hierarchies Engine. Click the map to select start and end points." />
+  <title>SoosleMap — CCH Routing Engine (Washington)</title>
+  <meta name="description" content="CCH Routing Engine in Washington with Weather-aware Dynamic Metric. Click the map to select start and end points." />
 
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -154,7 +154,7 @@
         <div class="logo-icon">CH</div>
         <div>
           <div class="logo-text">SoosleMap</div>
-          <div class="logo-sub">21.03N 105.85E &nbsp;/&nbsp; C++ Contraction Hierarchies</div>
+          <div class="logo-sub">47.61N 122.33W &nbsp;/&nbsp; C++ CCH Engine</div>
         </div>
       </div>
     </div>
@@ -165,7 +165,7 @@
         <div class="section-label">Search location</div>
         <div class="search-group">
           <input id="poi-search" class="search-input" type="text"
-            placeholder="Hoan Kiem Lake, Ly Thuong Kiet..."
+            placeholder="Seattle, Pike Place, Bellevue..."
             autocomplete="off" />
           <span class="search-icon">&#9906;</span>
           <div class="suggestion-list" id="suggestion-list"></div>
@@ -192,17 +192,20 @@
         </p>
       </div>
 
-      <!-- Transport mode -->
+      <!-- Transport mode (CVRP Car only) -->
       <div>
         <div class="section-label">Vehicle</div>
         <div class="mode-grid">
-          <button class="mode-btn active" data-mode="1" id="mode-car">Car</button>
-          <button class="mode-btn" data-mode="2" id="mode-moto">Motorbike</button>
+          <button class="mode-btn active" data-mode="1" id="mode-car" style="cursor:default;">Car (CVRP Fleet)</button>
         </div>
       </div>
 
-      <!-- Route button -->
+      <!-- Route button & Weather compare -->
       <button id="btn-route" disabled>Find Route</button>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button id="btn-compare" disabled style="flex:1;padding:9px;background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);color:var(--text-1);font-size:12px;font-weight:600;cursor:pointer;">Compare Dry vs Rain</button>
+        <button id="btn-weather-layer" style="padding:9px 10px;background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);color:var(--text-2);font-size:12px;cursor:pointer;">Rain Grid</button>
+      </div>
 
       <!-- Result -->
       <div id="result-card">
@@ -260,12 +263,15 @@ var clickPhase = 'A';
 var transportMode = 1;
 var searchTimeout = null;
 
-// ── Map Init ─────────────────────────────────────────────────────────────
+// ── Map Init (Washington / Seattle) ──────────────────────────────────────
 var map = L.map('map', {
-  center: [21.0285, 105.8542],
-  zoom: 13,
+  center: [47.6062, -122.3321],
+  zoom: 12,
   zoomControl: true,
 });
+var comparePolyline = null;
+var weatherLayer = null;
+var boundsMaskLayer = null;
 
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
   attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
@@ -351,20 +357,16 @@ function updatePills() {
 }
 
 function updateRouteButton() {
-  document.getElementById('btn-route').disabled = !(markerA && markerB);
+  var ready = !(markerA && markerB);
+  document.getElementById('btn-route').disabled = ready;
+  document.getElementById('btn-compare').disabled = ready;
 }
 
 document.getElementById('btn-clear-a').onclick = function() { clearWaypoint('a'); };
 document.getElementById('btn-clear-b').onclick = function() { clearWaypoint('b'); };
 
-// ── Transport mode ────────────────────────────────────────────────────────
-document.querySelectorAll('.mode-btn').forEach(function(btn) {
-  btn.addEventListener('click', function() {
-    document.querySelectorAll('.mode-btn').forEach(function(b) { b.classList.remove('active'); });
-    btn.classList.add('active');
-    transportMode = parseInt(btn.dataset.mode);
-  });
-});
+// ── Transport mode fixed to Car (1) for CVRP ──────────────────────────────
+transportMode = 1;
 
 // ── POI Search ────────────────────────────────────────────────────────────
 var poiInput = document.getElementById('poi-search');
@@ -513,11 +515,25 @@ function checkHealth() {
       if (!data) throw new Error();
       dot.className = 'status-dot online';
       var parts = [];
-      if (data.graph_loaded)    parts.push('Graph OK');
+      if (data.cch_loaded || data.graph_loaded) parts.push('CCH OK');
       if (data.snap_loaded)     parts.push('Snap OK');
       if (data.geocoder_loaded) parts.push('DB OK');
       if (data.redis_connected) parts.push('Redis OK');
+      if (data.metric_version)  parts.push('v' + data.metric_version);
       txt.textContent = parts.length ? parts.join(' | ') : 'API online';
+      if (data.bounds && !boundsMaskLayer) {
+        var b = data.bounds;
+        var world = [[-85, -180], [-85, 180], [85, 180], [85, -180]];
+        var hole = [[b.min_lat, b.min_lon], [b.max_lat, b.min_lon], [b.max_lat, b.max_lon], [b.min_lat, b.max_lon]];
+        boundsMaskLayer = L.polygon([world, hole], {
+          color: '#c68a42',
+          weight: 1.5,
+          dashArray: '6,6',
+          fillColor: '#000000',
+          fillOpacity: 0.48,
+          interactive: false
+        }).addTo(map);
+      }
     })
     .catch(function() {
       dot.className = 'status-dot error';
@@ -529,6 +545,55 @@ function checkHealth() {
 map.once('click', function() {
   document.getElementById('map-hint').style.opacity = '0';
 });
+
+// ── Weather Grid & Compare Dry vs Rain (P5.4) ──────────────────────────────
+document.getElementById('btn-weather-layer').onclick = function() {
+  if (weatherLayer) {
+    map.removeLayer(weatherLayer);
+    weatherLayer = null;
+    this.style.borderColor = 'var(--border)';
+    return;
+  }
+  var btn = this;
+  fetch(API_BASE + '/weather/cells')
+    .then(function(r) { return r.json(); })
+    .then(function(gj) {
+      weatherLayer = L.geoJSON(gj, {
+        style: function(f) {
+          var lvl = f.properties.rain_level;
+          var col = lvl === 'extreme' ? '#d93838' : (lvl === 'heavy' ? '#e67e22' : (lvl === 'moderate' ? '#f1c40f' : '#3498db'));
+          return { color: col, weight: 1, fillColor: col, fillOpacity: 0.25 };
+        },
+        onEachFeature: function(f, layer) {
+          var p = f.properties;
+          layer.bindTooltip('Cell #' + p.cell_id + ': ' + p.mm_h + ' mm/h (' + p.rain_level + ')');
+        }
+      }).addTo(map);
+      btn.style.borderColor = 'var(--accent)';
+    })
+    .catch(function() { showToast('Failed to load weather grid.'); });
+};
+
+document.getElementById('btn-compare').onclick = function() {
+  if (!markerA || !markerB) return;
+  var a = markerA.getLatLng(), b = markerB.getLatLng();
+  var body = JSON.stringify({ lat_a: a.lat, lon_a: a.lng, lat_b: b.lat, lon_b: b.lng, mode: transportMode });
+  Promise.all([
+    fetch(API_BASE + '/route/coords?metric=base', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body }).then(function(r){ return r.json(); }),
+    fetch(API_BASE + '/route/coords?metric=current', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body }).then(function(r){ return r.json(); })
+  ]).then(function(res) {
+    var dry = res[0], rain = res[1];
+    if (comparePolyline) map.removeLayer(comparePolyline);
+    if (dry.path_coords && dry.path_coords.length >= 2) {
+      comparePolyline = L.polyline(dry.path_coords, { color: '#3498db', weight: 4, opacity: 0.75, dashArray: '6,6' }).addTo(map);
+    }
+    if (rain.path_coords && rain.path_coords.length >= 2) {
+      renderRoute(rain, 0);
+      var diff_s = (rain.time_s || 0) - (dry.time_s || 0);
+      showToast('Dry: ' + formatTime(dry.time_s) + ' vs Rain: ' + formatTime(rain.time_s) + ' (' + (diff_s >= 0 ? '+' : '') + diff_s.toFixed(0) + 's)');
+    }
+  }).catch(function() { showToast('Compare failed.'); });
+};
 
 checkHealth();
 setInterval(checkHealth, 30000);

@@ -335,10 +335,11 @@ SnapTree buildSnapTree(const CHGraph& graph, int leaf_capacity) {
 // snapNearest — Best-First Search với pruning
 //thuật toán Best First Search với Priority queue và cắt tỉa nếu >d_best
 
-template <typename GraphT>
+template <typename GraphT, typename FilterFn>
 static SnapResult snapNearestImpl(const SnapTree& tree,
                                   const GraphT&  graph,
-                                  double qlat, double qlon)
+                                  double qlat, double qlon,
+                                  FilterFn&& edge_filter)
 {
     SnapResult best;
     best.dist_m = std::numeric_limits<double>::max();
@@ -368,6 +369,7 @@ static SnapResult snapNearestImpl(const SnapTree& tree,
             uint32_t v = node.edge_v;
 
             if (u >= graph.num_nodes || v >= graph.num_nodes) continue;
+            if (!edge_filter(u, v)) continue;
 
             double ulat = graph.lat[u], ulon = graph.lon[u];
             double vlat = graph.lat[v], vlon = graph.lon[v];
@@ -402,11 +404,11 @@ static SnapResult snapNearestImpl(const SnapTree& tree,
 }
 
 SnapResult snapNearest(const SnapTree& tree, const CHGraph& graph, double qlat, double qlon) {
-    return snapNearestImpl(tree, graph, qlat, qlon);
+    return snapNearestImpl(tree, graph, qlat, qlon, [](uint32_t, uint32_t) { return true; });
 }
 
 SnapResult snapNearestQuery(const SnapTree& tree, const CHGraphQuery& graph, double qlat, double qlon) {
-    return snapNearestImpl(tree, graph, qlat, qlon);
+    return snapNearestImpl(tree, graph, qlat, qlon, [](uint32_t, uint32_t) { return true; });
 }
 
 struct CoordsView {
@@ -420,7 +422,16 @@ SnapResult snapNearestCoords(const SnapTree& tree,
                              const std::vector<double>& lon,
                              double qlat, double qlon) {
     CoordsView view{static_cast<uint32_t>(lat.size()), lat, lon};
-    return snapNearestImpl(tree, view, qlat, qlon);
+    return snapNearestImpl(tree, view, qlat, qlon, [](uint32_t, uint32_t) { return true; });
+}
+
+SnapResult snapNearestCoordsFiltered(const SnapTree& tree,
+                                     const std::vector<double>& lat,
+                                     const std::vector<double>& lon,
+                                     double qlat, double qlon,
+                                     const std::function<bool(uint32_t, uint32_t)>& edge_filter) {
+    CoordsView view{static_cast<uint32_t>(lat.size()), lat, lon};
+    return snapNearestImpl(tree, view, qlat, qlon, edge_filter);
 }
 
 // Lưu / Load cây dưới dạng (.bin) , với cấu trúc CSR để khởi động nhanh hơn

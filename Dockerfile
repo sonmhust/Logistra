@@ -43,11 +43,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy file .so từ Stage 1
 COPY --from=builder /app/build/routing_engine*.so ./build/
 
-# Copy mã nguồn Python và script khởi tạo
+# Copy mã nguồn Python, cấu hình và script khởi tạo
 COPY app/ app/
+COPY config/ config/
 COPY init-data.sh .
 
-RUN chmod +x init-data.sh
+RUN sed -i 's/\r$//' init-data.sh && chmod +x init-data.sh
 
 EXPOSE 8000
 

@@ -50,6 +50,7 @@ pybind11_add_module(routing_engine
     src/routing/metric_manager.cpp
     src/routing/polyline.cpp
     src/routing/cch_batch.cpp
+    src/routing/weather_grid.cpp
 )
 target_include_directories(routing_engine PRIVATE include)
 target_link_libraries(routing_engine PRIVATE
@@ -57,6 +58,8 @@ target_link_libraries(routing_engine PRIVATE
     ${SQLITE3_LIB}
 )
 
-# 5. Unit Tests target (P1)
-add_executable(test_unit tests/cpp/test_unit.cpp)
-target_include_directories(test_unit PRIVATE include)
+# 5. Unit Tests target (P1 - chỉ build khi có thư mục tests/)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_unit.cpp")
+    add_executable(test_unit tests/cpp/test_unit.cpp)
+    target_include_directories(test_unit PRIVATE include)
+endif()
