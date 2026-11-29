@@ -22,14 +22,20 @@ struct AddrInterp {
     std::string interp_type;      // "all", "even", "odd"
 };
 
+struct PendingStreetPOI {
+    POIData poi;
+    int64_t rep_node_id = 0;
+};
+
 // ============================================================
 // Pass 1: Scan Ways — collect highway ways and their node IDs
 // ============================================================
 class HighwayWayHandler : public osmium::handler::Handler {
 public:
-    std::vector<int64_t>   valid_nodes;
-    std::vector<WayData>    ways;
-    std::vector<AddrInterp> pending_interps;  // addr:interpolation ways
+    std::vector<int64_t>         valid_nodes;
+    std::vector<WayData>         ways;
+    std::vector<AddrInterp>      pending_interps;  // addr:interpolation ways
+    std::vector<PendingStreetPOI> pending_streets; // street POIs (resolved after Pass 2)
     GeocodingDB* geo_db;
 
     HighwayWayHandler(GeocodingDB* db) : geo_db(db) {
@@ -109,9 +115,10 @@ public:
             std::reverse(wd.node_ids.begin(), wd.node_ids.end());
         }
 
+        int64_t rep_node_id = wd.node_ids[wd.node_ids.size() / 2];
         ways.push_back(std::move(wd));
 
-        // Stream street POI immediately (lat/lon = 0 since it's a line)
+        // Defer street POI until Post-Pass 2 so we have real midpoint lat/lon
         if (geo_db) {
             const char* name    = way.tags().get_value_by_key("name");
             const char* name_vi = way.tags().get_value_by_key("name:vi");
@@ -125,7 +132,7 @@ public:
                 poi.type = std::string("street:") + hw_type;
                 poi.lat  = 0.0;
                 poi.lon  = 0.0;
-                geo_db->insertPOI(poi);
+                pending_streets.push_back({std::move(poi), rep_node_id});
             }
         }
     }
@@ -255,6 +262,28 @@ ParsedData parseOSM(const std::string& input_file, GeocodingDB* geo_db) {
     std::cout << "  Pass 2 completed in " << pass2_sec << " seconds\n\n";
 
     data.ways = std::move(way_handler.ways);
+
+    // ===================================================
+    // Post-Pass 2a: Resolve street POI midpoint coordinates
+    // ===================================================
+    if (geo_db && !way_handler.pending_streets.empty()) {
+        std::cout << "=== Resolving " << way_handler.pending_streets.size()
+                  << " street POI coordinates ===\n";
+        size_t street_resolved = 0;
+        for (auto& ps : way_handler.pending_streets) {
+            auto it = std::lower_bound(data.node_ids.begin(), data.node_ids.end(), ps.rep_node_id);
+            if (it == data.node_ids.end() || *it != ps.rep_node_id) continue;
+            size_t idx = std::distance(data.node_ids.begin(), it);
+            double la = data.node_coords[idx].lat;
+            double lo = data.node_coords[idx].lon;
+            if (la == 0.0 && lo == 0.0) continue;
+            ps.poi.lat = la;
+            ps.poi.lon = lo;
+            geo_db->insertPOI(ps.poi);
+            ++street_resolved;
+        }
+        std::cout << "  Resolved " << street_resolved << " street POIs with real coordinates\n";
+    }
 
     // ===================================================
     // Post-Pass 2: Resolve addr:interpolation ranges

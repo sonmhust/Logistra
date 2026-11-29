@@ -225,6 +225,7 @@ std::vector<SearchResult> GeocodingDB::searchPOI(
             FROM places_fts
             JOIN places p ON places_fts.rowid = p.id
             WHERE places_fts MATCH ?
+              AND NOT (p.lat = 0.0 AND p.lon = 0.0)
             ORDER BY score DESC
             LIMIT ?;
         )";
@@ -236,6 +237,7 @@ std::vector<SearchResult> GeocodingDB::searchPOI(
             FROM places_fts
             JOIN places p ON places_fts.rowid = p.id
             WHERE places_fts MATCH ?
+              AND NOT (p.lat = 0.0 AND p.lon = 0.0)
             ORDER BY score DESC
             LIMIT ?;
         )";
