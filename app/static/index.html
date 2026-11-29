@@ -302,7 +302,16 @@ map.on('click', function(e) {
   }
 });
 
+function clearRouteLayers() {
+  if (routePolyline)   { map.removeLayer(routePolyline);   routePolyline = null; }
+  if (comparePolyline) { map.removeLayer(comparePolyline); comparePolyline = null; }
+  if (snapMarkerA)     { map.removeLayer(snapMarkerA);     snapMarkerA = null; }
+  if (snapMarkerB)     { map.removeLayer(snapMarkerB);     snapMarkerB = null; }
+  document.getElementById('result-card').classList.remove('visible');
+}
+
 function setWaypointA(lat, lon, label) {
+  clearRouteLayers();
   if (markerA) map.removeLayer(markerA);
   markerA = L.marker([lat, lon], { icon: iconA }).addTo(map).bindPopup('<b>Point A</b><br>' + label);
   updateWpInfo('a', label);
@@ -312,6 +321,7 @@ function setWaypointA(lat, lon, label) {
 }
 
 function setWaypointB(lat, lon, label) {
+  clearRouteLayers();
   if (markerB) map.removeLayer(markerB);
   markerB = L.marker([lat, lon], { icon: iconB }).addTo(map).bindPopup('<b>Point B</b><br>' + label);
   updateWpInfo('b', label);
@@ -339,11 +349,9 @@ function clearWaypoint(which) {
     var el2 = document.getElementById('wp-b-info');
     el2.textContent = 'Click the map to select point B';
     el2.classList.add('empty'); el2.classList.remove('has-value');
+    if (markerA) clickPhase = 'B';
   }
-  if (routePolyline) { map.removeLayer(routePolyline); routePolyline = null; }
-  if (snapMarkerA) { map.removeLayer(snapMarkerA); snapMarkerA = null; }
-  if (snapMarkerB) { map.removeLayer(snapMarkerB); snapMarkerB = null; }
-  document.getElementById('result-card').classList.remove('visible');
+  clearRouteLayers();
   updatePills();
   updateRouteButton();
 }
@@ -439,6 +447,7 @@ function decodePolyline5(str) {
 
 function findRoute() {
   if (!markerA || !markerB) return;
+  if (comparePolyline) { map.removeLayer(comparePolyline); comparePolyline = null; }
   var btn = document.getElementById('btn-route');
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner"></span>Calculating...';
