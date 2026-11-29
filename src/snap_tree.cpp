@@ -409,6 +409,20 @@ SnapResult snapNearestQuery(const SnapTree& tree, const CHGraphQuery& graph, dou
     return snapNearestImpl(tree, graph, qlat, qlon);
 }
 
+struct CoordsView {
+    uint32_t num_nodes;
+    const std::vector<double>& lat;
+    const std::vector<double>& lon;
+};
+
+SnapResult snapNearestCoords(const SnapTree& tree,
+                             const std::vector<double>& lat,
+                             const std::vector<double>& lon,
+                             double qlat, double qlon) {
+    CoordsView view{static_cast<uint32_t>(lat.size()), lat, lon};
+    return snapNearestImpl(tree, view, qlat, qlon);
+}
+
 // Lưu / Load cây dưới dạng (.bin) , với cấu trúc CSR để khởi động nhanh hơn
 
 static const char SNAP_MAGIC[4] = {'S', 'N', 'A', 'P'};

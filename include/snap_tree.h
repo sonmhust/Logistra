@@ -65,6 +65,12 @@ SnapResult snapNearestQuery(const SnapTree& tree,
                             const CHGraphQuery& graph,
                             double query_lat, double query_lon);
 
+// Snap trực tiếp trên mảng tọa độ bất kỳ (dùng cho CCHEngineContext, không phụ thuộc CH)
+SnapResult snapNearestCoords(const SnapTree& tree,
+                             const std::vector<double>& lat,
+                             const std::vector<double>& lon,
+                             double query_lat, double query_lon);
+
 // Serialize/Deserialize binary blob (fwrite/fread 1 lần, zero-parse).
 // Format: magic[4]="SNAP" | version:u32 | num_graph_nodes:u32 |
 //         num_graph_edges:u32 | num_str_nodes:u64 | STRNode[]

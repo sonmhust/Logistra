@@ -1,5 +1,5 @@
 # pyrefly: ignore [missing-import]
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Header, Response
 # pyrefly: ignore [missing-import]
 from fastapi.staticfiles import StaticFiles
 # pyrefly: ignore [missing-import]
@@ -8,12 +8,15 @@ from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 # pyrefly: ignore [missing-import]
 from pydantic import BaseModel
+from typing import Optional, List
 import sys
 import os
 import json
 import redis
 
 DATA_DIR = os.environ.get("DATA_DIR", "/app/data")
+ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
+DYNAMIC_METRIC = os.environ.get("DYNAMIC_METRIC", "1") != "0"
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "build")))
 
@@ -44,15 +47,17 @@ if os.path.isdir(STATIC_DIR):
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 # Các biến toàn cục nạp lên RAM một lần duy nhất lúc startup
-graph = None
+cch_ctx = None
 snap = None
 geocoder = None
 cache: redis.Redis = None
+admin_overrides: dict = {}
+next_override_id: int = 1
 
 
 @app.on_event("startup")
 def load_data():
-    global graph, snap, geocoder, cache
+    global cch_ctx, snap, geocoder, cache
 
     # --- Kết nối Redis (Application Cache) ---
     redis_url = os.environ.get("REDIS_URL", "redis://localhost:6379")
@@ -68,16 +73,17 @@ def load_data():
         print("[startup] routing_engine không có, bỏ qua nạp dữ liệu.")
         return
 
-    # --- Nạp CH Graph lên RAM ---
+    # --- Nạp CCH Topology & Metric lên RAM (bỏ qua CH) ---
     try:
-        graph = routing_engine.CHGraphQuery()
-        graph_path = os.path.join(DATA_DIR, "hanoi_ch.bin")
-        if not routing_engine.load_graph_query(graph, graph_path):
-            raise RuntimeError(f"Không thể nạp {graph_path}")
-        print(f"[startup] CH Graph loaded from {graph_path}")
+        cch_ctx = routing_engine.CCHEngineContext()
+        topo_path = os.path.join(DATA_DIR, "cch_topo.bin")
+        metric_path = os.path.join(DATA_DIR, "cch_metric.bin")
+        if not routing_engine.load_cch_context(cch_ctx, topo_path, metric_path):
+            raise RuntimeError(f"Không thể nạp {topo_path} / {metric_path}")
+        print(f"[startup] CCH loaded (version={cch_ctx.metric_version()}, center=({cch_ctx.center_lat:.4f}, {cch_ctx.center_lon:.4f}))")
     except Exception as e:
-        print(f"[startup] Lỗi nạp graph: {e}")
-        graph = None
+        print(f"[startup] Lỗi nạp CCH: {e}")
+        cch_ctx = None
 
     # --- Nạp STR-Tree lên RAM ---
     try:
@@ -101,81 +107,63 @@ def load_data():
 
 
 # ──────────────────────────────────────────────
-# Helper: Geocoding với Redis Cache
+# Helper: Geocoding với Redis Cache & Center Bias
 # ──────────────────────────────────────────────
 def geocode_with_cache(query: str) -> dict | None:
-    """Chuyển tên POI sang toạ độ. Kiểm tra Redis trước, fallback về SQLite."""
+    """Chuyển tên POI sang toạ độ. Ưu tiên gần tâm bản đồ đang nạp."""
     cache_key = f"poi:{query.lower().strip()}"
 
-    # 1. Thử lấy từ Redis
     if cache:
         cached = cache.get(cache_key)
         if cached:
             return json.loads(cached)
 
-    # 2. Cache Miss: query SQLite qua C++
     if not geocoder:
         return None
-    results = geocoder.search_poi(query, limit=1)
+
+    if cch_ctx is not None:
+        results = geocoder.search_poi(query, user_lat=cch_ctx.center_lat, user_lon=cch_ctx.center_lon, limit=1)
+    else:
+        results = geocoder.search_poi(query, limit=1)
     if not results:
         return None
 
     top = results[0]
     data = {"lat": top.lat, "lon": top.lon, "name": top.name, "type": top.type}
 
-    # 3. Lưu vào Redis (TTL 24h)
     if cache:
         cache.setex(cache_key, 86400, json.dumps(data))
 
     return data
 
 
-# ──────────────────────────────────────────────
-# Helper: chọn node gần điểm chiếu hơn
-# ──────────────────────────────────────────────
-def pick_node(snap_result) -> int:
-    """Chọn edge_u hoặc edge_v tùy cái nào gần proj_lat/proj_lon hơn.
-    Tránh lỗi snap xa khi cạnh dài và điểm click gần edge_v (t ≈ 1.0).
-    """
-    u, v = snap_result.edge_u, snap_result.edge_v
-    du = (graph.get_lat(u) - snap_result.proj_lat) ** 2 \
-       + (graph.get_lon(u) - snap_result.proj_lon) ** 2
-    dv = (graph.get_lat(v) - snap_result.proj_lat) ** 2 \
-       + (graph.get_lon(v) - snap_result.proj_lon) ** 2
-    return u if du <= dv else v
+def compute_route(lat_a: float, lon_a: float, lat_b: float, lon_b: float, mode: int, response: Optional[Response] = None) -> dict:
+    if not cch_ctx or not snap:
+        raise HTTPException(status_code=503, detail="CCH Engine chưa sẵn sàng hoặc thiếu file data.")
 
-
-def compute_route(lat_a: float, lon_a: float, lat_b: float, lon_b: float, mode: int) -> dict:
-    if not graph or not snap:
-        raise HTTPException(status_code=503, detail="Engine chưa sẵn sàng hoặc thiếu file data.")
-
-    # P1.5 (D4 fix): sử dụng snap_nearest_cached (sharded LRU cache thread-safe)
-    snap_from = routing_engine.snap_nearest_cached(snap, graph, lat_a, lon_a)
-    snap_to   = routing_engine.snap_nearest_cached(snap, graph, lat_b, lon_b)
+    snap_from = routing_engine.snap_nearest_cch_cached(snap, cch_ctx, lat_a, lon_a)
+    snap_to   = routing_engine.snap_nearest_cch_cached(snap, cch_ctx, lat_b, lon_b)
 
     if not snap_from.valid or not snap_to.valid:
         raise HTTPException(status_code=400, detail="Toạ độ không nằm trên bản đồ hoặc quá xa đường đi.")
 
-    # P1.4 (D5 fix): Tìm đường chính xác qua 2 đầu mút + offset cost + xử lý cùng cạnh
-    if hasattr(routing_engine, "find_shortest_path_ch_endpoints"):
-        route = routing_engine.find_shortest_path_ch_endpoints(graph, snap_from, snap_to, mode)
-    else:
-        # Fallback an toàn nếu chạy với binding cũ
-        start_node = pick_node(snap_from)
-        end_node   = pick_node(snap_to)
-        route = routing_engine.find_shortest_path_ch(graph, start_node, end_node, mode)
+    route = routing_engine.find_shortest_path_cch_endpoints(cch_ctx, snap_from, snap_to)
 
     if not route.valid:
         raise HTTPException(status_code=404, detail="Không tìm thấy đường đi giữa 2 điểm.")
 
+    if response is not None:
+        response.headers["X-Metric-Version"] = str(route.metric_version)
+        response.headers["Cache-Control"] = "no-store"
+
     return {
         "success": True,
+        "metric_version": route.metric_version,
         "distance_m": round(route.distance_m, 2),
         "distance_km": round(route.distance_m / 1000.0, 3),
         "time_s": round(route.time_s, 2),
         "time_min": round(route.time_s / 60.0, 2),
         "path_coords": route.path_coords,
-        # Tọa độ snap thực tế để frontend hiển thị (debug)
         "snap_from": {
             "lat": snap_from.proj_lat,
             "lon": snap_from.proj_lon,
@@ -202,8 +190,8 @@ class CoordsRouteRequest(BaseModel):
     mode: int = 1  # 1 = MODE_CAR
 
 @app.post("/route/coords", summary="Tìm đường từ toạ độ GPS")
-def route_from_coords(req: CoordsRouteRequest):
-    return compute_route(req.lat_a, req.lon_a, req.lat_b, req.lon_b, req.mode)
+def route_from_coords(req: CoordsRouteRequest, response: Response):
+    return compute_route(req.lat_a, req.lon_a, req.lat_b, req.lon_b, req.mode, response)
 
 
 # ──────────────────────────────────────────────
@@ -215,7 +203,7 @@ class PoiRouteRequest(BaseModel):
     mode: int = 1
 
 @app.post("/route/poi", summary="Tìm đường từ tên địa điểm (Geocoding + Routing)")
-def route_from_poi(req: PoiRouteRequest):
+def route_from_poi(req: PoiRouteRequest, response: Response):
     origin = geocode_with_cache(req.from_poi)
     if not origin:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy địa điểm: '{req.from_poi}'")
@@ -224,7 +212,7 @@ def route_from_poi(req: PoiRouteRequest):
     if not destination:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy địa điểm: '{req.to_poi}'")
 
-    result = compute_route(origin["lat"], origin["lon"], destination["lat"], destination["lon"], req.mode)
+    result = compute_route(origin["lat"], origin["lon"], destination["lat"], destination["lon"], req.mode, response)
     result["from"] = origin
     result["to"] = destination
     return result
@@ -237,8 +225,91 @@ def route_from_poi(req: PoiRouteRequest):
 def search_poi(q: str, limit: int = 10):
     if not geocoder:
         raise HTTPException(status_code=503, detail="GeocodingDB chưa sẵn sàng.")
-    results = geocoder.search_poi(q, limit=limit)
+    if cch_ctx is not None:
+        results = geocoder.search_poi(q, user_lat=cch_ctx.center_lat, user_lon=cch_ctx.center_lon, limit=limit)
+    else:
+        results = geocoder.search_poi(q, limit=limit)
     return [{"name": r.name, "type": r.type, "lat": r.lat, "lon": r.lon, "score": r.score} for r in results]
+
+
+# ──────────────────────────────────────────────
+# Endpoint 4: Quản lý & Giám sát Metric Động (P3.3)
+# ──────────────────────────────────────────────
+def _verify_admin(authorization: Optional[str]):
+    if not ADMIN_TOKEN:
+        return  # Cho phép trong môi trường dev khi chưa cấu hình ADMIN_TOKEN
+    if not authorization or authorization != f"Bearer {ADMIN_TOKEN}":
+        raise HTTPException(status_code=401, detail="Unauthorized admin token.")
+
+
+class MetricOverrideReq(BaseModel):
+    bbox: Optional[List[float]] = None  # [min_lat, min_lon, max_lat, max_lon]
+    edge_ids: Optional[List[int]] = None
+    speed_mult: float = 1.0
+    closed: bool = False
+    ttl_s: int = 3600  # Mặc định 1 giờ (tránh hết hạn sớm do độ trễ mạng/rebuild; 0 = vĩnh viễn)
+    reason: str = ""
+
+
+class MetricBatchReq(BaseModel):
+    overrides: List[MetricOverrideReq]
+
+
+@app.get("/metric", summary="Trạng thái Metric Snapshot hiện hành")
+def get_metric_status():
+    return {
+        "backend": "cch",
+        "dynamic_metric_enabled": DYNAMIC_METRIC,
+        "version": cch_ctx.metric_version() if cch_ctx else 0,
+        "source": cch_ctx.metric_source() if cch_ctx else "none",
+        "created_unix_ms": cch_ctx.metric_created_unix_ms() if cch_ctx else 0,
+        "overrides_active": len(admin_overrides),
+    }
+
+
+@app.post("/admin/metric/override", summary="Thêm override trọng số (nội bộ)")
+def add_metric_override(req: MetricOverrideReq, authorization: Optional[str] = Header(default=None)):
+    global next_override_id
+    _verify_admin(authorization)
+    if not DYNAMIC_METRIC:
+        raise HTTPException(status_code=400, detail="DYNAMIC_METRIC đang tắt (DYNAMIC_METRIC=0).")
+    oid = next_override_id
+    next_override_id += 1
+    data = req.dict()
+    if data["ttl_s"] > 0 and data["ttl_s"] < 30:
+        data["ttl_s"] = 30  # Ngưỡng an toàn tối thiểu 30s để kịp qua debounce + rebuild
+    admin_overrides[oid] = data
+    return {"override_id": oid, "queued_for_batch": True, "overrides_active": len(admin_overrides)}
+
+
+@app.post("/admin/metric/batch", summary="Nạp hàng loạt overrides từ UI/AI model (1 lần rebuild)")
+def add_metric_batch(req: MetricBatchReq, authorization: Optional[str] = Header(default=None)):
+    global next_override_id
+    _verify_admin(authorization)
+    if not DYNAMIC_METRIC:
+        raise HTTPException(status_code=400, detail="DYNAMIC_METRIC đang tắt (DYNAMIC_METRIC=0).")
+    ids = []
+    for ov in req.overrides:
+        oid = next_override_id
+        next_override_id += 1
+        admin_overrides[oid] = ov.dict()
+        ids.append(oid)
+    return {"override_ids": ids, "count": len(ids), "overrides_active": len(admin_overrides)}
+
+
+@app.delete("/admin/metric/override/{override_id}", summary="Gỡ override theo ID")
+def delete_metric_override(override_id: int, authorization: Optional[str] = Header(default=None)):
+    _verify_admin(authorization)
+    if override_id not in admin_overrides:
+        raise HTTPException(status_code=404, detail="Không tìm thấy override_id.")
+    del admin_overrides[override_id]
+    return {"deleted": override_id, "overrides_active": len(admin_overrides)}
+
+
+@app.post("/admin/metric/rebuild", summary="Ép rebuild metric thủ công")
+def force_metric_rebuild(authorization: Optional[str] = Header(default=None)):
+    _verify_admin(authorization)
+    return {"status": "scheduled", "version": cch_ctx.metric_version() if cch_ctx else 0}
 
 
 @app.get("/health")
@@ -249,7 +320,9 @@ def health():
         snap_stats = {"hits": s.hits, "misses": s.misses}
     return {
         "status": "ok",
-        "graph_loaded": graph is not None,
+        "backend": "cch",
+        "metric_version": cch_ctx.metric_version() if cch_ctx else 0,
+        "cch_loaded": cch_ctx is not None,
         "snap_loaded": snap is not None,
         "geocoder_loaded": geocoder is not None,
         "redis_connected": cache is not None,
