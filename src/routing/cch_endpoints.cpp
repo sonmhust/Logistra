@@ -6,6 +6,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <fstream>
 #include <list>
 #include <mutex>
 #include <unordered_map>
@@ -53,6 +54,12 @@ struct CCHSnapShard {
         items.emplace_front(k, val);
         map[k] = items.begin();
     }
+
+    void clear() {
+        std::lock_guard<std::mutex> lk(mtx);
+        items.clear();
+        map.clear();
+    }
 };
 
 static constexpr size_t CCH_SNAP_SHARDS = 16;
@@ -75,6 +82,198 @@ static uint32_t lookupEdgeWeightDS(const CCHTopology& topo, const CCHMetric& met
 }
 
 } // namespace
+
+void clearCCHSnapCache()
+{
+    for (auto& shard : g_cch_snap_shards) {
+        shard.clear();
+    }
+}
+
+uint32_t computeLargestSCC(const CCHTopology& topo,
+                           const CCHMetric& metric,
+                           std::vector<uint8_t>& out_in_largest_scc)
+{
+    const uint32_t n = topo.num_nodes;
+    out_in_largest_scc.assign(n, 0);
+    if (n == 0 || topo.order.size() < n || topo.up_offsets.size() < n + 1) {
+        return 0;
+    }
+
+    const uint32_t m = topo.num_arcs;
+    if (metric.mu.size() < m || metric.md.size() < m) {
+        return 0;
+    }
+
+    // 1. Đếm bậc ra cho đồ thị có hướng MODE_CAR (cạnh có trọng số < W_INF) trên không gian rank_id
+    std::vector<uint32_t> off(n + 1, 0);
+    uint64_t dir_edges = 0;
+    for (uint32_t r = 0; r < n; ++r) {
+        uint32_t beg = topo.up_offsets[r];
+        uint32_t end = topo.up_offsets[r + 1];
+        for (uint32_t a = beg; a < end; ++a) {
+            uint32_t h = topo.up_head[a];
+            if (metric.mu[a] < W_INF) {
+                ++off[r + 1];
+                ++dir_edges;
+            }
+            if (metric.md[a] < W_INF) {
+                ++off[h + 1];
+                ++dir_edges;
+            }
+        }
+    }
+
+    if (dir_edges == 0) {
+        return 0;
+    }
+
+    for (uint32_t i = 1; i <= n; ++i) {
+        off[i] += off[i - 1];
+    }
+
+    std::vector<uint32_t> cur_pos = off;
+    std::vector<uint32_t> adj(dir_edges);
+    for (uint32_t r = 0; r < n; ++r) {
+        uint32_t beg = topo.up_offsets[r];
+        uint32_t end = topo.up_offsets[r + 1];
+        for (uint32_t a = beg; a < end; ++a) {
+            uint32_t h = topo.up_head[a];
+            if (metric.mu[a] < W_INF) {
+                adj[cur_pos[r]++] = h;
+            }
+            if (metric.md[a] < W_INF) {
+                adj[cur_pos[h]++] = r;
+            }
+        }
+    }
+    std::vector<uint32_t>().swap(cur_pos); // giải phóng sớm
+
+    // 2. Iterative Tarjan's SCC (tránh tràn stack khi đồ thị hàng triệu đỉnh)
+    std::vector<uint32_t> dfn(n, 0);
+    std::vector<uint32_t> low(n, 0);
+    std::vector<uint8_t> on_stack(n, 0);
+    std::vector<uint32_t> scc_id(n, CCH_NO_NODE);
+    std::vector<uint32_t> tarjan_stack;
+    tarjan_stack.reserve(std::min<uint32_t>(n, 65536u));
+
+    struct Frame {
+        uint32_t u;
+        uint32_t edge_idx;
+    };
+    std::vector<Frame> frames;
+    frames.reserve(std::min<uint32_t>(n, 65536u));
+
+    uint32_t timer = 0;
+    uint32_t cur_scc = 0;
+    uint32_t best_scc = CCH_NO_NODE;
+    uint32_t best_count = 0;
+
+    for (uint32_t start = 0; start < n; ++start) {
+        if (dfn[start] != 0) continue;
+
+        dfn[start] = low[start] = ++timer;
+        tarjan_stack.push_back(start);
+        on_stack[start] = 1;
+        frames.push_back({start, off[start]});
+
+        while (!frames.empty()) {
+            Frame& f = frames.back();
+            uint32_t u = f.u;
+            if (f.edge_idx < off[u + 1]) {
+                uint32_t v = adj[f.edge_idx++];
+                if (dfn[v] == 0) {
+                    dfn[v] = low[v] = ++timer;
+                    tarjan_stack.push_back(v);
+                    on_stack[v] = 1;
+                    frames.push_back({v, off[v]});
+                } else if (on_stack[v]) {
+                    if (dfn[v] < low[u]) low[u] = dfn[v];
+                }
+            } else {
+                frames.pop_back();
+                if (!frames.empty()) {
+                    uint32_t p = frames.back().u;
+                    if (low[u] < low[p]) low[p] = low[u];
+                }
+                if (low[u] == dfn[u]) {
+                    uint32_t count = 0;
+                    while (true) {
+                        uint32_t w = tarjan_stack.back();
+                        tarjan_stack.pop_back();
+                        on_stack[w] = 0;
+                        scc_id[w] = cur_scc;
+                        ++count;
+                        if (w == u) break;
+                    }
+                    if (count > best_count) {
+                        best_count = count;
+                        best_scc = cur_scc;
+                    }
+                    ++cur_scc;
+                }
+            }
+        }
+    }
+
+    if (best_scc == CCH_NO_NODE || best_count == 0) {
+        return 0;
+    }
+
+    for (uint32_t r = 0; r < n; ++r) {
+        if (scc_id[r] == best_scc) {
+            uint32_t old_id = topo.order[r];
+            if (old_id < n) {
+                out_in_largest_scc[old_id] = 1;
+            }
+        }
+    }
+    return best_count;
+}
+
+bool saveSCCMask(const std::string& mask_path, uint32_t num_nodes,
+                 uint32_t largest_scc_nodes, const std::vector<uint8_t>& mask)
+{
+    if (mask.size() != num_nodes) return false;
+    std::ofstream out(mask_path, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+
+    const uint32_t magic = 0x4D434353u; // "SCCM"
+    const uint32_t version = 1u;
+    out.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
+    out.write(reinterpret_cast<const char*>(&version), sizeof(version));
+    out.write(reinterpret_cast<const char*>(&num_nodes), sizeof(num_nodes));
+    out.write(reinterpret_cast<const char*>(&largest_scc_nodes), sizeof(largest_scc_nodes));
+    if (num_nodes > 0) {
+        out.write(reinterpret_cast<const char*>(mask.data()), num_nodes);
+    }
+    return static_cast<bool>(out);
+}
+
+bool loadSCCMask(const std::string& mask_path, uint32_t expected_num_nodes,
+                 uint32_t& out_largest_scc_nodes, std::vector<uint8_t>& out_mask)
+{
+    std::ifstream in(mask_path, std::ios::binary);
+    if (!in) return false;
+
+    uint32_t magic = 0, version = 0, file_nodes = 0, largest = 0;
+    in.read(reinterpret_cast<char*>(&magic), sizeof(magic));
+    in.read(reinterpret_cast<char*>(&version), sizeof(version));
+    in.read(reinterpret_cast<char*>(&file_nodes), sizeof(file_nodes));
+    in.read(reinterpret_cast<char*>(&largest), sizeof(largest));
+    if (!in || magic != 0x4D434353u || version != 1u || file_nodes != expected_num_nodes) {
+        return false;
+    }
+
+    std::vector<uint8_t> buf(file_nodes, 0);
+    if (file_nodes > 0) {
+        in.read(reinterpret_cast<char*>(buf.data()), file_nodes);
+        if (!in) return false;
+    }
+    out_largest_scc_nodes = largest;
+    out_mask = std::move(buf);
+    return true;
+}
 
 bool loadCCHContext(CCHEngineContext& ctx,
                     const std::string& topo_path,
@@ -127,7 +326,21 @@ bool loadCCHContext(CCHEngineContext& ctx,
     snap->source = "base";
     snap->metric = metric;
     snap->topology_id = ctx.topology_id;
+    ctx.base_snapshot = snap;
     ctx.store.publish(std::move(snap));
+
+    clearCCHSnapCache();
+
+    // Nạp hoặc tính Iterative Tarjan Largest SCC cho MODE_CAR rồi cache ra scc_mask.bin
+    std::string mask_path = "scc_mask.bin";
+    size_t slash = topo_path.find_last_of("/\\");
+    if (slash != std::string::npos) {
+        mask_path = topo_path.substr(0, slash + 1) + "scc_mask.bin";
+    }
+    if (!loadSCCMask(mask_path, topo->num_nodes, ctx.largest_scc_nodes, ctx.in_largest_scc)) {
+        ctx.largest_scc_nodes = computeLargestSCC(*topo, *metric, ctx.in_largest_scc);
+        saveSCCMask(mask_path, topo->num_nodes, ctx.largest_scc_nodes, ctx.in_largest_scc);
+    }
     return true;
 }
 
@@ -144,20 +357,41 @@ SnapResult snapNearestCCHCached(const SnapTree& tree,
     if (g_cch_snap_shards[idx].get(key, cached)) {
         return cached;
     }
-    SnapResult res = snapNearestCoords(tree, ctx.lat, ctx.lon, lat, lon);
+
+    // Chỉ snap vào cạnh thuộc Largest SCC của MODE_CAR (tránh đảo cô lập, ngõ cụt 1 chiều và footway)
+    auto snap_base = ctx.base_snapshot ? ctx.base_snapshot : ctx.store.acquire();
+    SnapResult res;
+    if (ctx.topo && snap_base && snap_base->metric) {
+        const CCHTopology& topo = *ctx.topo;
+        const CCHMetric& met = *snap_base->metric;
+        const bool use_scc = (ctx.in_largest_scc.size() == topo.num_nodes);
+        res = snapNearestCoordsFiltered(tree, ctx.lat, ctx.lon, lat, lon,
+            [&](uint32_t u, uint32_t v) -> bool {
+                if (use_scc && (u >= topo.num_nodes || v >= topo.num_nodes ||
+                                !ctx.in_largest_scc[u] || !ctx.in_largest_scc[v])) {
+                    return false;
+                }
+                return lookupEdgeWeightDS(topo, met, u, v) < W_INF ||
+                       lookupEdgeWeightDS(topo, met, v, u) < W_INF;
+            });
+    } else {
+        res = snapNearestCoords(tree, ctx.lat, ctx.lon, lat, lon);
+    }
+
     g_cch_snap_shards[idx].put(key, res);
     return res;
 }
 
 CCHRouteResult findShortestPathCCHEndpoints(const CCHEngineContext& ctx,
                                             const SnapResult& snap_from,
-                                            const SnapResult& snap_to)
+                                            const SnapResult& snap_to,
+                                            bool use_base_metric)
 {
     CCHRouteResult result;
     if (!ctx.topo || !snap_from.valid || !snap_to.valid) return result;
 
-    // Acquire atomic snapshot đúng 1 lần cho toàn bộ truy vấn (P3.1)
-    auto snap = ctx.store.acquire();
+    // Acquire atomic snapshot đúng 1 lần cho toàn bộ truy vấn (P3.1 / P5.4)
+    auto snap = use_base_metric && ctx.base_snapshot ? ctx.base_snapshot : ctx.store.acquire();
     if (!snap || !snap->metric) return result;
     result.metric_version = snap->version;
 

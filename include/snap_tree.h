@@ -1,6 +1,7 @@
 #pragma once
 #include "graph.h"
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -70,6 +71,13 @@ SnapResult snapNearestCoords(const SnapTree& tree,
                              const std::vector<double>& lat,
                              const std::vector<double>& lon,
                              double query_lat, double query_lon);
+
+// Snap có bộ lọc cạnh (VD: chỉ snap vào đường ô tô MODE_CAR, bỏ qua footway)
+SnapResult snapNearestCoordsFiltered(const SnapTree& tree,
+                                     const std::vector<double>& lat,
+                                     const std::vector<double>& lon,
+                                     double query_lat, double query_lon,
+                                     const std::function<bool(uint32_t, uint32_t)>& edge_filter);
 
 // Serialize/Deserialize binary blob (fwrite/fread 1 lần, zero-parse).
 // Format: magic[4]="SNAP" | version:u32 | num_graph_nodes:u32 |

@@ -11,8 +11,10 @@ namespace {
 struct BatchKey {
     int32_t la, lo_a, lb, lo_b;
     uint8_t mode;
+    bool use_base;
     bool operator==(const BatchKey& o) const {
-        return la == o.la && lo_a == o.lo_a && lb == o.lb && lo_b == o.lo_b && mode == o.mode;
+        return la == o.la && lo_a == o.lo_a && lb == o.lb && lo_b == o.lo_b &&
+               mode == o.mode && use_base == o.use_base;
     }
 };
 
@@ -22,7 +24,7 @@ struct BatchKeyHash {
         h ^= static_cast<size_t>(static_cast<uint32_t>(k.lo_a)) * 19349663u;
         h ^= static_cast<size_t>(static_cast<uint32_t>(k.lb)) * 83492791u;
         h ^= static_cast<size_t>(static_cast<uint32_t>(k.lo_b)) * 2971215073u;
-        h ^= static_cast<size_t>(k.mode);
+        h ^= static_cast<size_t>(k.mode) ^ (static_cast<size_t>(k.use_base) << 8);
         return h;
     }
 };
@@ -56,7 +58,7 @@ static BatchRouteItemResult solveOne(
         return item;
     }
 
-    CCHRouteResult r = findShortestPathCCHEndpoints(ctx, sf, st);
+    CCHRouteResult r = findShortestPathCCHEndpoints(ctx, sf, st, req.use_base_metric);
     if (!r.valid) {
         item.error_code = "no_path";
         return item;
@@ -118,7 +120,8 @@ std::vector<BatchRouteItemResult> routeBatchCCH(
         BatchKey key{
             quant5(reqs[i].lat_a), quant5(reqs[i].lon_a),
             quant5(reqs[i].lat_b), quant5(reqs[i].lon_b),
-            reqs[i].mode
+            reqs[i].mode,
+            reqs[i].use_base_metric
         };
         auto [it, inserted] = unique_map.emplace(key, unique_rep_idx.size());
         if (inserted) {

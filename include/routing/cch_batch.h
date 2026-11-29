@@ -14,6 +14,7 @@ struct BatchRouteReq {
     uint8_t mode = MODE_CAR;
     bool include_polyline = true;
     bool include_coords = false;
+    bool use_base_metric = false; // P5.4: true để lấy tuyến khô (base) so sánh với tuyến mưa
 };
 
 struct BatchRouteItemResult {

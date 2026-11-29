@@ -10,6 +10,7 @@
 #include "routing/cch_endpoints.h"
 #include "routing/cch_batch.h"
 #include "routing/polyline.h"
+#include "routing/weather_grid.h"
 
 namespace py = pybind11;
 
@@ -142,6 +143,10 @@ PYBIND11_MODULE(routing_engine, m) {
         .def("metric_created_unix_ms", [](const CCHEngineContext& ctx) {
             auto s = ctx.store.acquire();
             return s ? s->created_unix_ms : 0LL;
+        })
+        .def_readonly("largest_scc_nodes", &CCHEngineContext::largest_scc_nodes)
+        .def("num_nodes", [](const CCHEngineContext& ctx) {
+            return ctx.topo ? ctx.topo->num_nodes : 0u;
         });
 
     py::class_<CCHRouteResult>(m, "CCHRouteResult")
@@ -164,6 +169,7 @@ PYBIND11_MODULE(routing_engine, m) {
     m.def("find_shortest_path_cch_endpoints", &findShortestPathCCHEndpoints,
           "Find shortest path between 2 snap endpoints using CCH + atomic MetricStore (GIL released)",
           py::arg("ctx"), py::arg("snap_from"), py::arg("snap_to"),
+          py::arg("use_base_metric") = false,
           py::call_guard<py::gil_scoped_release>());
 
     m.def("encode_polyline", &encodePolyline, "Encode (lat, lon) coordinates to polyline5");
@@ -177,7 +183,8 @@ PYBIND11_MODULE(routing_engine, m) {
         .def_readwrite("lon_b", &BatchRouteReq::lon_b)
         .def_readwrite("mode", &BatchRouteReq::mode)
         .def_readwrite("include_polyline", &BatchRouteReq::include_polyline)
-        .def_readwrite("include_coords", &BatchRouteReq::include_coords);
+        .def_readwrite("include_coords", &BatchRouteReq::include_coords)
+        .def_readwrite("use_base_metric", &BatchRouteReq::use_base_metric);
 
     py::class_<BatchRouteItemResult>(m, "BatchRouteItemResult")
         .def_readonly("valid", &BatchRouteItemResult::valid)
@@ -215,6 +222,25 @@ PYBIND11_MODULE(routing_engine, m) {
           "Execute a batch of CCH routing queries in parallel with GIL released",
           py::arg("ctx"), py::arg("tree"), py::arg("reqs"),
           py::arg("num_threads") = 2, py::arg("max_snap_dist_m") = 5000.0);
+
+    // ─── P5: Spatial Weather Grid ─────────────────────────────────────────────
+    py::class_<WeatherCellBBox>(m, "WeatherCellBBox")
+        .def_readonly("cell_id", &WeatherCellBBox::cell_id)
+        .def_readonly("min_lat", &WeatherCellBBox::min_lat)
+        .def_readonly("min_lon", &WeatherCellBBox::min_lon)
+        .def_readonly("max_lat", &WeatherCellBBox::max_lat)
+        .def_readonly("max_lon", &WeatherCellBBox::max_lon)
+        .def_readonly("center_lat", &WeatherCellBBox::center_lat)
+        .def_readonly("center_lon", &WeatherCellBBox::center_lon);
+
+    py::class_<WeatherGrid>(m, "WeatherGrid")
+        .def_static("build", &WeatherGrid::build,
+                    py::arg("min_lat"), py::arg("max_lat"),
+                    py::arg("min_lon"), py::arg("max_lon"),
+                    py::arg("cell_deg") = 0.1)
+        .def("num_cells", &WeatherGrid::numCells)
+        .def("get_cell_id", &WeatherGrid::getCellId)
+        .def("get_cell_bbox", &WeatherGrid::getCellBBox);
 }
 
 // Cấu trúc sử dụng trong Python:
