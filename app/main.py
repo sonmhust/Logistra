@@ -3,20 +3,31 @@ from fastapi import FastAPI, HTTPException, Header, Response
 # pyrefly: ignore [missing-import]
 from fastapi.staticfiles import StaticFiles
 # pyrefly: ignore [missing-import]
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+try:
+    # pyrefly: ignore [missing-import]
+    from fastapi.responses import ORJSONResponse as DefaultFastResponse
+except Exception:
+    DefaultFastResponse = JSONResponse
 # pyrefly: ignore [missing-import]
 from fastapi.middleware.cors import CORSMiddleware
 # pyrefly: ignore [missing-import]
 from pydantic import BaseModel
 from typing import Optional, List
+import asyncio
 import sys
 import os
 import json
 import redis
 
+from app.batcher import SelfClockingBatcher, QueueFullError
+
 DATA_DIR = os.environ.get("DATA_DIR", "/app/data")
 ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
 DYNAMIC_METRIC = os.environ.get("DYNAMIC_METRIC", "1") != "0"
+BATCHING_ENABLED = os.environ.get("BATCHING", "1") != "0"
+ENGINE_THREADS = int(os.environ.get("ENGINE_THREADS", str(min(os.cpu_count() or 2, 2))))
+MAX_SNAP_DIST_M = float(os.environ.get("MAX_SNAP_DIST_M", "5000.0"))
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "build")))
 
@@ -29,8 +40,9 @@ except ImportError as e:
 
 app = FastAPI(
     title="Routing Engine API",
-    description="C++ Routing Engine (Contraction Hierarchies) wrapped via Pybind11",
-    version="1.0.0"
+    description="C++ CCH Routing Engine wrapped via Pybind11 (GIL-free + Self-Clocking Batcher)",
+    version="2.0.0",
+    default_response_class=DefaultFastResponse,
 )
 
 # CORS cho phép local dev (browser gọi thẳng API không qua Nginx)
@@ -137,14 +149,98 @@ def geocode_with_cache(query: str) -> dict | None:
     return data
 
 
-def compute_route(lat_a: float, lon_a: float, lat_b: float, lon_b: float, mode: int, response: Optional[Response] = None) -> dict:
+batcher: Optional[SelfClockingBatcher] = None
+
+
+def _run_cch_batch(reqs: list) -> list:
+    return routing_engine.route_batch_cch(cch_ctx, snap, reqs, ENGINE_THREADS, MAX_SNAP_DIST_M)
+
+
+def _format_batch_item(item, fmt: str, response: Optional[Response]) -> dict:
+    if not item.valid:
+        if item.error_code in ("out_of_bounds", "snap_too_far"):
+            raise HTTPException(status_code=400, detail=f"Toạ độ không hợp lệ ({item.error_code}).")
+        if item.error_code == "engine_not_ready":
+            raise HTTPException(status_code=503, detail="CCH Engine chưa sẵn sàng.")
+        raise HTTPException(status_code=404, detail="Không tìm thấy đường đi giữa 2 điểm.")
+
+    if response is not None:
+        response.headers["X-Metric-Version"] = str(item.metric_version)
+        response.headers["Cache-Control"] = "no-store"
+
+    out = {
+        "success": True,
+        "metric_version": item.metric_version,
+        "distance_m": round(item.distance_m, 2),
+        "distance_km": round(item.distance_m / 1000.0, 3),
+        "time_s": round(item.time_s, 2),
+        "time_min": round(item.time_s / 60.0, 2),
+        "snap_from": {
+            "lat": item.snap_from_lat,
+            "lon": item.snap_from_lon,
+            "dist_m": round(item.snap_from_dist_m, 1),
+            "t": round(item.snap_from_t, 4),
+        },
+        "snap_to": {
+            "lat": item.snap_to_lat,
+            "lon": item.snap_to_lon,
+            "dist_m": round(item.snap_to_dist_m, 1),
+            "t": round(item.snap_to_t, 4),
+        },
+    }
+    if fmt == "polyline":
+        out["polyline"] = item.polyline
+    else:
+        out["path_coords"] = item.path_coords
+    return out
+
+
+async def compute_route(
+    lat_a: float,
+    lon_a: float,
+    lat_b: float,
+    lon_b: float,
+    mode: int,
+    fmt: str = "legacy",
+    response: Optional[Response] = None,
+) -> dict:
+    global batcher
     if not cch_ctx or not snap:
         raise HTTPException(status_code=503, detail="CCH Engine chưa sẵn sàng hoặc thiếu file data.")
 
+    # Lớp 1: Kiểm tra Bounding Box nhanh trước khi đưa vào hàng đợi/C++
+    if hasattr(cch_ctx, "is_within_bounds"):
+        if not cch_ctx.is_within_bounds(lat_a, lon_a) or not cch_ctx.is_within_bounds(lat_b, lon_b):
+            raise HTTPException(status_code=400, detail="Toạ độ nằm ngoài phạm vi bản đồ phục vụ.")
+
+    if BATCHING_ENABLED and hasattr(routing_engine, "route_batch_cch"):
+        if batcher is None:
+            batcher = SelfClockingBatcher(_run_cch_batch, max_batch=64, max_queue=1024, deadline_s=2.0)
+        req_obj = routing_engine.BatchRouteReq()
+        req_obj.lat_a = lat_a
+        req_obj.lon_a = lon_a
+        req_obj.lat_b = lat_b
+        req_obj.lon_b = lon_b
+        req_obj.mode = mode
+        req_obj.include_polyline = (fmt == "polyline")
+        req_obj.include_coords = (fmt != "polyline")
+        try:
+            item = await batcher.submit(req_obj)
+        except QueueFullError:
+            raise HTTPException(
+                status_code=503,
+                detail="Hệ thống quá tải, vui lòng thử lại.",
+                headers={"Retry-After": "1"},
+            )
+        except asyncio.TimeoutError:
+            raise HTTPException(status_code=504, detail="Hết thời gian chờ xử lý tuyến đường.")
+        return _format_batch_item(item, fmt, response)
+
+    # Fallback trực tiếp (khi BATCHING=0) — đã nhả GIL ở tầng C++
     snap_from = routing_engine.snap_nearest_cch_cached(snap, cch_ctx, lat_a, lon_a)
     snap_to   = routing_engine.snap_nearest_cch_cached(snap, cch_ctx, lat_b, lon_b)
 
-    if not snap_from.valid or not snap_to.valid:
+    if not snap_from.valid or not snap_to.valid or snap_from.dist_m > MAX_SNAP_DIST_M or snap_to.dist_m > MAX_SNAP_DIST_M:
         raise HTTPException(status_code=400, detail="Toạ độ không nằm trên bản đồ hoặc quá xa đường đi.")
 
     route = routing_engine.find_shortest_path_cch_endpoints(cch_ctx, snap_from, snap_to)
@@ -156,14 +252,13 @@ def compute_route(lat_a: float, lon_a: float, lat_b: float, lon_b: float, mode: 
         response.headers["X-Metric-Version"] = str(route.metric_version)
         response.headers["Cache-Control"] = "no-store"
 
-    return {
+    out = {
         "success": True,
         "metric_version": route.metric_version,
         "distance_m": round(route.distance_m, 2),
         "distance_km": round(route.distance_m / 1000.0, 3),
         "time_s": round(route.time_s, 2),
         "time_min": round(route.time_s / 60.0, 2),
-        "path_coords": route.path_coords,
         "snap_from": {
             "lat": snap_from.proj_lat,
             "lon": snap_from.proj_lon,
@@ -177,6 +272,11 @@ def compute_route(lat_a: float, lon_a: float, lat_b: float, lon_b: float, mode: 
             "t": round(snap_to.t, 4)
         },
     }
+    if fmt == "polyline" and hasattr(routing_engine, "encode_polyline"):
+        out["polyline"] = routing_engine.encode_polyline(route.path_coords)
+    else:
+        out["path_coords"] = route.path_coords
+    return out
 
 
 # ──────────────────────────────────────────────
@@ -190,8 +290,8 @@ class CoordsRouteRequest(BaseModel):
     mode: int = 1  # 1 = MODE_CAR
 
 @app.post("/route/coords", summary="Tìm đường từ toạ độ GPS")
-def route_from_coords(req: CoordsRouteRequest, response: Response):
-    return compute_route(req.lat_a, req.lon_a, req.lat_b, req.lon_b, req.mode, response)
+async def route_from_coords(req: CoordsRouteRequest, response: Response, format: str = "legacy"):
+    return await compute_route(req.lat_a, req.lon_a, req.lat_b, req.lon_b, req.mode, format, response)
 
 
 # ──────────────────────────────────────────────
@@ -203,7 +303,7 @@ class PoiRouteRequest(BaseModel):
     mode: int = 1
 
 @app.post("/route/poi", summary="Tìm đường từ tên địa điểm (Geocoding + Routing)")
-def route_from_poi(req: PoiRouteRequest, response: Response):
+async def route_from_poi(req: PoiRouteRequest, response: Response, format: str = "legacy"):
     origin = geocode_with_cache(req.from_poi)
     if not origin:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy địa điểm: '{req.from_poi}'")
@@ -212,7 +312,7 @@ def route_from_poi(req: PoiRouteRequest, response: Response):
     if not destination:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy địa điểm: '{req.to_poi}'")
 
-    result = compute_route(origin["lat"], origin["lon"], destination["lat"], destination["lon"], req.mode, response)
+    result = await compute_route(origin["lat"], origin["lon"], destination["lat"], destination["lon"], req.mode, format, response)
     result["from"] = origin
     result["to"] = destination
     return result

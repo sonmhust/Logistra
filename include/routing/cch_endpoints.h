@@ -15,8 +15,17 @@ struct CCHEngineContext {
     std::vector<double> lon; // Tọa độ theo old_id (khớp với SnapTree)
     double center_lat = 0.0;
     double center_lon = 0.0;
+    double min_lat = 0.0, max_lat = 0.0;
+    double min_lon = 0.0, max_lon = 0.0;
     MetricStore store;
     uint64_t topology_id = 1;
+
+    // Lớp 1 kiểm tra vùng bản đồ phục vụ (Dynamic Bounding Box)
+    bool isWithinBounds(double q_lat, double q_lon, double margin_deg = 0.05) const {
+        if (!topo || topo->num_nodes == 0) return false;
+        return q_lat >= (min_lat - margin_deg) && q_lat <= (max_lat + margin_deg) &&
+               q_lon >= (min_lon - margin_deg) && q_lon <= (max_lon + margin_deg);
+    }
 };
 
 // Kết quả trả về kèm metric_version để truy vết (P3.4)

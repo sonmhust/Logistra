@@ -30,8 +30,8 @@ A high-performance, in-memory routing engine and spatial geocoding service writt
 | **P1** | Thread-safe, số nguyên hóa metric, snap 2 đầu mút, bật snap cache | ✅ Hoàn thành | 2026-11-19 |
 | **P2** | CCH tĩnh (Hybrid Lower-Triangles, Elimination Tree, Dijkstra Oracle, Washington 13M nodes) | ✅ Hoàn thành | 2026-11-29 |
 | **P3** | Metric động, `MetricStore` atomic swap, parallel customization, API CCH + POI bias | ✅ Hoàn thành | 2026-11-29 |
-| P4 | GIL release, continuous batching | 🔲 Kế tiếp | |
-| P5 | Weather metric, Leaflet demo | 🔲 Chưa bắt đầu | |
+| **P4** | GIL release (`D1`), Self-Clocking Batcher, Polyline5, `orjson`/`uvloop`, 1-worker Docker (`D10`) | ✅ Hoàn thành | 2026-11-29 |
+| P5 | Weather metric, Leaflet demo | 🔲 Kế tiếp | |
 | P6 | Ma trận + VRP | 🔲 Chưa bắt đầu | |
 
 ### Key Technical Findings & Resolutions (Phase 0 & 1)
