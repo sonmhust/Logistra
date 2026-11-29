@@ -268,6 +268,7 @@ var map = L.map('map', {
   center: [47.6062, -122.3321],
   zoom: 12,
   zoomControl: true,
+  preferCanvas: true,
 });
 var comparePolyline = null;
 var weatherLayer = null;
@@ -421,6 +422,21 @@ function esc(s) {
 // ── Find Route ────────────────────────────────────────────────────────────
 document.getElementById('btn-route').addEventListener('click', findRoute);
 
+function decodePolyline5(str) {
+  if (!str) return [];
+  var coords = [], idx = 0, len = str.length, lat = 0, lng = 0;
+  while (idx < len) {
+    var b, shift = 0, result = 0;
+    do { b = str.charCodeAt(idx++) - 63; result |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
+    lat += (result & 1) ? ~(result >> 1) : (result >> 1);
+    shift = 0; result = 0;
+    do { b = str.charCodeAt(idx++) - 63; result |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
+    lng += (result & 1) ? ~(result >> 1) : (result >> 1);
+    coords.push([lat * 1e-5, lng * 1e-5]);
+  }
+  return coords;
+}
+
 function findRoute() {
   if (!markerA || !markerB) return;
   var btn = document.getElementById('btn-route');
@@ -434,7 +450,7 @@ function findRoute() {
 
   var t0 = performance.now();
 
-  fetch(API_BASE + '/route/coords', {
+  fetch(API_BASE + '/route/coords?format=polyline', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ lat_a: latA, lon_a: lonA, lat_b: latB, lon_b: lonB, mode: transportMode })
@@ -457,11 +473,11 @@ function renderRoute(data, elapsedMs) {
   if (snapMarkerA) { map.removeLayer(snapMarkerA); snapMarkerA = null; }
   if (snapMarkerB) { map.removeLayer(snapMarkerB); snapMarkerB = null; }
 
-  var coords = data.path_coords;
+  var coords = data.polyline ? decodePolyline5(data.polyline) : data.path_coords;
   if (!coords || coords.length < 2) { showToast('No path coordinates found.'); return; }
 
   routePolyline = L.polyline(coords, {
-    color: '#c68a42', weight: 4, opacity: 0.9, smoothFactor: 1, lineCap: 'round', lineJoin: 'round',
+    color: '#c68a42', weight: 4, opacity: 0.9, smoothFactor: 1.5, lineCap: 'round', lineJoin: 'round',
   }).addTo(map);
   map.fitBounds(routePolyline.getBounds(), { padding: [40, 40] });
 
@@ -599,15 +615,17 @@ document.getElementById('btn-compare').onclick = function() {
   var a = markerA.getLatLng(), b = markerB.getLatLng();
   var body = JSON.stringify({ lat_a: a.lat, lon_a: a.lng, lat_b: b.lat, lon_b: b.lng, mode: transportMode });
   Promise.all([
-    fetch(API_BASE + '/route/coords?metric=base', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body }).then(function(r){ return r.json(); }),
-    fetch(API_BASE + '/route/coords?metric=current', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body }).then(function(r){ return r.json(); })
+    fetch(API_BASE + '/route/coords?format=polyline&metric=base', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body }).then(function(r){ return r.json(); }),
+    fetch(API_BASE + '/route/coords?format=polyline&metric=current', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body }).then(function(r){ return r.json(); })
   ]).then(function(res) {
     var dry = res[0], rain = res[1];
     if (comparePolyline) map.removeLayer(comparePolyline);
-    if (dry.path_coords && dry.path_coords.length >= 2) {
-      comparePolyline = L.polyline(dry.path_coords, { color: '#3498db', weight: 4, opacity: 0.75, dashArray: '6,6' }).addTo(map);
+    var dryCoords = dry.polyline ? decodePolyline5(dry.polyline) : dry.path_coords;
+    var rainCoords = rain.polyline ? decodePolyline5(rain.polyline) : rain.path_coords;
+    if (dryCoords && dryCoords.length >= 2) {
+      comparePolyline = L.polyline(dryCoords, { color: '#3498db', weight: 4, opacity: 0.75, dashArray: '6,6', smoothFactor: 1.5 }).addTo(map);
     }
-    if (rain.path_coords && rain.path_coords.length >= 2) {
+    if (rainCoords && rainCoords.length >= 2) {
       renderRoute(rain, 0);
       var diff_s = (rain.time_s || 0) - (dry.time_s || 0);
       showToast('Dry: ' + formatTime(dry.time_s) + ' vs Rain: ' + formatTime(rain.time_s) + ' (' + (diff_s >= 0 ? '+' : '') + diff_s.toFixed(0) + 's)');
