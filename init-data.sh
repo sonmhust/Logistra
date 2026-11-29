@@ -2,7 +2,7 @@
 set -e
 
 DATA_DIR="/app/data"
-REQUIRED_FILES=("hanoi_ch.bin" "snap_tree.bin" "database.sqlite")
+REQUIRED_FILES=("cch_topo.bin" "cch_metric.bin" "snap_tree.bin" "database.sqlite")
 
 echo "[init] Kiểm tra dữ liệu bản đồ..."
 
@@ -39,5 +39,5 @@ else
     fi
 fi
 
-echo "[init] Khởi động FastAPI trên cổng 8000..."
-exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4
+echo "[init] Khởi động FastAPI (1 worker + uvloop + httptools + C++ ThreadPool) trên cổng 8000..."
+exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --loop uvloop --http httptools

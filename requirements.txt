@@ -2,3 +2,6 @@ fastapi
 uvicorn[standard]
 pydantic
 redis
+orjson
+uvloop; sys_platform != 'win32'
+httptools; sys_platform != 'win32'

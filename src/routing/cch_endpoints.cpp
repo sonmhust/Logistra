@@ -96,16 +96,28 @@ bool loadCCHContext(CCHEngineContext& ctx,
     ctx.lon.resize(topo->num_nodes);
 
     double sum_lat = 0.0, sum_lon = 0.0;
+    double min_la = 90.0, max_la = -90.0;
+    double min_lo = 180.0, max_lo = -180.0;
     for (uint32_t r = 0; r < topo->num_nodes; ++r) {
         uint32_t old_id = topo->order[r];
-        ctx.lat[old_id] = lat_r[r];
-        ctx.lon[old_id] = lon_r[r];
-        sum_lat += lat_r[r];
-        sum_lon += lon_r[r];
+        double la = lat_r[r];
+        double lo = lon_r[r];
+        ctx.lat[old_id] = la;
+        ctx.lon[old_id] = lo;
+        sum_lat += la;
+        sum_lon += lo;
+        if (la < min_la) min_la = la;
+        if (la > max_la) max_la = la;
+        if (lo < min_lo) min_lo = lo;
+        if (lo > max_lo) max_lo = lo;
     }
     if (topo->num_nodes > 0) {
         ctx.center_lat = sum_lat / static_cast<double>(topo->num_nodes);
         ctx.center_lon = sum_lon / static_cast<double>(topo->num_nodes);
+        ctx.min_lat = min_la;
+        ctx.max_lat = max_la;
+        ctx.min_lon = min_lo;
+        ctx.max_lon = max_lo;
     }
 
     auto snap = std::make_shared<MetricSnapshot>();

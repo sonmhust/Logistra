@@ -8,6 +8,8 @@
 #include "address_parser.h"
 #include "routing.h"   // also declares snapNearestCached
 #include "routing/cch_endpoints.h"
+#include "routing/cch_batch.h"
+#include "routing/polyline.h"
 
 namespace py = pybind11;
 
@@ -123,6 +125,12 @@ PYBIND11_MODULE(routing_engine, m) {
         .def(py::init<>())
         .def_readonly("center_lat", &CCHEngineContext::center_lat)
         .def_readonly("center_lon", &CCHEngineContext::center_lon)
+        .def_readonly("min_lat", &CCHEngineContext::min_lat)
+        .def_readonly("max_lat", &CCHEngineContext::max_lat)
+        .def_readonly("min_lon", &CCHEngineContext::min_lon)
+        .def_readonly("max_lon", &CCHEngineContext::max_lon)
+        .def("is_within_bounds", &CCHEngineContext::isWithinBounds,
+             py::arg("lat"), py::arg("lon"), py::arg("margin_deg") = 0.05)
         .def("metric_version", [](const CCHEngineContext& ctx) {
             auto s = ctx.store.acquire();
             return s ? s->version : 0ULL;
@@ -145,15 +153,68 @@ PYBIND11_MODULE(routing_engine, m) {
         .def_readonly("path_nodes", &CCHRouteResult::path_nodes);
 
     m.def("load_cch_context", &loadCCHContext, "Load CCH topology and metric into CCHEngineContext",
-          py::arg("ctx"), py::arg("topo_path"), py::arg("metric_path"));
+          py::arg("ctx"), py::arg("topo_path"), py::arg("metric_path"),
+          py::call_guard<py::gil_scoped_release>());
 
     m.def("snap_nearest_cch_cached", &snapNearestCCHCached,
-          "Snap GPS point to nearest edge using CCHEngineContext coordinates + sharded cache",
-          py::arg("tree"), py::arg("ctx"), py::arg("lat"), py::arg("lon"));
+          "Snap GPS point to nearest edge using CCHEngineContext coordinates + sharded cache (GIL released)",
+          py::arg("tree"), py::arg("ctx"), py::arg("lat"), py::arg("lon"),
+          py::call_guard<py::gil_scoped_release>());
 
     m.def("find_shortest_path_cch_endpoints", &findShortestPathCCHEndpoints,
-          "Find shortest path between 2 snap endpoints using CCH + atomic MetricStore",
-          py::arg("ctx"), py::arg("snap_from"), py::arg("snap_to"));
+          "Find shortest path between 2 snap endpoints using CCH + atomic MetricStore (GIL released)",
+          py::arg("ctx"), py::arg("snap_from"), py::arg("snap_to"),
+          py::call_guard<py::gil_scoped_release>());
+
+    m.def("encode_polyline", &encodePolyline, "Encode (lat, lon) coordinates to polyline5");
+    m.def("decode_polyline", &decodePolyline, "Decode polyline5 to (lat, lon) coordinates");
+
+    py::class_<BatchRouteReq>(m, "BatchRouteReq")
+        .def(py::init<>())
+        .def_readwrite("lat_a", &BatchRouteReq::lat_a)
+        .def_readwrite("lon_a", &BatchRouteReq::lon_a)
+        .def_readwrite("lat_b", &BatchRouteReq::lat_b)
+        .def_readwrite("lon_b", &BatchRouteReq::lon_b)
+        .def_readwrite("mode", &BatchRouteReq::mode)
+        .def_readwrite("include_polyline", &BatchRouteReq::include_polyline)
+        .def_readwrite("include_coords", &BatchRouteReq::include_coords);
+
+    py::class_<BatchRouteItemResult>(m, "BatchRouteItemResult")
+        .def_readonly("valid", &BatchRouteItemResult::valid)
+        .def_readonly("error_code", &BatchRouteItemResult::error_code)
+        .def_readonly("distance_m", &BatchRouteItemResult::distance_m)
+        .def_readonly("time_s", &BatchRouteItemResult::time_s)
+        .def_readonly("metric_version", &BatchRouteItemResult::metric_version)
+        .def_readonly("polyline", &BatchRouteItemResult::polyline)
+        .def_readonly("path_coords", &BatchRouteItemResult::path_coords)
+        .def_readonly("snap_from_lat", &BatchRouteItemResult::snap_from_lat)
+        .def_readonly("snap_from_lon", &BatchRouteItemResult::snap_from_lon)
+        .def_readonly("snap_from_dist_m", &BatchRouteItemResult::snap_from_dist_m)
+        .def_readonly("snap_from_t", &BatchRouteItemResult::snap_from_t)
+        .def_readonly("snap_to_lat", &BatchRouteItemResult::snap_to_lat)
+        .def_readonly("snap_to_lon", &BatchRouteItemResult::snap_to_lon)
+        .def_readonly("snap_to_dist_m", &BatchRouteItemResult::snap_to_dist_m)
+        .def_readonly("snap_to_t", &BatchRouteItemResult::snap_to_t);
+
+    // P4.2: Parse Python list khi còn GIL, nhả GIL khi chạy song song C++ thread pool
+    m.def("route_batch_cch",
+          [](const CCHEngineContext& ctx, const SnapTree& tree,
+             const py::list& py_reqs, uint32_t num_threads, double max_snap_dist_m) {
+              std::vector<BatchRouteReq> reqs;
+              reqs.reserve(py_reqs.size());
+              for (const auto& obj : py_reqs) {
+                  reqs.push_back(obj.cast<BatchRouteReq>());
+              }
+              std::vector<BatchRouteItemResult> out;
+              {
+                  py::gil_scoped_release release;
+                  out = routeBatchCCH(ctx, tree, reqs, num_threads, max_snap_dist_m);
+              }
+              return out;
+          },
+          "Execute a batch of CCH routing queries in parallel with GIL released",
+          py::arg("ctx"), py::arg("tree"), py::arg("reqs"),
+          py::arg("num_threads") = 2, py::arg("max_snap_dist_m") = 5000.0);
 }
 
 // Cấu trúc sử dụng trong Python:

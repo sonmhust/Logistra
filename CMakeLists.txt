@@ -48,6 +48,8 @@ pybind11_add_module(routing_engine
     src/routing/cch_serializer.cpp
     src/routing/cch_endpoints.cpp
     src/routing/metric_manager.cpp
+    src/routing/polyline.cpp
+    src/routing/cch_batch.cpp
 )
 target_include_directories(routing_engine PRIVATE include)
 target_link_libraries(routing_engine PRIVATE
