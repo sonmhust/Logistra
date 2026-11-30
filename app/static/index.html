@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Urbanist:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/app.css?v=en3" />
+  <link rel="stylesheet" href="/app.css?v=en4" />
 </head>
 
 <body>
@@ -33,7 +33,7 @@
     <div class="topbar-center" id="topbar-session-strip">
       <span class="kpi-inline">Session <strong id="hdr-session">--</strong></span>
       <span class="kpi-inline">Time <strong id="hdr-time">07:00</strong></span>
-      <span class="kpi-inline freeze">Freeze 30m <strong id="hdr-freeze">--</strong><button type="button" class="info-btn info-tip-btn" data-tip="30-minute Freeze Horizon: Mọi điểm dừng có ETA trong vòng 30 phút tới kể từ Current Time — và các đơn đã bốc lên xe — sẽ bị khóa cứng (LOCKED) để tài xế kịp thực hiện, không bị đổi xe khi Re-optimize." aria-label="Freeze 30m info">i</button></span>
+      <span class="kpi-inline freeze">Freeze 30m <strong id="hdr-freeze">--</strong><button type="button" class="info-btn info-tip-btn" data-tip="Stops scheduled within the next 30 minutes (or orders already picked up) are locked so drivers aren't interrupted mid-route when you re-optimize." aria-label="Freeze 30m info">i</button></span>
       <span class="kpi-inline">Served <strong id="hdr-served" style="color:var(--ok);">0</strong>/<strong
           id="hdr-total">0</strong></span>
       <span class="kpi-inline">Deferred <strong id="hdr-def" style="color:var(--warn);">0</strong></span>
@@ -127,7 +127,7 @@
             <label style="font-size:12px;color:var(--text-2);display:inline-flex;align-items:center;gap:4px;">Wait (m):
               <input type="number" id="inp-wait-min" value="15" min="1" max="180" class="input tabular"
                 style="width:56px;" />
-              <button type="button" class="info-btn info-tip-btn" data-tip="Thời gian chờ (phút) trước khi một đơn hàng bị hoãn (Deferred) đến hạn được thử chèn lại vào lộ trình khi bấm Retry Deferred." aria-label="Wait info">i</button>
+              <button type="button" class="info-btn info-tip-btn" data-tip="How many minutes to wait before a deferred order is eligible for another dispatch attempt." aria-label="Wait info">i</button>
             </label>
             <label style="font-size:12px;color:var(--text-2);display:inline-flex;align-items:center;gap:4px;">Budget:
               <select id="inp-opt-budget" class="input tabular" style="width:128px;padding:4px 6px;" title="Day-Start Economy Optimization Budget">
@@ -137,23 +137,23 @@
                 <option value="600">Oracle (600s)</option>
                 <option value="15">Quick (15s)</option>
               </select>
-              <button type="button" class="info-btn info-tip-btn" data-tip="Ngân sách thời gian tối đa cho thuật toán Multi-Start ALNS đầu ngày. Thời gian càng lớn thì chi phí đội xe (số xe + km) càng được tối ưu sâu." aria-label="Budget info">i</button>
+              <button type="button" class="info-btn info-tip-btn" data-tip="Maximum time spent searching for the most cost-effective routes. Longer budgets can reduce the number of trucks and total mileage." aria-label="Budget info">i</button>
             </label>
             <span class="btn-with-info">
               <button class="btn primary sm" id="btn-run-plan" type="button">Run Planning</button>
-              <button type="button" class="info-btn info-tip-btn" data-tip="Chạy thuật toán lập lịch đầu ngày (k-Regret + Multi-Start ALNS + Fleet Minimization + M4 Tail-Swap) cho toàn bộ danh sách đơn." aria-label="Run Planning info">i</button>
+              <button type="button" class="info-btn info-tip-btn" data-tip="Generate the full-day dispatch schedule for all uploaded orders and available trucks." aria-label="Run Planning info">i</button>
             </span>
             <span class="btn-with-info">
               <button class="btn sm" id="btn-retry-deferred" type="button" disabled>Retry Deferred</button>
-              <button type="button" class="info-btn info-tip-btn" data-tip="Thử chèn lại các đơn trong hàng chờ Deferred đã hết thời gian Wait (m), ưu tiên đơn có TTL thấp nhất (sắp hết hạn) trước và áp dụng ngưỡng bù lỗ 15%–25%." aria-label="Retry Deferred info">i</button>
+              <button type="button" class="info-btn info-tip-btn" data-tip="Re-check deferred orders that have finished waiting and fit them into open truck capacity, prioritizing orders closest to their deadline." aria-label="Retry Deferred info">i</button>
             </span>
             <span class="btn-with-info">
               <button class="btn sm" id="btn-reoptimize" type="button" disabled>Re-optimize (30m)</button>
-              <button type="button" class="info-btn info-tip-btn" data-tip="Tái tối ưu toàn bộ lộ trình phần chưa đóng băng sau Current Time, bảo toàn tuyệt đối các điểm trong vùng Freeze 30 phút và hàng đã bốc." aria-label="Re-optimize info">i</button>
+              <button type="button" class="info-btn info-tip-btn" data-tip="Re-balance remaining unstarted stops around current time while keeping the next 30 minutes locked for drivers." aria-label="Re-optimize info">i</button>
             </span>
             <span class="btn-with-info">
               <button class="btn danger sm" id="btn-end-of-day" type="button" disabled>End of Day</button>
-              <button type="button" class="info-btn info-tip-btn" data-tip="Chốt ca cuối ngày: chuyển toàn bộ đơn còn trong Deferred sang Next-Day Backlog (tự động giảm TTL và tăng ưu tiên cho ngày hôm sau)." aria-label="End of Day info">i</button>
+              <button type="button" class="info-btn info-tip-btn" data-tip="Close today's shift and roll over any remaining unserved orders so they are prioritized for tomorrow's schedule." aria-label="End of Day info">i</button>
             </span>
           </div>
 
