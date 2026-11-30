@@ -392,9 +392,9 @@ def build_vehicle_types_template_xlsx() -> bytes:
         cell.fill = fill
         cell.font = font
 
-    ws.append(["VAN_REEFER", "Van Lanh 1.5T", 4, 1500, 9.0, 6, 300, "reefer,liftgate", "D1", "07:00", "19:00", 95, 1.1, 36, 320, "Cho hang lanh"])
-    ws.append(["TRUCK_3T", "Tai Trung 3.5T", 6, 3500, 18.0, 12, 600, "liftgate,high_roof", "D1", "06:30", "19:30", 130, 1.4, 42, 400, "Thung kin co buong nang"])
-    ws.append(["TRUCK_8T_HAZ", "Tai Nang 8T Hazmat", 2, 8000, 35.0, 20, 1000, "hazmat,liftgate", "D1", "06:00", "20:00", 210, 1.9, 50, 500, "Hang nguy hiem"])
+    ws.append(["VAN_REEFER", "Refrigerated Van 1.5T", 4, 1500, 9.0, 6, 300, "reefer,liftgate", "D1", "07:00", "19:00", 95, 1.1, 36, 320, "Temperature-controlled cold-chain van"])
+    ws.append(["TRUCK_3T", "Medium Box Truck 3.5T", 6, 3500, 18.0, 12, 600, "liftgate,high_roof", "D1", "06:30", "19:30", 130, 1.4, 42, 400, "High-roof enclosed box truck with hydraulic liftgate"])
+    ws.append(["TRUCK_8T_HAZ", "Heavy Hazmat Truck 8T", 2, 8000, 35.0, 20, 1000, "hazmat,liftgate", "D1", "06:00", "20:00", 210, 1.9, 50, 500, "Hazmat-certified heavy freight truck"])
 
     buf = io.BytesIO()
     wb.save(buf)

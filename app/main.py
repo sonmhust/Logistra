@@ -23,6 +23,7 @@ import redis
 
 from app.batcher import SelfClockingBatcher, QueueFullError
 from app.coverage import build_or_load_coverage_mask, point_in_coverage
+from app.vrp.address_verifier import suggest_locations, verify_and_resolve_address
 from app.vrp.confirmation_store import DriverConfirmationStore
 from app.vrp.fleet_store import (
     FleetTypeCatalogStore,
@@ -32,7 +33,15 @@ from app.vrp.fleet_store import (
     import_vehicle_types_xlsx,
 )
 from app.vrp.geocoder import WA5TierGeocoder, export_locations_resolved_xlsx
-from app.vrp.planner import plan_day_start_from_workbook
+from app.vrp.planner import (
+    add_order_to_session,
+    build_vehicle_route_geometry,
+    end_of_day_rollover,
+    plan_day_start_from_workbook,
+    reoptimize_session,
+    retry_due_deferred,
+)
+from app.vrp.session_store import DispatchSessionManager, export_next_day_backlog_xlsx
 from app.vrp.us_address import parse_us_address
 from app.vrp.xlsx_importer import import_vrp_workbook
 from app.weather.provider import OpenMeteoProvider, FixtureProvider
@@ -84,6 +93,7 @@ geocoder = None
 vrp_confirm_store: Optional[DriverConfirmationStore] = None
 vrp_geocoder: Optional[WA5TierGeocoder] = None
 vrp_fleet_store: Optional[FleetTypeCatalogStore] = None
+vrp_session_manager: Optional[DispatchSessionManager] = None
 cache: redis.Redis = None
 admin_overrides: dict = {}
 next_override_id: int = 1
@@ -729,6 +739,70 @@ async def vrp_download_resolved(file: UploadFile = File(...)):
     )
 
 
+class LocationVerifyReq(BaseModel):
+    raw_address: str = ""
+    house_number: str = ""
+    street: str = ""
+    city: str = ""
+    state: str = "WA"
+    zip_code: str = ""
+    location_id: str = ""
+    name: str = ""
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    persist_confirmed: bool = False
+
+
+@app.post("/vrp/locations/verify", summary="Bóc tách địa chỉ Mỹ (CRF/libpostal) + đối chiếu 5 tầng & SCC")
+def vrp_verify_location(req: LocationVerifyReq):
+    geo = _ensure_vrp_geocoder()
+    return verify_and_resolve_address(
+        raw_address=req.raw_address,
+        house_number=req.house_number,
+        street=req.street,
+        city=req.city,
+        state=req.state,
+        zip_code=req.zip_code,
+        location_id=req.location_id,
+        name=req.name,
+        lat=req.lat,
+        lon=req.lon,
+        geocoder=geo,
+        persist_confirmed=req.persist_confirmed,
+    )
+
+
+@app.get("/vrp/locations/suggest", summary="Gợi ý địa điểm (Location Book: session -> confirmed -> places_fts)")
+def vrp_suggest_locations(
+    q: str = Query(default=""),
+    session_id: Optional[str] = Query(default=None),
+    limit: int = Query(default=10, ge=1, le=30),
+):
+    geo = _ensure_vrp_geocoder()
+    sess_locs = None
+    if session_id:
+        sm = _ensure_session_manager()
+        sess = sm.get_session(session_id)
+        if sess is not None:
+            sess_locs = [
+                {
+                    "location_id": gl.location_id,
+                    "name": gl.name,
+                    "raw_address": gl.raw_address,
+                    "city": gl.city,
+                    "snapped_lat": gl.snapped_lat,
+                    "snapped_lon": gl.snapped_lon,
+                    "resolved_lat": gl.resolved_lat,
+                    "resolved_lon": gl.resolved_lon,
+                }
+                for gl in sess.loc_by_id.values()
+            ]
+    return {
+        "query": q,
+        "suggestions": suggest_locations(query=q, geocoder=geo, session_locations=sess_locs, limit=limit),
+    }
+
+
 @app.post("/vrp/locations/{location_id}/confirm", summary="Lưu tọa độ tài xế/điều phối xác nhận (Tầng 2 WAL)")
 def vrp_confirm_location(location_id: str, req: LocationConfirmReq):
     geo = _ensure_vrp_geocoder()
@@ -860,6 +934,28 @@ def download_orders_template():
     )
 
 
+@app.get("/vrp/templates/orders-stress.xlsx", summary="Tải file XLSX mẫu Phức tạp 120 đơn (Multi-Vehicle Stress Test)")
+def download_orders_stress_template():
+    sample_path = os.path.join(os.path.dirname(__file__), "vrp", "fixtures", "wa_stress_120_orders.xlsx")
+    if not os.path.isfile(sample_path):
+        raise HTTPException(status_code=404, detail="Không tìm thấy file mẫu wa_stress_120_orders.xlsx.")
+    with open(sample_path, "rb") as f:
+        data = f.read()
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="Orders_120_stress_test.xlsx"'},
+    )
+
+
+def _ensure_session_manager() -> DispatchSessionManager:
+    global vrp_session_manager
+    if vrp_session_manager is None:
+        db_path = os.environ.get("VRP_BACKLOG_DB", "/app/data/order_backlog.sqlite")
+        vrp_session_manager = DispatchSessionManager(db_path)
+    return vrp_session_manager
+
+
 @app.post("/vrp/plan/day-start", summary="Tiền xử lý XLSX + chọn xe khả dụng + chia lộ trình PDPTW Hybrid (Phase 6.1-B)")
 async def vrp_plan_day_start(
     file: UploadFile = File(...),
@@ -867,6 +963,8 @@ async def vrp_plan_day_start(
     use_catalog_fleet: bool = Form(default=True),
     alns_max_iterations: int = Form(default=350),
     time_limit_s: float = Form(default=8.0),
+    current_time: str = Form(default="07:00"),
+    time_to_wait_min: float = Form(default=15.0),
 ):
     if not cch_ctx or not snap or not hasattr(routing_engine, "solve_pdptw_hybrid"):
         raise HTTPException(status_code=503, detail="C++ Hybrid PDPTW Solver chưa sẵn sàng.")
@@ -879,6 +977,7 @@ async def vrp_plan_day_start(
 
     geo = _ensure_vrp_geocoder()
     fstore = _ensure_fleet_store()
+    sm = _ensure_session_manager()
     return plan_day_start_from_workbook(
         raw_xlsx=raw,
         geocoder=geo,
@@ -892,7 +991,117 @@ async def vrp_plan_day_start(
         time_limit_s=time_limit_s,
         max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
         matrix_threads=MATRIX_THREADS,
+        session_manager=sm,
+        current_time_str=current_time,
+        time_to_wait_min=time_to_wait_min,
     )
+
+
+@app.post("/vrp/plan/{session_id}/orders/add", summary="Thêm đơn hàng động tức thì (Fast Path + ACCEPT/DEFER/REJECT)")
+def vrp_add_order(session_id: str, payload: dict):
+    if not cch_ctx or not snap or not hasattr(routing_engine, "insert_orders_fast"):
+        raise HTTPException(status_code=503, detail="C++ Fast Insertion chưa sẵn sàng.")
+    sm = _ensure_session_manager()
+    sess = sm.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
+    geo = _ensure_vrp_geocoder()
+    return add_order_to_session(
+        session=sess,
+        geocoder=geo,
+        routing_engine_mod=routing_engine,
+        cch_ctx=cch_ctx,
+        snap_tree=snap,
+        order_payload=payload,
+        current_time_str=payload.get("current_time"),
+        matrix_threads=MATRIX_THREADS,
+        max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
+    )
+
+
+@app.post("/vrp/plan/{session_id}/deferred/retry-due", summary="Thử lại các đơn DEFERRED đã tới hạn (FIFO Round-Robin)")
+def vrp_retry_deferred(
+    session_id: str,
+    current_time: Optional[str] = Query(default=None),
+    force_all: bool = Query(default=False),
+):
+    if not hasattr(routing_engine, "insert_orders_fast"):
+        raise HTTPException(status_code=503, detail="C++ Fast Insertion chưa sẵn sàng.")
+    sm = _ensure_session_manager()
+    sess = sm.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
+    return retry_due_deferred(
+        session=sess,
+        routing_engine_mod=routing_engine,
+        current_time_str=current_time,
+        force_all=force_all,
+    )
+
+
+@app.post("/vrp/plan/{session_id}/reoptimize", summary="Tái tối ưu đội xe (bảo toàn 30 phút cam kết) & gom đơn DEFERRED")
+def vrp_reoptimize_session(
+    session_id: str,
+    current_time: Optional[str] = Query(default=None),
+    alns_max_iterations: int = Query(default=300, ge=20, le=2000),
+    time_limit_s: float = Query(default=5.0, ge=0.5, le=30.0),
+):
+    if not hasattr(routing_engine, "solve_pdptw_hybrid"):
+        raise HTTPException(status_code=503, detail="C++ Hybrid Solver chưa sẵn sàng.")
+    sm = _ensure_session_manager()
+    sess = sm.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
+    return reoptimize_session(
+        session=sess,
+        routing_engine_mod=routing_engine,
+        current_time_str=current_time,
+        alns_max_iterations=alns_max_iterations,
+        time_limit_s=time_limit_s,
+    )
+
+
+@app.post("/vrp/plan/{session_id}/end-of-day", summary="Chốt ca: chuyển toàn bộ DEFERRED còn lại sang Công việc ngày mai")
+def vrp_end_of_day(session_id: str):
+    sm = _ensure_session_manager()
+    sess = sm.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
+    return end_of_day_rollover(session=sess, session_manager=sm)
+
+
+@app.get("/vrp/plan/{session_id}/backlog/export-xlsx", summary="Xuất file XLSX 6 sheet cho Công việc ngày mai (Backlog + DEFERRED)")
+def vrp_export_backlog_xlsx(session_id: str):
+    sm = _ensure_session_manager()
+    sess = sm.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
+    xlsx_bytes = export_next_day_backlog_xlsx(sess)
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="NextDay_Backlog_orders.xlsx"'},
+    )
+
+
+@app.get("/vrp/plan/{session_id}/vehicles/{vehicle_id}/geometry", summary="Lấy Polyline5 & danh sách điểm dừng của 1 xe để vẽ Map Drawer")
+def vrp_vehicle_geometry(session_id: str, vehicle_id: str):
+    if not cch_ctx or not snap:
+        raise HTTPException(status_code=503, detail="CCH Engine chưa sẵn sàng.")
+    sm = _ensure_session_manager()
+    sess = sm.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
+    try:
+        return build_vehicle_route_geometry(
+            session=sess,
+            vehicle_id=vehicle_id,
+            routing_engine_mod=routing_engine,
+            cch_ctx=cch_ctx,
+            snap_tree=snap,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
 @app.get("/health")

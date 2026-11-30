@@ -423,7 +423,8 @@ PYBIND11_MODULE(routing_engine, m) {
           [](const std::vector<vrp::VrpVehicle>& vehicles,
              const std::vector<vrp::VrpOrder>& orders,
              const CCHMatrixResult& mat_res,
-             const vrp::SolverConfig& cfg) {
+             const vrp::SolverConfig& cfg,
+             const std::optional<std::vector<vrp::VehicleRoute>>& initial_routes) {
               vrp::VrpMatrixView mv{
                   mat_res.n,
                   mat_res.time_s.data(),
@@ -431,10 +432,12 @@ PYBIND11_MODULE(routing_engine, m) {
                   mat_res.reachable.data()
               };
               py::gil_scoped_release release;
-              return vrp::solvePdptwHybrid(vehicles, orders, mv, cfg, nullptr);
+              const std::vector<vrp::VehicleRoute>* init_ptr = initial_routes ? &(*initial_routes) : nullptr;
+              return vrp::solvePdptwHybrid(vehicles, orders, mv, cfg, init_ptr);
           },
           "Solve PDPTW using C++ Hybrid k-Regret + ALNS + PD-LS M1-M4 + AGES + LAHC (GIL released)",
-          py::arg("vehicles"), py::arg("orders"), py::arg("matrix"), py::arg("config"));
+          py::arg("vehicles"), py::arg("orders"), py::arg("matrix"), py::arg("config"),
+          py::arg("initial_routes") = std::nullopt);
 
     m.def("solve_pdptw_hybrid_raw",
           [](const std::vector<vrp::VrpVehicle>& vehicles,

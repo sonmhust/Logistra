@@ -3,247 +3,385 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SoosleMap — CCH Routing Engine (Washington)</title>
-  <meta name="description" content="CCH Routing Engine in Washington with Weather-aware Dynamic Metric. Click the map to select start and end points." />
+  <title>MyPDPTW — Fleet Dispatch &amp; Route Control Tower</title>
+  <meta name="description" content="MyPDPTW: Modern Logistics TMS for PDPTW Fleet Dispatch, Cargo Planning &amp; Route Optimization." />
 
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-
-  <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-
-    :root {
-      --bg-dark:    #0c100d;
-      --bg-panel:   #121613;
-      --bg-card:    #191e1a;
-      --border:     #2a322c;
-      --accent:     #c68a42;
-      --accent-ink: #100c06;
-      --accent-glow:#c68a4224;
-      --point-a:    #6fae82;
-      --point-b:    #b3505a;
-      --orange:     #c68a42;
-      --text-1:     #edf0ea;
-      --text-2:     #8b9389;
-      --text-3:     #4a5148;
-      --radius:     6px;
-      --panel-w:    368px;
-      --font-ui:    'Manrope', system-ui, sans-serif;
-      --font-mono:  'JetBrains Mono', ui-monospace, monospace;
-    }
-
-    html, body { height: 100%; font-family: var(--font-ui); background: var(--bg-dark); color: var(--text-1); overflow: hidden; }
-
-    #app { display: flex; height: 100vh; position: relative; }
-
-    #panel { width: var(--panel-w); min-width: var(--panel-w); background: var(--bg-panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden; z-index: 10; }
-
-    .panel-header {
-      padding: 22px 20px 18px;
-      border-bottom: 1px solid var(--border);
-      background-color: var(--bg-panel);
-      background-image:
-        linear-gradient(var(--border) 1px, transparent 1px),
-        linear-gradient(90deg, var(--border) 1px, transparent 1px);
-      background-size: 14px 14px;
-      background-position: -1px -1px;
-      background-blend-mode: normal;
-      position: relative;
-    }
-    .panel-header::after { content: ''; position: absolute; inset: 0; background: linear-gradient(180deg, var(--bg-panel) 0%, transparent 55%, var(--bg-panel) 100%); opacity: 0.75; pointer-events: none; }
-
-    .logo { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; position: relative; }
-    .logo-icon { width: 34px; height: 34px; background: transparent; border: 1px solid var(--accent); border-radius: 4px; display: flex; align-items: center; justify-content: center; font-size: 15px; font-family: var(--font-mono); font-weight: 600; color: var(--accent); }
-    .logo-text { font-size: 18px; font-weight: 800; letter-spacing: -0.3px; color: var(--text-1); }
-    .logo-sub { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-2); margin-top: 3px; letter-spacing: 0.4px; position: relative; }
-
-    .panel-body { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
-    .panel-body::-webkit-scrollbar { width: 4px; }
-    .panel-body::-webkit-scrollbar-track { background: transparent; }
-    .panel-body::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
-
-    .section-label { font-family: var(--font-mono); font-size: 10.5px; font-weight: 500; letter-spacing: 0.3px; color: var(--text-2); margin-bottom: 9px; display: flex; align-items: center; gap: 6px; }
-    .section-label::before { content: ''; width: 5px; height: 5px; background: var(--text-3); flex-shrink: 0; }
-
-    .search-group { position: relative; }
-    .search-input { width: 100%; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 36px 10px 12px; color: var(--text-1); font-family: var(--font-ui); font-size: 13px; transition: border-color 0.2s; outline: none; }
-    .search-input::placeholder { color: var(--text-3); }
-    .search-input:focus { border-color: var(--accent); }
-    .search-icon { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: var(--text-3); font-size: 13px; pointer-events: none; }
-
-    .suggestion-list { position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; z-index: 9999; display: none; max-height: 200px; overflow-y: auto; }
-    .suggestion-list.open { display: block; }
-    .suggestion-item { padding: 9px 12px; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 8px; transition: background 0.15s; border-bottom: 1px solid var(--border); }
-    .suggestion-item:last-child { border-bottom: none; }
-    .suggestion-item:hover { background: var(--bg-panel); }
-    .poi-type-badge { font-family: var(--font-mono); font-size: 9.5px; padding: 2px 6px; border-radius: 3px; border: 1px solid var(--border); color: var(--text-2); white-space: nowrap; flex-shrink: 0; }
-
-    .waypoint-row { display: flex; align-items: center; gap: 10px; }
-    .waypoint-dot { width: 10px; height: 10px; border-radius: 2px; flex-shrink: 0; transform: rotate(45deg); border: none; }
-    .dot-a { background: var(--point-a); }
-    .dot-b { background: var(--point-b); }
-    .waypoint-info { flex: 1; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 12px; font-size: 12px; font-family: var(--font-mono); min-height: 36px; display: flex; align-items: center; }
-    .waypoint-info.has-value { color: var(--text-1); }
-    .waypoint-info.empty { color: var(--text-3); font-style: normal; font-family: var(--font-ui); }
-    .clear-btn { background: none; border: none; color: var(--text-3); cursor: pointer; font-size: 14px; padding: 4px; border-radius: 4px; transition: color 0.15s; line-height: 1; }
-    .clear-btn:hover { color: var(--point-b); }
-
-    .mode-grid { display: flex; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
-    .mode-btn { flex: 1; background: var(--bg-card); border: none; border-right: 1px solid var(--border); padding: 10px 8px; color: var(--text-2); font-family: var(--font-ui); font-size: 12.5px; font-weight: 500; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; transition: background 0.15s, color 0.15s; }
-    .mode-btn:last-child { border-right: none; }
-    .mode-btn:hover { color: var(--text-1); }
-    .mode-btn.active { background: var(--accent); color: var(--accent-ink); font-weight: 700; }
-
-    #btn-route { width: 100%; padding: 12px; background: var(--accent); border: none; border-radius: var(--radius); color: var(--accent-ink); font-family: var(--font-ui); font-size: 14px; font-weight: 700; cursor: pointer; transition: background 0.15s, transform 0.1s; }
-    #btn-route:hover:not(:disabled) { background: #d9a05c; }
-    #btn-route:active:not(:disabled) { transform: scale(0.98); }
-    #btn-route:disabled { background: var(--bg-card); color: var(--text-3); cursor: not-allowed; }
-
-    #result-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 4px 14px; display: none; }
-    #result-card.visible { display: block; }
-    .result-row { display: flex; justify-content: space-between; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
-    .result-row:last-child { border-bottom: none; }
-    .result-key { color: var(--text-2); }
-    .result-val { font-weight: 600; color: var(--text-1); font-family: var(--font-mono); }
-    .result-val.green { color: var(--point-a); }
-    .result-val.accent { color: var(--accent); }
-
-    #status-bar { padding: 10px 16px; border-top: 1px solid var(--border); font-family: var(--font-mono); font-size: 11px; color: var(--text-2); background: var(--bg-dark); display: flex; align-items: center; gap: 8px; }
-    .status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); flex-shrink: 0; }
-    .status-dot.online  { background: var(--point-a); box-shadow: 0 0 6px var(--point-a); animation: pulse 2s infinite; }
-    .status-dot.loading { background: var(--orange); }
-    .status-dot.error   { background: var(--point-b); }
-    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
-
-    #map { flex: 1; position: relative; }
-
-    #map-hint { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); z-index: 500; background: rgba(12,16,13,0.88); backdrop-filter: blur(10px); border: 1px solid var(--border); border-radius: var(--radius); padding: 7px 14px; font-family: var(--font-mono); font-size: 11.5px; color: var(--text-2); pointer-events: none; white-space: nowrap; transition: opacity 0.4s; }
-
-    #mode-indicator { position: absolute; top: 16px; right: 16px; z-index: 500; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
-    .mode-pill { background: rgba(12,16,13,0.88); backdrop-filter: blur(10px); border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 12px; font-family: var(--font-mono); font-size: 10.5px; font-weight: 500; color: var(--text-2); }
-    .mode-pill.active-a { border-color: var(--point-a); color: var(--point-a); }
-    .mode-pill.active-b { border-color: var(--point-b); color: var(--point-b); }
-
-    .leaflet-tile-pane { filter: brightness(0.68) contrast(1.04) saturate(0.35) sepia(0.12); }
-    .leaflet-control-attribution { background: rgba(12,16,13,0.8) !important; color: var(--text-3) !important; }
-    .leaflet-control-attribution a { color: var(--text-2) !important; }
-    .leaflet-control-zoom a { background: var(--bg-card) !important; color: var(--text-1) !important; border-color: var(--border) !important; }
-    .leaflet-control-zoom a:hover { background: var(--bg-panel) !important; }
-
-    .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid rgba(16,12,6,0.3); border-top-color: var(--accent-ink); border-radius: 50%; animation: spin 0.6s linear infinite; vertical-align: middle; margin-right: 6px; }
-    @keyframes spin { to { transform: rotate(360deg); } }
-
-    #toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(80px); background: #201314; border: 1px solid var(--point-b); border-radius: var(--radius); padding: 10px 20px; font-family: var(--font-mono); font-size: 12.5px; color: #f0b3ba; z-index: 9999; transition: transform 0.3s ease; pointer-events: none; white-space: nowrap; }
-    #toast.show { transform: translateX(-50%) translateY(0); }
-
-    @media (max-width: 640px) {
-      :root { --panel-w: 100vw; }
-      #app { flex-direction: column; }
-      #panel { width: 100%; min-width: unset; height: 48vh; border-right: none; border-bottom: 1px solid var(--border); }
-      #map { height: 52vh; }
-    }
-  </style>
+  <link href="https://fonts.googleapis.com/css2?family=Urbanist:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/app.css?v=en1" />
 </head>
 <body>
-<div id="app">
-  <div id="panel">
-    <div class="panel-header">
-      <div class="logo">
-        <div class="logo-icon">CH</div>
-        <div>
-          <div class="logo-text">SoosleMap</div>
-          <div class="logo-sub">47.61N 122.33W &nbsp;/&nbsp; C++ CCH Engine</div>
-        </div>
-      </div>
+
+<header id="topbar">
+  <div class="topbar-left">
+    <div class="brand-mini">
+      <div class="brand-badge">PD</div>
+      <span>MyPDPTW</span>
     </div>
-
-    <div class="panel-body">
-      <!-- POI Search -->
-      <div>
-        <div class="section-label">Search location</div>
-        <div class="search-group">
-          <input id="poi-search" class="search-input" type="text"
-            placeholder="Seattle, Pike Place, Bellevue..."
-            autocomplete="off" />
-          <span class="search-icon">&#9906;</span>
-          <div class="suggestion-list" id="suggestion-list"></div>
-        </div>
-      </div>
-
-      <!-- Waypoints -->
-      <div>
-        <div class="section-label">Start &amp; Destination</div>
-        <div style="display:flex;flex-direction:column;gap:8px;">
-          <div class="waypoint-row">
-            <div class="waypoint-dot dot-a"></div>
-            <div class="waypoint-info empty" id="wp-a-info">Click the map to select point A</div>
-            <button class="clear-btn" id="btn-clear-a" title="Clear point A">&#10005;</button>
-          </div>
-          <div class="waypoint-row">
-            <div class="waypoint-dot dot-b"></div>
-            <div class="waypoint-info empty" id="wp-b-info">Click the map to select point B</div>
-            <button class="clear-btn" id="btn-clear-b" title="Clear point B">&#10005;</button>
-          </div>
-        </div>
-        <p style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-3);margin-top:8px;">
-          Click sequentially: 1st = Point A, 2nd = Point B
-        </p>
-      </div>
-
-      <!-- Transport mode (CVRP Car only) -->
-      <div>
-        <div class="section-label">Vehicle</div>
-        <div class="mode-grid">
-          <button class="mode-btn active" data-mode="1" id="mode-car" style="cursor:default;">Car (CVRP Fleet)</button>
-        </div>
-      </div>
-
-      <!-- Route button & Weather compare -->
-      <button id="btn-route" disabled>Find Route</button>
-      <div style="display:flex;gap:8px;align-items:center;">
-        <button id="btn-compare" disabled style="flex:1;padding:9px;background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);color:var(--text-1);font-size:12px;font-weight:600;cursor:pointer;">Compare Dry vs Rain</button>
-        <button id="btn-weather-layer" style="padding:9px 10px;background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);color:var(--text-2);font-size:12px;cursor:pointer;">Rain Grid</button>
-      </div>
-
-      <!-- Result -->
-      <div id="result-card">
-        <div class="section-label" style="margin-bottom:10px;">Route Results</div>
-        <div class="result-row">
-          <span class="result-key">Distance</span>
-          <span class="result-val green" id="res-dist">--</span>
-        </div>
-        <div class="result-row">
-          <span class="result-key">Time</span>
-          <span class="result-val accent" id="res-time">--</span>
-        </div>
-        <div class="result-row">
-          <span class="result-key">Waypoints</span>
-          <span class="result-val" id="res-pts">--</span>
-        </div>
-        <div class="result-row">
-          <span class="result-key">Query time</span>
-          <span class="result-val" id="res-qtime" style="color:var(--orange);">--</span>
-        </div>
-        <div class="result-row">
-          <span class="result-key">Snap A / B</span>
-          <span class="result-val" id="res-snap" style="font-size:11px;color:var(--text-2);">--</span>
-        </div>
-      </div>
-    </div>
-
-    <div id="status-bar">
-      <div class="status-dot" id="status-dot"></div>
-      <span id="status-text">Connecting to API...</span>
-    </div>
+    <nav class="nav-pills" aria-label="Workspace">
+      <button class="nav-tab active" data-tab="fleet" id="tab-btn-fleet" type="button">Fleet Dispatch</button>
+      <button class="nav-tab" data-tab="routing" id="tab-btn-routing" type="button">Route Finder</button>
+    </nav>
   </div>
 
-  <div id="map">
-    <div id="map-hint">CLICK MAP &middot; 1ST = POINT A &middot; 2ND = POINT B</div>
-    <div id="mode-indicator">
-      <div class="mode-pill active-a" id="pill-a">&#9670; SELECT POINT A</div>
-      <div class="mode-pill" id="pill-b">&#9671; WAIT FOR POINT B</div>
+  <div class="topbar-center" id="topbar-session-strip">
+    <span class="kpi-inline">Session <strong id="hdr-session">--</strong></span>
+    <span class="kpi-inline">Time <strong id="hdr-time">07:00</strong></span>
+    <span class="kpi-inline freeze">Freeze 30m <strong id="hdr-freeze">--</strong></span>
+    <span class="kpi-inline">Served <strong id="hdr-served" style="color:var(--ok);">0</strong>/<strong id="hdr-total">0</strong></span>
+    <span class="kpi-inline">Deferred <strong id="hdr-def" style="color:var(--warn);">0</strong></span>
+    <span class="kpi-inline">Rejected <strong id="hdr-rej" style="color:var(--err);">0</strong></span>
+    <span class="kpi-inline">Solve <strong id="hdr-solve">--</strong></span>
+  </div>
+
+  <div class="topbar-right">
+    <button class="btn dark sm" id="btn-open-urgent-modal" type="button" disabled>+ Urgent Order</button>
+    <div class="dropdown" id="xlsx-dropdown">
+      <button class="btn sm" id="btn-xlsx-menu" type="button">Templates / Export &#9662;</button>
+      <div class="dropdown-menu" id="xlsx-menu">
+        <a class="dropdown-item" href="/vrp/templates/vehicle-types.xlsx" download="VehicleTypes_template.xlsx">
+          <span>Vehicle Types Template</span><span class="dropdown-tag">XLSX</span>
+        </a>
+        <a class="dropdown-item" href="/vrp/templates/orders.xlsx" download="Orders_6sheet_template.xlsx">
+          <span>Orders Sample (5 orders)</span><span class="dropdown-tag">XLSX</span>
+        </a>
+        <a class="dropdown-item" href="/vrp/templates/orders-stress.xlsx" download="Orders_120_stress_test.xlsx">
+          <span>Orders Stress Test (120 orders)</span><span class="dropdown-tag">STRESS</span>
+        </a>
+        <button class="dropdown-item" id="btn-export-backlog" type="button" disabled>
+          <span>Export Next-Day Backlog</span><span class="dropdown-tag">BACKLOG</span>
+        </button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<div id="shell">
+  <!-- ══ TAB 1: FLEET DISPATCH ════════════════════════════════════════════ -->
+  <section id="view-fleet" class="view-pane active">
+    <div id="dispatch-scroll">
+      <!-- Control Ribbon -->
+      <div class="control-ribbon">
+        <div class="ribbon-group">
+          <input type="file" id="fleet-xlsx-file" accept=".xlsx" class="file-input-hidden" />
+          <label for="fleet-xlsx-file" class="upload-pill" title="Select Vehicle Types XLSX">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <span class="fname" id="fleet-file-name">Import Trucks</span>
+          </label>
+          <button class="btn sm" id="btn-upload-fleet-types" type="button">Load</button>
+
+          <input type="file" id="orders-xlsx-file" accept=".xlsx" class="file-input-hidden" />
+          <label for="orders-xlsx-file" class="upload-pill" title="Select Orders List (.xlsx)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            <span class="fname" id="orders-file-name">Orders List</span>
+          </label>
+
+          <label class="toggle-row" for="chk-use-catalog">
+            <span>Use Fleet Catalog</span>
+            <span class="toggle-switch">
+              <input type="checkbox" id="chk-use-catalog" checked />
+              <span class="toggle-track"><span class="toggle-thumb"></span></span>
+            </span>
+          </label>
+        </div>
+
+        <div class="ribbon-group">
+          <label style="font-size:12px;color:var(--text-2);">Time:
+            <input type="text" id="inp-current-time" value="07:00" class="input tabular" style="width:68px;margin-left:4px;" />
+          </label>
+          <label style="font-size:12px;color:var(--text-2);">Wait (m):
+            <input type="number" id="inp-wait-min" value="15" min="1" max="180" class="input tabular" style="width:60px;margin-left:4px;" />
+          </label>
+          <button class="btn primary sm" id="btn-run-plan" type="button">Run Planning</button>
+          <button class="btn sm" id="btn-retry-deferred" type="button" disabled>Retry Deferred</button>
+          <button class="btn sm" id="btn-reoptimize" type="button" disabled>Re-optimize (30m)</button>
+          <button class="btn danger sm" id="btn-end-of-day" type="button" disabled>End of Day</button>
+        </div>
+
+        <!-- Compact Fleet Chips with (i) info button -->
+        <div class="fleet-chips-bar" id="fleet-chips-bar">
+          <span style="font-size:12px;font-weight:700;color:var(--text-2);" id="fleet-cat-count">Fleet Types:</span>
+          <input type="text" id="fleet-search-q" class="input" placeholder="Filter vehicle type..." style="padding:4px 10px;width:140px;font-size:12px;" />
+          <div id="fleet-catalog-list" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;"></div>
+          <span class="badge badge-neutral tabular" id="fleet-active-count">0 active</span>
+        </div>
+      </div>
+
+      <!-- Truck&Co Hero Stage -->
+      <div class="truck-stage">
+        <div class="truck-visual-card">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+            <div>
+              <div style="font-size:12px;color:var(--text-2);font-weight:600;" id="stage-veh-sub">Upload an Orders List and run planning to inspect cargo &amp; routes</div>
+              <div style="font-size:20px;font-weight:800;letter-spacing:-0.02em;" id="stage-veh-title">Trucks &amp; Cargo Management</div>
+            </div>
+            <div class="truck-kpi-row">
+              <div>
+                <div class="big-kpi-lbl">Peak Weight</div>
+                <div class="big-kpi-val tabular"><span id="kpi-peak-kg">0 kg</span><span class="delta-pill green" id="kpi-load-pct">0%</span></div>
+              </div>
+              <div>
+                <div class="big-kpi-lbl">Assigned Orders</div>
+                <div class="big-kpi-val tabular"><span id="kpi-veh-orders">0</span><span class="delta-pill purple" id="kpi-veh-stops">0 stops</span></div>
+              </div>
+              <div>
+                <div class="big-kpi-lbl">Alerts / Deferred</div>
+                <div class="big-kpi-val tabular"><span id="kpi-veh-alerts">0</span><span class="delta-pill amber" id="kpi-veh-late">0m late</span></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Full Truck + Interactive Cargo Slots Inside Trailer -->
+          <div class="trailer-diagram">
+            <div class="truck-stage-inner">
+              <img src="/truck-full.png?v=en3" class="truck-full-img" alt="Truck and Trailer" />
+              <div class="cargo-trailer" id="cargo-trailer-grid">
+                <div style="grid-column:1/-1;text-align:center;color:var(--text-3);padding:24px 12px;font-size:12px;">
+                  No cargo loaded yet. Select an Orders List and click <strong>Run Planning</strong>.
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Floating Load Planning Card -->
+        <div class="load-planning-card">
+          <div class="lp-head">
+            <div>
+              <div style="font-size:11.5px;color:var(--text-3);font-weight:600;" id="lp-sub">Route Inspector</div>
+              <div style="font-size:16px;font-weight:800;" id="lp-title">Load Planning</div>
+            </div>
+            <button class="btn dark sm" id="btn-open-map-popup" type="button" disabled>View Route Map</button>
+          </div>
+          <div class="lp-list" id="lp-stop-list">
+            <div style="padding:26px 12px;text-align:center;color:var(--text-3);font-size:12px;">
+              Pickup &amp; delivery sequence for the selected vehicle will appear here.
+            </div>
+          </div>
+          <div id="lp-order-detail" style="display:none;padding:8px 10px;border-radius:10px;background:var(--accent-soft);font-size:11.5px;"></div>
+        </div>
+      </div>
+
+      <!-- Horizontal Vehicle Selector Strip -->
+      <div class="vehicle-strip" id="vehicle-strip"></div>
+
+      <!-- Bottom Gantt Chart + Operations Tabs -->
+      <div class="gantt-card">
+        <div class="gantt-header">
+          <div class="nav-pills">
+            <button class="nav-tab active" data-dock="gantt" type="button">Gantt Timeline</button>
+            <button class="nav-tab" data-dock="routes" type="button">Fleet Routes <span class="pill-cnt" id="cnt-routes">0</span></button>
+            <button class="nav-tab" data-dock="deferred" type="button">Deferred <span class="pill-cnt" id="cnt-deferred">0</span></button>
+            <button class="nav-tab" data-dock="backlog" type="button">Next-Day <span class="pill-cnt" id="cnt-backlog">0</span></button>
+            <button class="nav-tab" data-dock="rejected" type="button">Rejected <span class="pill-cnt" id="cnt-rejected">0</span></button>
+          </div>
+          <div class="ribbon-group">
+            <label style="font-size:11.5px;color:var(--text-2);display:inline-flex;align-items:center;gap:6px;" id="gantt-zoom-wrap">
+              Zoom
+              <input type="range" id="gantt-zoom" min="100" max="220" value="100" style="width:90px;accent-color:var(--accent);" />
+            </label>
+            <input type="text" id="dock-filter-q" class="input" placeholder="Filter vehicle / order..." style="padding:5px 10px;width:165px;font-size:12px;" />
+          </div>
+        </div>
+
+        <div id="dock-body">
+          <div style="padding:24px;text-align:center;color:var(--text-3);font-size:12.5px;">
+            No active plan. Select an Orders List and click <strong>Run Planning</strong>.
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══ TAB 2: ROUTE FINDER (Phase 1-5 preserved) ════════════════════════ -->
+  <section id="view-routing" class="view-pane">
+    <div id="app">
+      <div id="panel">
+        <div class="panel-header">
+          <div class="logo">
+            <div class="logo-icon">CH</div>
+            <div>
+              <div class="logo-text">MyPDPTW &mdash; Route Finder</div>
+              <div class="logo-sub">47.61N 122.33W &middot; C++ CCH Engine</div>
+            </div>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div>
+            <div class="section-label">Search Location (Washington)</div>
+            <div class="search-group">
+              <input id="poi-search" class="search-input" type="text" placeholder="Seattle, Pike Place, Bellevue..." autocomplete="off" />
+              <span class="search-icon">&#9906;</span>
+              <div class="suggestion-list" id="suggestion-list"></div>
+            </div>
+          </div>
+          <div>
+            <div class="section-label">Origin &amp; Destination</div>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <div class="waypoint-row">
+                <div class="waypoint-dot dot-a"></div>
+                <div class="waypoint-info empty" id="wp-a-info">Click map to select Point A</div>
+                <button class="clear-btn" id="btn-clear-a" title="Clear Point A">&#10005;</button>
+              </div>
+              <div class="waypoint-row">
+                <div class="waypoint-dot dot-b"></div>
+                <div class="waypoint-info empty" id="wp-b-info">Click map to select Point B</div>
+                <button class="clear-btn" id="btn-clear-b" title="Clear Point B">&#10005;</button>
+              </div>
+            </div>
+          </div>
+          <div>
+            <div class="section-label">Vehicle</div>
+            <div class="mode-grid"><button class="mode-btn active" data-mode="1" id="mode-car" type="button">Car (CCH Network)</button></div>
+          </div>
+          <button id="btn-route" disabled type="button">Find Route</button>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button id="btn-compare" class="btn" disabled style="flex:1;" type="button">Compare Dry vs Rain</button>
+            <button id="btn-weather-layer" class="btn" type="button">Rain Grid</button>
+          </div>
+          <div id="result-card">
+            <div class="section-label" style="margin-top:6px;">Route Results</div>
+            <div class="result-row"><span class="result-key">Distance</span><span class="result-val green" id="res-dist">--</span></div>
+            <div class="result-row"><span class="result-key">Duration</span><span class="result-val accent" id="res-time">--</span></div>
+            <div class="result-row"><span class="result-key">Waypoints</span><span class="result-val" id="res-pts">--</span></div>
+            <div class="result-row"><span class="result-key">Query time</span><span class="result-val" id="res-qtime">--</span></div>
+            <div class="result-row"><span class="result-key">Snap A / B</span><span class="result-val" id="res-snap" style="font-size:11.5px;color:var(--text-2);">--</span></div>
+          </div>
+        </div>
+        <div id="status-bar"><div class="status-dot" id="status-dot"></div><span id="status-text">Connecting to API...</span></div>
+      </div>
+      <div id="map">
+        <div id="map-hint">Click map &middot; 1st = Point A &middot; 2nd = Point B</div>
+        <div id="mode-indicator">
+          <div class="mode-pill active-a" id="pill-a">Select Point A</div>
+          <div class="mode-pill" id="pill-b">Wait Point B</div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- ══ MODAL: VEHICLE SPECIFICATION PAGE ((i) Button) ════════════════════ -->
+<div class="modal-backdrop" id="modal-vehicle-info" role="dialog" aria-modal="true" aria-labelledby="vinfo-title">
+  <div class="modal-card" style="max-width:540px;">
+    <div class="modal-head">
+      <div>
+        <div id="vinfo-title" style="font-weight:800;font-size:16px;">Vehicle Specifications</div>
+        <div id="vinfo-sub" style="font-size:12px;color:var(--text-2);">--</div>
+      </div>
+      <button class="btn sm" id="btn-close-vinfo" type="button">&#10005;</button>
+    </div>
+    <div class="modal-body" id="vinfo-body"></div>
+    <div class="modal-foot">
+      <button class="btn dark sm" id="btn-ok-vinfo" type="button">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══ POPUP MODAL: FLEET ROUTE MAP (Opens ONLY on vehicle click) ═════════ -->
+<div class="modal-backdrop" id="modal-fleet-map" role="dialog" aria-modal="true" aria-labelledby="map-modal-title">
+  <div class="modal-card map-modal">
+    <div class="modal-head">
+      <div>
+        <div id="map-modal-title" style="font-weight:800;font-size:15px;">Vehicle Route Map</div>
+        <div class="tabular" id="map-modal-sub" style="font-size:12px;color:var(--text-2);">--</div>
+      </div>
+      <div class="ribbon-group">
+        <button class="btn sm" id="btn-map-mode-all" type="button">All Fleet</button>
+        <button class="btn sm" id="btn-map-fit" type="button">Fit Bounds</button>
+        <button class="btn sm" id="btn-close-map-modal" type="button">&#10005; Close Map</button>
+      </div>
+    </div>
+    <div class="map-popup-grid">
+      <div id="fleet-map"></div>
+      <div class="popup-timeline" id="popup-timeline"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ══ MODAL: URGENT ORDER INSERTION ══════════════════════════════════════ -->
+<div class="modal-backdrop" id="modal-urgent-order" role="dialog" aria-modal="true" aria-labelledby="modal-ao-title">
+  <div class="modal-card">
+    <div class="modal-head">
+      <div>
+        <div id="modal-ao-title" style="font-weight:700;font-size:15px;">Insert Urgent Order (PDPTW Fast Insertion)</div>
+        <div style="font-size:12px;color:var(--text-2);">2-Stage WA Verify &rarr; Expand CCH Matrix &rarr; Preserve 30m Freeze</div>
+      </div>
+      <button class="btn sm" id="btn-close-urgent-modal" type="button">&#10005;</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-grid-2">
+        <div>
+          <label class="field-label" for="ao-id">Order ID</label>
+          <input type="text" id="ao-id" class="input tabular" placeholder="e.g. ORD_URG_01" style="width:100%;" />
+        </div>
+        <div>
+          <label class="field-label" for="ao-features">Required Vehicle Features (optional)</label>
+          <input type="text" id="ao-features" class="input" placeholder="e.g. reefer, liftgate, hazmat" style="width:100%;" />
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="form-group-box">
+          <div style="font-size:12.5px;font-weight:700;color:var(--pickup);">Pickup</div>
+          <div class="search-group">
+            <label class="field-label" for="ao-pickup">Address / Location Book</label>
+            <input type="text" id="ao-pickup" class="input" placeholder="Search Location Book or type US address..." autocomplete="off" style="width:100%;" />
+            <div class="suggestion-list" id="ao-pickup-sug"></div>
+          </div>
+          <div>
+            <label class="field-label" for="ao-tw-p">Pickup Time Window (HH:MM-HH:MM)</label>
+            <input type="text" id="ao-tw-p" value="08:00-18:00" class="input tabular" style="width:100%;" />
+          </div>
+        </div>
+        <div class="form-group-box">
+          <div style="font-size:12.5px;font-weight:700;color:var(--delivery);">Delivery</div>
+          <div class="search-group">
+            <label class="field-label" for="ao-delivery">Address / Location Book</label>
+            <input type="text" id="ao-delivery" class="input" placeholder="Search Location Book or type US address..." autocomplete="off" style="width:100%;" />
+            <div class="suggestion-list" id="ao-delivery-sug"></div>
+          </div>
+          <div>
+            <label class="field-label" for="ao-tw-d">Delivery Time Window (HH:MM-HH:MM)</label>
+            <input type="text" id="ao-tw-d" value="08:00-20:00" class="input tabular" style="width:100%;" />
+          </div>
+        </div>
+      </div>
+      <div class="form-grid-3">
+        <div><label class="field-label" for="ao-weight">Weight (kg)</label><input type="number" id="ao-weight" value="120" min="0" step="10" class="input tabular" style="width:100%;" /></div>
+        <div><label class="field-label" for="ao-vol">Volume (m&sup3;)</label><input type="number" id="ao-vol" value="1.0" min="0" step="0.1" class="input tabular" style="width:100%;" /></div>
+        <div><label class="field-label" for="ao-pallets">Pallets</label><input type="number" id="ao-pallets" value="1" min="0" step="1" class="input tabular" style="width:100%;" /></div>
+      </div>
+      <div id="add-order-feedback" style="font-size:12px;padding:10px 12px;border-radius:10px;background:var(--bg-subtle);color:var(--text-2);">
+        Enter US addresses (or pick from Location Book), click "Verify Address" or insert immediately.
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn sm" id="btn-cancel-urgent" type="button">Cancel</button>
+      <button class="btn sm" id="btn-verify-addr" type="button">Verify Address</button>
+      <button class="btn dark sm" id="btn-add-order" type="button" disabled>Insert Order Now</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══ MODAL: END OF DAY CONFIRMATION ═════════════════════════════════════ -->
+<div class="modal-backdrop" id="modal-eod" role="dialog" aria-modal="true" aria-labelledby="modal-eod-title">
+  <div class="modal-card" style="max-width:460px;">
+    <div class="modal-head">
+      <div id="modal-eod-title" style="font-weight:700;font-size:15px;">Confirm End of Day</div>
+      <button class="btn sm" id="btn-close-eod" type="button">&#10005;</button>
+    </div>
+    <div class="modal-body">
+      <p style="color:var(--text-2);line-height:1.55;">
+        This will move all remaining <strong style="color:var(--warn);">DEFERRED</strong> orders into the
+        <strong>Next-Day Backlog</strong> and persist them for tomorrow's XLSX export.
+      </p>
+      <p class="tabular" id="eod-summary-text" style="font-size:12px;font-weight:700;color:var(--text-1);"></p>
+    </div>
+    <div class="modal-foot">
+      <button class="btn sm" id="btn-cancel-eod" type="button">Cancel</button>
+      <button class="btn danger sm" id="btn-confirm-eod" type="button">Confirm End of Day</button>
     </div>
   </div>
 </div>
@@ -251,399 +389,7 @@
 <div id="toast"></div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script>
-// ── Config ──────────────────────────────────────────────────────────────
-const API_BASE = '';
-
-// ── State ────────────────────────────────────────────────────────────────
-var markerA = null, markerB = null;
-var snapMarkerA = null, snapMarkerB = null;
-var routePolyline = null;
-var clickPhase = 'A';
-var transportMode = 1;
-var searchTimeout = null;
-
-// ── Map Init (Washington / Seattle) ──────────────────────────────────────
-var map = L.map('map', {
-  center: [47.6062, -122.3321],
-  zoom: 12,
-  zoomControl: true,
-  preferCanvas: true,
-});
-var comparePolyline = null;
-var weatherLayer = null;
-var boundsMaskLayer = null;
-
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-  maxZoom: 19,
-}).addTo(map);
-
-// ── Custom icons ──────────────────────────────────────────────────────────
-function makeIcon(color, label) {
-  return L.divIcon({
-    className: '',
-    html: '<div style="width:30px;height:30px;background:' + color + ';border:2px solid #0c100d;border-radius:50% 50% 50% 0;transform:rotate(-45deg);box-shadow:0 2px 6px rgba(0,0,0,0.6);display:flex;align-items:center;justify-content:center;font-family:\'JetBrains Mono\',monospace;"><span style="transform:rotate(45deg);font-size:11px;font-weight:600;color:#0c100d;">' + label + '</span></div>',
-    iconSize: [30, 30],
-    iconAnchor: [15, 30],
-  });
-}
-
-var iconA = makeIcon('#6fae82', 'A');
-var iconB = makeIcon('#b3505a', 'B');
-
-// ── Map click ────────────────────────────────────────────────────────────
-map.on('click', function(e) {
-  var lat = e.latlng.lat, lng = e.latlng.lng;
-  if (clickPhase === 'A') {
-    setWaypointA(lat, lng, lat.toFixed(5) + ', ' + lng.toFixed(5));
-  } else {
-    setWaypointB(lat, lng, lat.toFixed(5) + ', ' + lng.toFixed(5));
-  }
-});
-
-function clearRouteLayers() {
-  if (routePolyline)   { map.removeLayer(routePolyline);   routePolyline = null; }
-  if (comparePolyline) { map.removeLayer(comparePolyline); comparePolyline = null; }
-  if (snapMarkerA)     { map.removeLayer(snapMarkerA);     snapMarkerA = null; }
-  if (snapMarkerB)     { map.removeLayer(snapMarkerB);     snapMarkerB = null; }
-  document.getElementById('result-card').classList.remove('visible');
-}
-
-function setWaypointA(lat, lon, label) {
-  clearRouteLayers();
-  if (markerA) map.removeLayer(markerA);
-  markerA = L.marker([lat, lon], { icon: iconA }).addTo(map).bindPopup('<b>Point A</b><br>' + label);
-  updateWpInfo('a', label);
-  clickPhase = 'B';
-  updatePills();
-  updateRouteButton();
-}
-
-function setWaypointB(lat, lon, label) {
-  clearRouteLayers();
-  if (markerB) map.removeLayer(markerB);
-  markerB = L.marker([lat, lon], { icon: iconB }).addTo(map).bindPopup('<b>Point B</b><br>' + label);
-  updateWpInfo('b', label);
-  clickPhase = 'A';
-  updatePills();
-  updateRouteButton();
-}
-
-function updateWpInfo(which, text) {
-  var el = document.getElementById('wp-' + which + '-info');
-  el.textContent = text;
-  el.classList.remove('empty');
-  el.classList.add('has-value');
-}
-
-function clearWaypoint(which) {
-  if (which === 'a') {
-    if (markerA) { map.removeLayer(markerA); markerA = null; }
-    var el = document.getElementById('wp-a-info');
-    el.textContent = 'Click the map to select point A';
-    el.classList.add('empty'); el.classList.remove('has-value');
-    clickPhase = 'A';
-  } else {
-    if (markerB) { map.removeLayer(markerB); markerB = null; }
-    var el2 = document.getElementById('wp-b-info');
-    el2.textContent = 'Click the map to select point B';
-    el2.classList.add('empty'); el2.classList.remove('has-value');
-    if (markerA) clickPhase = 'B';
-  }
-  clearRouteLayers();
-  updatePills();
-  updateRouteButton();
-}
-
-function updatePills() {
-  var pa = document.getElementById('pill-a');
-  var pb = document.getElementById('pill-b');
-  pa.className = 'mode-pill' + (clickPhase === 'A' ? ' active-a' : '');
-  pb.className = 'mode-pill' + (clickPhase === 'B' && markerA ? ' active-b' : '');
-  pa.textContent = (markerA ? '\u25C6 A SELECTED' : '\u25C6 SELECT POINT A');
-  pb.textContent = (markerB ? '\u25C6 B SELECTED' : '\u25C7 WAIT FOR POINT B');
-}
-
-function updateRouteButton() {
-  var ready = !(markerA && markerB);
-  document.getElementById('btn-route').disabled = ready;
-  document.getElementById('btn-compare').disabled = ready;
-}
-
-document.getElementById('btn-clear-a').onclick = function() { clearWaypoint('a'); };
-document.getElementById('btn-clear-b').onclick = function() { clearWaypoint('b'); };
-
-// ── Transport mode fixed to Car (1) for CVRP ──────────────────────────────
-transportMode = 1;
-
-// ── POI Search ────────────────────────────────────────────────────────────
-var poiInput = document.getElementById('poi-search');
-var suggList = document.getElementById('suggestion-list');
-
-poiInput.addEventListener('input', function() {
-  clearTimeout(searchTimeout);
-  var q = poiInput.value.trim();
-  if (q.length < 2) { suggList.classList.remove('open'); return; }
-  searchTimeout = setTimeout(function() { fetchSuggestions(q); }, 350);
-});
-
-poiInput.addEventListener('blur', function() {
-  setTimeout(function() { suggList.classList.remove('open'); }, 200);
-});
-
-function fetchSuggestions(q) {
-  fetch(API_BASE + '/search?q=' + encodeURIComponent(q) + '&limit=8')
-    .then(function(r) { return r.ok ? r.json() : []; })
-    .then(function(data) { renderSuggestions(data); })
-    .catch(function() {});
-}
-
-function renderSuggestions(items) {
-  if (!items || !items.length) { suggList.classList.remove('open'); return; }
-  var html = items.map(function(item) {
-    return '<div class="suggestion-item" data-lat="' + item.lat + '" data-lon="' + item.lon + '" data-name="' + esc(item.name) + '">'
-      + '<span style="flex:1">' + esc(item.name) + '</span>'
-      + '<span class="poi-type-badge">' + esc(item.type || '') + '</span>'
-      + '</div>';
-  }).join('');
-  suggList.innerHTML = html;
-  suggList.classList.add('open');
-  suggList.querySelectorAll('.suggestion-item').forEach(function(el) {
-    el.addEventListener('click', function() {
-      var lat = parseFloat(el.dataset.lat);
-      var lon = parseFloat(el.dataset.lon);
-      var name = el.dataset.name;
-      poiInput.value = '';
-      suggList.classList.remove('open');
-      map.setView([lat, lon], 16);
-      if (!markerA) setWaypointA(lat, lon, name);
-      else setWaypointB(lat, lon, name);
-    });
-  });
-}
-
-function esc(s) {
-  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-}
-
-// ── Find Route ────────────────────────────────────────────────────────────
-document.getElementById('btn-route').addEventListener('click', findRoute);
-
-function decodePolyline5(str) {
-  if (!str) return [];
-  var coords = [], idx = 0, len = str.length, lat = 0, lng = 0;
-  while (idx < len) {
-    var b, shift = 0, result = 0;
-    do { b = str.charCodeAt(idx++) - 63; result |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
-    lat += (result & 1) ? ~(result >> 1) : (result >> 1);
-    shift = 0; result = 0;
-    do { b = str.charCodeAt(idx++) - 63; result |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
-    lng += (result & 1) ? ~(result >> 1) : (result >> 1);
-    coords.push([lat * 1e-5, lng * 1e-5]);
-  }
-  return coords;
-}
-
-function findRoute() {
-  if (!markerA || !markerB) return;
-  if (comparePolyline) { map.removeLayer(comparePolyline); comparePolyline = null; }
-  var btn = document.getElementById('btn-route');
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner"></span>Calculating...';
-
-  var latA = markerA.getLatLng().lat;
-  var lonA = markerA.getLatLng().lng;
-  var latB = markerB.getLatLng().lat;
-  var lonB = markerB.getLatLng().lng;
-
-  var t0 = performance.now();
-
-  fetch(API_BASE + '/route/coords?format=polyline', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ lat_a: latA, lon_a: lonA, lat_b: latB, lon_b: lonB, mode: transportMode })
-  })
-  .then(function(res) {
-    if (!res.ok) return res.json().then(function(e) { throw e; });
-    return res.json();
-  })
-  .then(function(data) { renderRoute(data, performance.now() - t0); })
-  .catch(function(e) { showToast('Error: ' + (e.detail || 'Cannot connect to API.')); })
-  .finally(function() {
-    btn.disabled = false;
-    btn.textContent = 'Find Route';
-    updateRouteButton();
-  });
-}
-
-function renderRoute(data, elapsedMs) {
-  if (routePolyline) map.removeLayer(routePolyline);
-  if (snapMarkerA) { map.removeLayer(snapMarkerA); snapMarkerA = null; }
-  if (snapMarkerB) { map.removeLayer(snapMarkerB); snapMarkerB = null; }
-
-  var coords = data.polyline ? decodePolyline5(data.polyline) : data.path_coords;
-  if (!coords || coords.length < 2) { showToast('No path coordinates found.'); return; }
-
-  routePolyline = L.polyline(coords, {
-    color: '#c68a42', weight: 4, opacity: 0.9, smoothFactor: 1.5, lineCap: 'round', lineJoin: 'round',
-  }).addTo(map);
-  map.fitBounds(routePolyline.getBounds(), { padding: [40, 40] });
-
-  if (data.snap_from) {
-    snapMarkerA = L.circleMarker([data.snap_from.lat, data.snap_from.lon], {
-      radius: 5, color: '#6fae82', fillColor: '#0c100d', fillOpacity: 1, weight: 2,
-    }).addTo(map).bindTooltip('Snap A: ' + data.snap_from.dist_m + 'm from click', { permanent: false });
-  }
-  if (data.snap_to) {
-    snapMarkerB = L.circleMarker([data.snap_to.lat, data.snap_to.lon], {
-      radius: 5, color: '#b3505a', fillColor: '#0c100d', fillOpacity: 1, weight: 2,
-    }).addTo(map).bindTooltip('Snap B: ' + data.snap_to.dist_m + 'm from click', { permanent: false });
-  }
-
-  document.getElementById('res-dist').textContent = data.distance_km.toFixed(2) + ' km';
-  document.getElementById('res-time').textContent = formatTime(data.time_s);
-  document.getElementById('res-pts').textContent = coords.length + ' points';
-  document.getElementById('res-qtime').textContent = elapsedMs < 1000
-    ? elapsedMs.toFixed(0) + ' ms'
-    : (elapsedMs / 1000).toFixed(2) + ' s';
-  
-  var snapA = data.snap_from ? data.snap_from.dist_m + 'm' : '?';
-  var snapB = data.snap_to   ? data.snap_to.dist_m   + 'm' : '?';
-  document.getElementById('res-snap').textContent = snapA + ' / ' + snapB;
-  document.getElementById('result-card').classList.add('visible');
-}
-
-function formatTime(s) {
-  if (s < 60) return Math.round(s) + ' seconds';
-  var m = Math.floor(s / 60), sec = Math.round(s % 60);
-  if (m < 60) return m + ' minutes' + (sec > 0 ? ' ' + sec + ' seconds' : '');
-  return Math.floor(m/60) + ' hours ' + (m%60) + ' minutes';
-}
-
-// ── Toast ─────────────────────────────────────────────────────────────────
-function showToast(msg) {
-  var t = document.getElementById('toast');
-  t.textContent = msg;
-  t.classList.add('show');
-  setTimeout(function() { t.classList.remove('show'); }, 4000);
-}
-
-// ── Health check ──────────────────────────────────────────────────────────
-function checkHealth() {
-  var dot = document.getElementById('status-dot');
-  var txt = document.getElementById('status-text');
-  dot.className = 'status-dot loading';
-  fetch(API_BASE + '/health')
-    .then(function(r) { return r.ok ? r.json() : null; })
-    .then(function(data) {
-      if (!data) throw new Error();
-      dot.className = 'status-dot online';
-      var parts = [];
-      if (data.cch_loaded || data.graph_loaded) parts.push('CCH OK');
-      if (data.snap_loaded)     parts.push('Snap OK');
-      if (data.geocoder_loaded) parts.push('DB OK');
-      if (data.redis_connected) parts.push('Redis OK');
-      if (data.metric_version)  parts.push('v' + data.metric_version);
-      txt.textContent = parts.length ? parts.join(' | ') : 'API online';
-      if (!boundsMaskLayer) {
-        loadCoverageMask(data.bounds);
-      }
-    })
-    .catch(function() {
-      dot.className = 'status-dot error';
-      txt.textContent = 'API offline -- run docker-compose up';
-    });
-}
-
-function loadCoverageMask(fallbackBounds) {
-  var world = [[-85, -180], [-85, 180], [85, 180], [85, -180]];
-  fetch(API_BASE + '/coverage')
-    .then(function(r) { return r.ok ? r.json() : null; })
-    .then(function(cov) {
-      if (boundsMaskLayer) return;
-      if (cov && cov.rings && cov.rings.length > 0) {
-        boundsMaskLayer = L.polygon([world].concat(cov.rings), {
-          color: '#c68a42',
-          weight: 1.5,
-          dashArray: '5,5',
-          fillColor: '#000000',
-          fillOpacity: 0.52,
-          fillRule: 'evenodd',
-          interactive: false
-        }).addTo(map);
-        return;
-      }
-      if (fallbackBounds) {
-        var b = fallbackBounds;
-        var hole = [[b.min_lat, b.min_lon], [b.max_lat, b.min_lon], [b.max_lat, b.max_lon], [b.min_lat, b.max_lon]];
-        boundsMaskLayer = L.polygon([world, hole], {
-          color: '#c68a42', weight: 1.5, dashArray: '6,6',
-          fillColor: '#000000', fillOpacity: 0.48, interactive: false
-        }).addTo(map);
-      }
-    })
-    .catch(function() {});
-}
-
-// Hide hint after first click
-map.once('click', function() {
-  document.getElementById('map-hint').style.opacity = '0';
-});
-
-// ── Weather Grid & Compare Dry vs Rain (P5.4) ──────────────────────────────
-document.getElementById('btn-weather-layer').onclick = function() {
-  if (weatherLayer) {
-    map.removeLayer(weatherLayer);
-    weatherLayer = null;
-    this.style.borderColor = 'var(--border)';
-    return;
-  }
-  var btn = this;
-  fetch(API_BASE + '/weather/cells')
-    .then(function(r) { return r.json(); })
-    .then(function(gj) {
-      weatherLayer = L.geoJSON(gj, {
-        style: function(f) {
-          var lvl = f.properties.rain_level;
-          var col = lvl === 'extreme' ? '#d93838' : (lvl === 'heavy' ? '#e67e22' : (lvl === 'moderate' ? '#f1c40f' : '#3498db'));
-          return { color: col, weight: 1, fillColor: col, fillOpacity: 0.25 };
-        },
-        onEachFeature: function(f, layer) {
-          var p = f.properties;
-          layer.bindTooltip('Cell #' + p.cell_id + ': ' + p.mm_h + ' mm/h (' + p.rain_level + ')');
-        }
-      }).addTo(map);
-      btn.style.borderColor = 'var(--accent)';
-    })
-    .catch(function() { showToast('Failed to load weather grid.'); });
-};
-
-document.getElementById('btn-compare').onclick = function() {
-  if (!markerA || !markerB) return;
-  var a = markerA.getLatLng(), b = markerB.getLatLng();
-  var body = JSON.stringify({ lat_a: a.lat, lon_a: a.lng, lat_b: b.lat, lon_b: b.lng, mode: transportMode });
-  Promise.all([
-    fetch(API_BASE + '/route/coords?format=polyline&metric=base', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body }).then(function(r){ return r.json(); }),
-    fetch(API_BASE + '/route/coords?format=polyline&metric=current', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body }).then(function(r){ return r.json(); })
-  ]).then(function(res) {
-    var dry = res[0], rain = res[1];
-    if (comparePolyline) map.removeLayer(comparePolyline);
-    var dryCoords = dry.polyline ? decodePolyline5(dry.polyline) : dry.path_coords;
-    var rainCoords = rain.polyline ? decodePolyline5(rain.polyline) : rain.path_coords;
-    if (dryCoords && dryCoords.length >= 2) {
-      comparePolyline = L.polyline(dryCoords, { color: '#3498db', weight: 4, opacity: 0.75, dashArray: '6,6', smoothFactor: 1.5 }).addTo(map);
-    }
-    if (rainCoords && rainCoords.length >= 2) {
-      renderRoute(rain, 0);
-      var diff_s = (rain.time_s || 0) - (dry.time_s || 0);
-      showToast('Dry: ' + formatTime(dry.time_s) + ' vs Rain: ' + formatTime(rain.time_s) + ' (' + (diff_s >= 0 ? '+' : '') + diff_s.toFixed(0) + 's)');
-    }
-  }).catch(function() { showToast('Compare failed.'); });
-};
-
-checkHealth();
-setInterval(checkHealth, 30000);
-</script>
+<script src="/pdptw_helpers.js?v=en1"></script>
+<script src="/app.js?v=en1"></script>
 </body>
 </html>

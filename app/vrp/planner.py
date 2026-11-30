@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.vrp.address_verifier import verify_and_resolve_address
 from app.vrp.fleet_store import FleetTypeCatalogStore, VehicleOffOverride
 from app.vrp.geocoder import WA5TierGeocoder
 from app.vrp.schemas import GeocodedLocation, OrderRow, VehicleRow, WorkbookImportResult
-from app.vrp.xlsx_importer import import_vrp_workbook
+from app.vrp.session_store import DeferredOrderEntry, DispatchSession, DispatchSessionManager
+from app.vrp.xlsx_importer import import_vrp_workbook, parse_time_to_seconds
 
 
 def _build_feature_bitmask_map(orders: List[OrderRow], vehicles: List[VehicleRow]) -> Dict[str, int]:
@@ -31,6 +34,154 @@ def _sec_to_hhmm(sec: float) -> str:
     return f"{hh:02d}:{mm:02d}:{ss:02d}"
 
 
+def _serialize_routes_and_summary(
+    session: DispatchSession,
+    sol: Any,
+    pre_rejected: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    routes_out = []
+    used_vehicles = 0
+    for v_idx, r in enumerate(sol.routes):
+        if not r.stops:
+            continue
+        used_vehicles += 1
+        veh_meta = session.vehicles[v_idx]
+        stops_out = []
+        peak_kg = 0.0
+        peak_m3 = 0.0
+        for st_i, st in enumerate(r.stops):
+            ord_meta = session.orders[st.order_idx]
+            lid = ord_meta.pickup_location_id if st.is_pickup else ord_meta.delivery_location_id
+            gl = session.loc_by_id[lid]
+            peak_kg = max(peak_kg, st.load_after[0])
+            peak_m3 = max(peak_m3, st.load_after[1])
+            stops_out.append({
+                "order_id": ord_meta.order_id,
+                "action": "PICKUP" if st.is_pickup else "DELIVERY",
+                "location_id": lid,
+                "location_name": gl.name or gl.raw_address,
+                "lat": gl.snapped_lat,
+                "lon": gl.snapped_lon,
+                "arrival": _sec_to_hhmm(st.arrival_s),
+                "departure": _sec_to_hhmm(st.departure_s),
+                "wait_min": round(st.wait_s / 60.0, 1),
+                "late_min": round(st.late_s / 60.0, 1),
+                "frozen": bool(st_i < r.frozen_prefix_len or st.frozen),
+                "load_after": {
+                    "weight_kg": round(st.load_after[0], 2),
+                    "volume_m3": round(st.load_after[1], 3),
+                    "pallets": round(st.load_after[2], 2),
+                    "units": round(st.load_after[3], 1),
+                },
+            })
+        routes_out.append({
+            "vehicle_id": veh_meta.vehicle_id,
+            "license_plate": veh_meta.license_plate,
+            "depot_id": veh_meta.depot_id,
+            "features": veh_meta.features,
+            "frozen_prefix_len": int(r.frozen_prefix_len),
+            "num_stops": len(stops_out),
+            "total_dist_km": round(r.total_dist_m / 1000.0, 2),
+            "total_time_min": round(r.total_time_s / 60.0, 1),
+            "total_late_min": round(r.total_late_s / 60.0, 1),
+            "peak_load_pct": round(100.0 * max(peak_kg / max(1e-6, veh_meta.cap_weight_kg), peak_m3 / max(1e-6, veh_meta.cap_volume_m3)), 1),
+            "route_cost": round(r.route_cost, 2),
+            "stops": stops_out,
+        })
+
+    unassigned_out = list(pre_rejected or session.rejected_orders)
+    for u in sol.unassigned:
+        unassigned_out.append({
+            "order_id": u.order_id,
+            "reason_code": u.reason_code(),
+            "detail": u.detail,
+        })
+
+    served_count = sum(1 for r in sol.routes for s in r.stops if s.is_pickup)
+    deferred_out = [
+        {
+            "order_id": d.order.order_id,
+            "pickup_location_id": d.order.pickup_location_id,
+            "delivery_location_id": d.order.delivery_location_id,
+            "reason_code": d.reason_code,
+            "detail": d.detail,
+            "retry_count": d.retry_count,
+            "next_retry_at": _sec_to_hhmm(d.next_retry_at_s),
+        }
+        for d in session.deferred_queue
+    ]
+
+    return {
+        "ok": True,
+        "session_id": session.session_id,
+        "current_time": _sec_to_hhmm(session.current_time_s),
+        "freeze_until": _sec_to_hhmm(session.current_time_s + session.freeze_horizon_s),
+        "time_to_wait_min": round(session.time_to_wait_s / 60.0, 1),
+        "metric_version": int(session.mat_res.metric_version),
+        "matrix_compute_ms": round(float(session.mat_res.compute_ms), 2),
+        "solve_ms": round(float(sol.solve_ms), 2),
+        "alns_iterations_done": int(sol.alns_iterations_done),
+        "fleet_summary": session.fleet_summary,
+        "summary": {
+            "total_orders": len(session.orders) + len(session.rejected_orders),
+            "served_orders": served_count,
+            "deferred_orders": len(session.deferred_queue),
+            "next_day_backlog": len(session.next_day_backlog),
+            "unassigned_orders": len(unassigned_out),
+            "vehicles_used": used_vehicles,
+            "vehicles_available": len(session.vehicles),
+            "total_cost": round(float(sol.total_cost), 2),
+            "fixed_cost_sum": round(float(sol.fixed_cost_sum), 2),
+            "travel_cost_sum": round(float(sol.travel_cost_sum), 2),
+            "late_penalty_sum": round(float(sol.late_penalty_sum), 2),
+            "unserved_penalty_sum": round(float(sol.unserved_penalty_sum), 2),
+        },
+        "routes": routes_out,
+        "deferred_queue": deferred_out,
+        "next_day_backlog": session.next_day_backlog,
+        "unassigned": unassigned_out,
+    }
+
+
+def compute_frozen_prefixes(session: DispatchSession, current_time_s: float) -> None:
+    """Khóa cứng các điểm đã chạy, đang chạy, và điểm nằm trong vùng cam kết 30 phút tới."""
+    session.current_time_s = current_time_s
+    t_freeze = current_time_s + session.freeze_horizon_s
+
+    pinned_map: Dict[int, int] = {}
+    new_routes = []
+    for v_idx, r in enumerate(session.cpp_routes):
+        # Đếm số điểm prefix có arrival_s <= t_freeze (đảm bảo luôn giữ monotonic với frozen_prefix_len cũ)
+        f_len = int(r.frozen_prefix_len)
+        while f_len < len(r.stops) and r.stops[f_len].arrival_s <= t_freeze:
+            f_len += 1
+        # Bảo đảm nếu delivery nằm trong f_len thì không vỡ cặp, và nếu pickup nằm trong f_len thì ghim vào xe v_idx
+        for idx in range(f_len):
+            st = r.stops[idx]
+            st.frozen = True
+            if st.is_pickup:
+                pinned_map[st.order_idx] = v_idx
+        r.frozen_prefix_len = f_len
+        new_routes.append(r)
+
+    session.cpp_routes = new_routes
+    for co in session.cpp_orders:
+        if co.order_idx in pinned_map:
+            co.pinned_vehicle_idx = pinned_map[co.order_idx]
+            co.must_go = True
+
+
+def _build_solver_cfg(routing_engine_mod: Any, session: DispatchSession, alns_iters: int = 350, time_limit_s: float = 8.0) -> Any:
+    cfg = routing_engine_mod.VrpSolverConfig()
+    cfg.late_penalty_per_min = session.rules.late_penalty_per_min
+    cfg.max_changes_per_vehicle = session.rules.max_changes_per_vehicle_k
+    cfg.freeze_horizon_s = session.freeze_horizon_s
+    cfg.current_time_s = session.current_time_s
+    cfg.alns_max_iterations = alns_iters
+    cfg.time_limit_s = time_limit_s
+    return cfg
+
+
 def plan_day_start_from_workbook(
     *,
     raw_xlsx: bytes,
@@ -39,21 +190,16 @@ def plan_day_start_from_workbook(
     routing_engine_mod: Any,
     cch_ctx: Any,
     snap_tree: Any,
+    session_manager: Optional[DispatchSessionManager] = None,
     off_overrides: Optional[List[VehicleOffOverride]] = None,
     use_catalog_fleet: bool = True,
+    current_time_str: str = "07:00",
+    time_to_wait_min: float = 15.0,
     alns_max_iterations: int = 350,
     time_limit_s: float = 8.0,
     max_snap_dist_m: float = 30000.0,
     matrix_threads: int = 4,
 ) -> Dict[str, Any]:
-    """
-    Cầu nối trọn luồng Giai đoạn A -> Giai đoạn B:
-    1. Parse & Validate XLSX 6 sheet
-    2. Geocode 5 tầng toàn bộ Locations
-    3. Chọn đội xe từ Danh mục Loại xe (mặc định ra quân 100%, trừ off_count) hoặc từ sheet Vehicles
-    4. Tính Ma trận CCH 2 kênh (time_s, dist_m)
-    5. Chạy C++ Hybrid PDPTW Solver (k-Regret + ALNS + PD-LS M1-M4 + AGES + LAHC)
-    """
     imp: WorkbookImportResult = import_vrp_workbook(raw_xlsx, require_order_items=True)
     if not imp.ok:
         return {
@@ -63,12 +209,15 @@ def plan_day_start_from_workbook(
             "summary": imp.summary,
         }
 
+    cur_s, _, ok_t = parse_time_to_seconds(current_time_str)
+    if not ok_t:
+        cur_s = 25200
+
     resolved_locs: List[GeocodedLocation] = geocoder.resolve_batch(imp.locations)
     loc_by_id: Dict[str, GeocodedLocation] = {r.location_id: r for r in resolved_locs}
     depot_loc_by_id: Dict[str, str] = {d.depot_id: d.location_id for d in imp.depots}
     default_depot_id = imp.depots[0].depot_id if imp.depots else "D1"
 
-    # Chọn đội xe: ưu tiên Danh mục Loại xe (nếu có & use_catalog_fleet=True), fallback về sheet Vehicles của XLSX
     fleet_summary: Dict[str, Any] = {}
     vehicles_used: List[VehicleRow] = []
     if use_catalog_fleet and fleet_store is not None and fleet_store.list_types():
@@ -85,7 +234,6 @@ def plan_day_start_from_workbook(
             "source": "xlsx_vehicles_sheet",
         }
 
-    # Lọc các location hợp lệ để đưa vào Ma trận CCH
     active_loc_ids: List[str] = []
     loc_to_mat_idx: Dict[str, int] = {}
 
@@ -127,7 +275,6 @@ def plan_day_start_from_workbook(
             "unassigned": pre_rejected_orders,
         }
 
-    # Tính ma trận CCH 2 kênh
     stops_in = [
         routing_engine_mod.MatrixStopInput(
             float(loc_by_id[lid].snapped_lat),
@@ -146,7 +293,6 @@ def plan_day_start_from_workbook(
     for idx, v in enumerate(vehicles_used):
         dlid = depot_loc_by_id.get(v.depot_id, active_loc_ids[0])
         dep_mat_idx = loc_to_mat_idx.get(dlid, 0)
-        # Xác định type_group_id cho Symmetry Breaking
         base_tid = v.vehicle_id.rsplit("_", 1)[0] if "_" in v.vehicle_id else v.vehicle_id
         gkey = (base_tid, v.depot_id, v.shift_start_s, v.shift_end_s)
         if gkey not in type_group_map:
@@ -193,81 +339,491 @@ def plan_day_start_from_workbook(
     cfg.late_penalty_per_min = imp.rules.late_penalty_per_min
     cfg.max_changes_per_vehicle = imp.rules.max_changes_per_vehicle_k
     cfg.freeze_horizon_s = float(imp.rules.freeze_horizon_min * 60.0)
+    cfg.current_time_s = float(cur_s)
     cfg.alns_max_iterations = alns_max_iterations
     cfg.time_limit_s = time_limit_s
 
-    sol = routing_engine_mod.solve_pdptw_hybrid(cpp_vehicles, cpp_orders, mat_res, cfg)
+    sol = routing_engine_mod.solve_pdptw_hybrid(cpp_vehicles, cpp_orders, mat_res, cfg, None)
 
-    routes_out = []
-    used_vehicles = 0
-    for v_idx, r in enumerate(sol.routes):
-        if not r.stops:
+    sess = DispatchSession(
+        session_id=uuid.uuid4().hex[:12],
+        current_time_s=float(cur_s),
+        time_to_wait_s=float(time_to_wait_min * 60.0),
+        freeze_horizon_s=float(imp.rules.freeze_horizon_min * 60.0),
+        depots=imp.depots,
+        depot_loc_by_id=depot_loc_by_id,
+        vehicles=vehicles_used,
+        orders=valid_orders,
+        order_items=imp.order_items,
+        rules=imp.rules,
+        loc_by_id=loc_by_id,
+        active_loc_ids=active_loc_ids,
+        loc_to_mat_idx=loc_to_mat_idx,
+        tag_map=tag_map,
+        type_group_map=type_group_map,
+        mat_res=mat_res,
+        cpp_vehicles=cpp_vehicles,
+        cpp_orders=cpp_orders,
+        cpp_routes=list(sol.routes),
+        last_solution=sol,
+        fleet_summary=fleet_summary,
+        rejected_orders=pre_rejected_orders,
+    )
+
+    # Nếu đầu ngày đã có đơn rớt do tạm kín lịch/TW -> phân loại REJECTED cứng vs DEFERRED
+    ttw_s = sess.time_to_wait_s
+    for u in sol.unassigned:
+        rc = u.reason_code()
+        ord_obj = valid_orders[u.order_idx]
+        if rc in ("CAPACITY_EXCEEDED", "TIME_WINDOW_INFEASIBLE", "UNPROFITABLE_VS_PENALTY"):
+            # Kiểm tra xem bản thân đơn có vượt tải mọi xe không (nếu vượt mọi xe -> REJECTED)
+            fits_any_cap = any(
+                ord_obj.weight_kg <= v.cap_weight_kg + 1e-6 and ord_obj.volume_m3 <= v.cap_volume_m3 + 1e-6
+                for v in vehicles_used
+            )
+            if fits_any_cap:
+                sess.deferred_queue.append(
+                    DeferredOrderEntry(
+                        order=ord_obj,
+                        reason_code=rc,
+                        detail=u.detail,
+                        created_at_s=float(cur_s),
+                        next_retry_at_s=float(cur_s) + ttw_s,
+                    )
+                )
+
+    if session_manager is not None:
+        session_manager.create_session(sess)
+
+    return _serialize_routes_and_summary(sess, sol, pre_rejected_orders)
+
+
+def _resolve_order_stop(
+    *,
+    session: DispatchSession,
+    geocoder: WA5TierGeocoder,
+    location_id: str,
+    raw_address: str,
+    lat: Optional[float],
+    lon: Optional[float],
+    new_stops_to_append: List[Tuple[str, float, float]],
+) -> Tuple[Optional[str], Optional[str]]:
+    lid = (location_id or "").strip()
+    if lid and lid in session.loc_by_id:
+        gl = session.loc_by_id[lid]
+        if gl.rejected or gl.snapped_lat is None or gl.snapped_lon is None:
+            return None, gl.reject_reason or "GEOCODING_REJECTED"
+        if lid not in session.loc_to_mat_idx:
+            new_stops_to_append.append((lid, float(gl.snapped_lat), float(gl.snapped_lon)))
+        return lid, None
+
+    vr = verify_and_resolve_address(
+        raw_address=raw_address,
+        location_id=lid,
+        lat=lat,
+        lon=lon,
+        geocoder=geocoder,
+        persist_confirmed=False,
+    )
+    res = vr["resolved"]
+    gl = GeocodedLocation(**res)
+    if gl.rejected or gl.snapped_lat is None or gl.snapped_lon is None:
+        return None, gl.reject_reason or "ADDRESS_VERIFY_FAILED"
+    session.loc_by_id[gl.location_id] = gl
+    if gl.location_id not in session.loc_to_mat_idx:
+        new_stops_to_append.append((gl.location_id, float(gl.snapped_lat), float(gl.snapped_lon)))
+    return gl.location_id, None
+
+
+def add_order_to_session(
+    *,
+    session: DispatchSession,
+    geocoder: WA5TierGeocoder,
+    routing_engine_mod: Any,
+    cch_ctx: Any,
+    snap_tree: Any,
+    order_payload: Dict[str, Any],
+    current_time_str: Optional[str] = None,
+    matrix_threads: int = 4,
+    max_snap_dist_m: float = 30000.0,
+) -> Dict[str, Any]:
+    """Thêm đơn mới trong ngày -> Verify 2 lớp -> Expand CCH Matrix (N+m) -> Insert tức thì hoặc đưa vào DEFERRED / REJECTED."""
+    if current_time_str:
+        cur_s, _, ok_t = parse_time_to_seconds(current_time_str)
+        if ok_t:
+            session.current_time_s = float(cur_s)
+
+    p_obj = order_payload.get("pickup") or {}
+    d_obj = order_payload.get("delivery") or {}
+    new_stops: List[Tuple[str, float, float]] = []
+    p_lid, p_err = _resolve_order_stop(
+        session=session,
+        geocoder=geocoder,
+        location_id=order_payload.get("pickup_location_id") or p_obj.get("location_id", ""),
+        raw_address=order_payload.get("pickup_address") or p_obj.get("raw_address", ""),
+        lat=order_payload.get("pickup_lat") if order_payload.get("pickup_lat") is not None else p_obj.get("lat"),
+        lon=order_payload.get("pickup_lon") if order_payload.get("pickup_lon") is not None else p_obj.get("lon"),
+        new_stops_to_append=new_stops,
+    )
+    d_lid, d_err = _resolve_order_stop(
+        session=session,
+        geocoder=geocoder,
+        location_id=order_payload.get("delivery_location_id") or d_obj.get("location_id", ""),
+        raw_address=order_payload.get("delivery_address") or d_obj.get("raw_address", ""),
+        lat=order_payload.get("delivery_lat") if order_payload.get("delivery_lat") is not None else d_obj.get("lat"),
+        lon=order_payload.get("delivery_lon") if order_payload.get("delivery_lon") is not None else d_obj.get("lon"),
+        new_stops_to_append=new_stops,
+    )
+
+    oid = (order_payload.get("order_id") or f"DYN_{len(session.orders) + 1:03d}").strip()
+    if p_err or d_err or not p_lid or not d_lid:
+        reason = p_err or d_err or "GEOCODING_REJECTED"
+        rej = {"order_id": oid, "reason_code": reason, "detail": f"Pickup={p_err}, Delivery={d_err}"}
+        session.rejected_orders.append(rej)
+        return {"ok": True, "decision": "REJECTED", "order_id": oid, "reason_code": reason, "plan": _serialize_routes_and_summary(session, session.last_solution)}
+
+    tw_p = (order_payload.get("tw_pickup") or "").split("-")
+    tw_d = (order_payload.get("tw_delivery") or "").split("-")
+    p_start_in = order_payload.get("pickup_tw_start") or (tw_p[0].strip() if len(tw_p) == 2 else "07:00")
+    p_end_in = order_payload.get("pickup_tw_end") or (tw_p[1].strip() if len(tw_p) == 2 else "19:00")
+    d_start_in = order_payload.get("delivery_tw_start") or (tw_d[0].strip() if len(tw_d) == 2 else "07:00")
+    d_end_in = order_payload.get("delivery_tw_end") or (tw_d[1].strip() if len(tw_d) == 2 else "20:00")
+
+    ps_s, ps_str, _ = parse_time_to_seconds(p_start_in)
+    pe_s, pe_str, _ = parse_time_to_seconds(p_end_in)
+    ds_s, ds_str, _ = parse_time_to_seconds(d_start_in)
+    de_s, de_str, _ = parse_time_to_seconds(d_end_in)
+    req_feats = [f.strip().lower() for f in (order_payload.get("required_features") or []) if f.strip()]
+
+    new_order = OrderRow(
+        order_id=oid,
+        pickup_location_id=p_lid,
+        delivery_location_id=d_lid,
+        weight_kg=float(order_payload.get("weight_kg", 10.0)),
+        volume_m3=float(order_payload.get("volume_m3", 0.1)),
+        pallets=float(order_payload.get("pallets", 0.0)),
+        units=float(order_payload.get("units", 1.0)),
+        pickup_tw_start=ps_str, pickup_tw_end=pe_str,
+        delivery_tw_start=ds_str, delivery_tw_end=de_str,
+        pickup_tw_start_s=ps_s, pickup_tw_end_s=pe_s,
+        delivery_tw_start_s=ds_s, delivery_tw_end_s=de_s,
+        service_pickup_min=float(order_payload.get("service_pickup_min", 10.0)),
+        service_delivery_min=float(order_payload.get("service_delivery_min", 10.0)),
+        required_features=req_feats,
+        priority=int(order_payload.get("priority", 1)),
+        penalty_unserved=float(order_payload.get("penalty_unserved", 600.0)),
+    )
+
+    # Kiểm tra bất khả thi cứng trước khi gọi solver
+    if de_s < ps_s or pe_s < ps_s or de_s < ds_s:
+        rej = {"order_id": oid, "reason_code": "INFEASIBLE_TIME_WINDOW", "detail": "Khung giờ giao/lấy tự mâu thuẫn."}
+        session.rejected_orders.append(rej)
+        return {"ok": True, "decision": "REJECTED", "order_id": oid, "reason_code": "INFEASIBLE_TIME_WINDOW", "plan": _serialize_routes_and_summary(session, session.last_solution)}
+
+    # Cập nhật tag_map nếu xuất hiện feature mới chưa có trong đội xe
+    for f in req_feats:
+        if f not in session.tag_map and len(session.tag_map) < 63:
+            session.tag_map[f] = 1 << len(session.tag_map)
+    req_mask = _mask_for(req_feats, session.tag_map)
+
+    has_compat_veh = any((req_mask & cv.features_mask) == req_mask for cv in session.cpp_vehicles)
+    if not has_compat_veh:
+        rej = {"order_id": oid, "reason_code": "NO_COMPATIBLE_VEHICLE", "detail": f"Không có xe nào đáp ứng tính năng {req_feats}."}
+        session.rejected_orders.append(rej)
+        return {"ok": True, "decision": "REJECTED", "order_id": oid, "reason_code": "NO_COMPATIBLE_VEHICLE", "plan": _serialize_routes_and_summary(session, session.last_solution)}
+
+    # Mở rộng ma trận CCH (N+m)x(N+m) chỉ với điểm mới
+    if new_stops:
+        dedup_new = []
+        for lid, la, lo in new_stops:
+            if lid not in session.loc_to_mat_idx:
+                session.loc_to_mat_idx[lid] = len(session.active_loc_ids)
+                session.active_loc_ids.append(lid)
+                dedup_new.append(routing_engine_mod.MatrixStopInput(la, lo))
+        if dedup_new:
+            session.mat_res = routing_engine_mod.expand_cch_matrix(
+                cch_ctx, snap_tree, session.mat_res, dedup_new, matrix_threads, max_snap_dist_m, False
+            )
+
+    new_idx = len(session.orders)
+    session.orders.append(new_order)
+
+    co = routing_engine_mod.VrpOrder()
+    co.order_idx = new_idx
+    co.order_id = oid
+    co.pickup_matrix_idx = session.loc_to_mat_idx[p_lid]
+    co.delivery_matrix_idx = session.loc_to_mat_idx[d_lid]
+    co.load = [new_order.weight_kg, new_order.volume_m3, new_order.pallets, new_order.units]
+    co.pickup_tw_start_s = float(ps_s)
+    co.pickup_tw_end_s = float(pe_s)
+    co.delivery_tw_start_s = float(ds_s)
+    co.delivery_tw_end_s = float(de_s)
+    co.service_pickup_s = float(new_order.service_pickup_min * 60.0)
+    co.service_delivery_s = float(new_order.service_delivery_min * 60.0)
+    co.required_features_mask = req_mask
+    co.priority = new_order.priority
+    co.penalty_unserved = new_order.penalty_unserved
+    co.must_go = False
+    co.pinned_vehicle_idx = -1
+    session.cpp_orders.append(co)
+
+    # Khóa cam kết 30 phút trước khi chèn
+    compute_frozen_prefixes(session, session.current_time_s)
+    cfg = _build_solver_cfg(routing_engine_mod, session, alns_iters=0, time_limit_s=1.0)
+    sol = routing_engine_mod.insert_orders_fast(
+        session.cpp_vehicles, session.cpp_orders, session.mat_res, cfg, session.cpp_routes, [new_idx]
+    )
+
+    if len(sol.unassigned) == 0:
+        session.cpp_routes = list(sol.routes)
+        session.last_solution = sol
+        return {
+            "ok": True,
+            "decision": "ACCEPTED",
+            "order_id": oid,
+            "plan": _serialize_routes_and_summary(session, sol),
+        }
+
+    u = sol.unassigned[0]
+    rc = u.reason_code()
+    if rc == "UNREACHABLE_PAIR":
+        session.rejected_orders.append({"order_id": oid, "reason_code": rc, "detail": u.detail})
+        return {"ok": True, "decision": "REJECTED", "order_id": oid, "reason_code": rc, "plan": _serialize_routes_and_summary(session, session.last_solution)}
+
+    # Tạm thời không chèn được -> đưa vào CUỐI danh sách DEFERRED với time_to_wait
+    session.deferred_queue.append(
+        DeferredOrderEntry(
+            order=new_order,
+            reason_code=rc,
+            detail=u.detail,
+            created_at_s=session.current_time_s,
+            next_retry_at_s=session.current_time_s + session.time_to_wait_s,
+            retry_count=0,
+        )
+    )
+    return {
+        "ok": True,
+        "decision": "DEFERRED",
+        "order_id": oid,
+        "reason_code": rc,
+        "next_retry_at": _sec_to_hhmm(session.current_time_s + session.time_to_wait_s),
+        "plan": _serialize_routes_and_summary(session, session.last_solution),
+    }
+
+
+def retry_due_deferred(
+    *,
+    session: DispatchSession,
+    routing_engine_mod: Any,
+    current_time_str: Optional[str] = None,
+    force_all: bool = False,
+) -> Dict[str, Any]:
+    """Kiểm tra các đơn DEFERRED đã hết time_to_wait: chèn lại; nếu vẫn rớt thì đẩy xuống CUỐI hàng chờ."""
+    if current_time_str:
+        cur_s, _, ok_t = parse_time_to_seconds(current_time_str)
+        if ok_t:
+            session.current_time_s = float(cur_s)
+
+    compute_frozen_prefixes(session, session.current_time_s)
+    oid_to_idx = {o.order_id: i for i, o in enumerate(session.orders)}
+
+    due: List[DeferredOrderEntry] = []
+    not_due: List[DeferredOrderEntry] = []
+    for ent in session.deferred_queue:
+        if force_all or session.current_time_s >= ent.next_retry_at_s:
+            due.append(ent)
+        else:
+            not_due.append(ent)
+
+    accepted_ids: List[str] = []
+    still_deferred_tail: List[DeferredOrderEntry] = []
+    cfg = _build_solver_cfg(routing_engine_mod, session, alns_iters=0, time_limit_s=1.0)
+
+    for ent in due:
+        oidx = oid_to_idx.get(ent.order.order_id)
+        if oidx is None:
             continue
-        used_vehicles += 1
-        veh_meta = vehicles_used[v_idx]
-        stops_out = []
-        for st in r.stops:
-            ord_meta = valid_orders[st.order_idx]
-            lid = ord_meta.pickup_location_id if st.is_pickup else ord_meta.delivery_location_id
-            gl = loc_by_id[lid]
-            stops_out.append({
-                "order_id": ord_meta.order_id,
-                "action": "PICKUP" if st.is_pickup else "DELIVERY",
-                "location_id": lid,
-                "location_name": gl.name or gl.raw_address,
-                "lat": gl.snapped_lat,
-                "lon": gl.snapped_lon,
-                "arrival": _sec_to_hhmm(st.arrival_s),
-                "departure": _sec_to_hhmm(st.departure_s),
-                "wait_min": round(st.wait_s / 60.0, 1),
-                "late_min": round(st.late_s / 60.0, 1),
-                "load_after": {
-                    "weight_kg": round(st.load_after[0], 2),
-                    "volume_m3": round(st.load_after[1], 3),
-                    "pallets": round(st.load_after[2], 2),
-                    "units": round(st.load_after[3], 1),
-                },
-            })
-        routes_out.append({
-            "vehicle_id": veh_meta.vehicle_id,
-            "license_plate": veh_meta.license_plate,
-            "depot_id": veh_meta.depot_id,
-            "features": veh_meta.features,
-            "num_stops": len(stops_out),
-            "total_dist_km": round(r.total_dist_m / 1000.0, 2),
-            "total_time_min": round(r.total_time_s / 60.0, 1),
-            "total_late_min": round(r.total_late_s / 60.0, 1),
-            "route_cost": round(r.route_cost, 2),
-            "stops": stops_out,
+        sol = routing_engine_mod.insert_orders_fast(
+            session.cpp_vehicles, session.cpp_orders, session.mat_res, cfg, session.cpp_routes, [oidx]
+        )
+        if len(sol.unassigned) == 0:
+            session.cpp_routes = list(sol.routes)
+            session.last_solution = sol
+            accepted_ids.append(ent.order.order_id)
+        else:
+            ent.retry_count += 1
+            ent.next_retry_at_s = session.current_time_s + session.time_to_wait_s
+            ent.reason_code = sol.unassigned[0].reason_code()
+            still_deferred_tail.append(ent)
+
+    # Round-Robin: các đơn chưa đến hạn giữ nguyên phía trước, đơn thử trượt đẩy xuống CUỐI!
+    session.deferred_queue = not_due + still_deferred_tail
+    return {
+        "ok": True,
+        "retried_count": len(due),
+        "accepted_ids": accepted_ids,
+        "requeued_to_tail": [e.order.order_id for e in still_deferred_tail],
+        "plan": _serialize_routes_and_summary(session, session.last_solution),
+    }
+
+
+def reoptimize_session(
+    *,
+    session: DispatchSession,
+    routing_engine_mod: Any,
+    current_time_str: Optional[str] = None,
+    alns_max_iterations: int = 300,
+    time_limit_s: float = 5.0,
+) -> Dict[str, Any]:
+    """Tái tối ưu toàn cục phần lộ trình chưa đóng băng, BẢO TOÀN cam kết 30 phút & hàng đã bốc."""
+    if current_time_str:
+        cur_s, _, ok_t = parse_time_to_seconds(current_time_str)
+        if ok_t:
+            session.current_time_s = float(cur_s)
+
+    compute_frozen_prefixes(session, session.current_time_s)
+    cfg = _build_solver_cfg(routing_engine_mod, session, alns_iters=alns_max_iterations, time_limit_s=time_limit_s)
+
+    # solve_pdptw_hybrid với initial_routes sẽ giữ nguyên [0 .. frozen_prefix_len) trên từng xe
+    # đồng thời thử chèn lại cả các đơn đang nằm trong deferred_queue!
+    sol = routing_engine_mod.solve_pdptw_hybrid(
+        session.cpp_vehicles, session.cpp_orders, session.mat_res, cfg, session.cpp_routes
+    )
+    session.cpp_routes = list(sol.routes)
+    session.last_solution = sol
+
+    # Cập nhật lại deferred_queue theo thứ tự cũ + đẩy các đơn vẫn chưa vào được xuống cuối
+    served_set = {s.order_idx for r in sol.routes for s in r.stops if s.is_pickup}
+    old_def_map = {e.order.order_id: e for e in session.deferred_queue}
+    oid_to_order = {o.order_id: o for o in session.orders}
+
+    kept_def = []
+    tail_def = []
+    for u in sol.unassigned:
+        oid = u.order_id
+        if oid in old_def_map:
+            ent = old_def_map[oid]
+            ent.retry_count += 1
+            ent.next_retry_at_s = session.current_time_s + session.time_to_wait_s
+            ent.reason_code = u.reason_code()
+            tail_def.append(ent)
+        elif oid in oid_to_order:
+            tail_def.append(
+                DeferredOrderEntry(
+                    order=oid_to_order[oid],
+                    reason_code=u.reason_code(),
+                    detail=u.detail,
+                    created_at_s=session.current_time_s,
+                    next_retry_at_s=session.current_time_s + session.time_to_wait_s,
+                    retry_count=1,
+                )
+            )
+    for ent in session.deferred_queue:
+        if ent.order.order_id not in served_set and all(t.order.order_id != ent.order.order_id for t in tail_def):
+            kept_def.append(ent)
+    session.deferred_queue = kept_def + tail_def
+
+    return _serialize_routes_and_summary(session, sol)
+
+
+def end_of_day_rollover(
+    *,
+    session: DispatchSession,
+    session_manager: DispatchSessionManager,
+) -> Dict[str, Any]:
+    """Chốt cuối ngày: đưa toàn bộ đơn còn trong DEFERRED vào Công việc ngày mai."""
+    moved = session_manager.save_next_day_orders(session, session.deferred_queue)
+    session.deferred_queue.clear()
+    return {
+        "ok": True,
+        "moved_to_next_day": moved,
+        "plan": _serialize_routes_and_summary(session, session.last_solution),
+    }
+
+
+def build_vehicle_route_geometry(
+    *,
+    session: DispatchSession,
+    vehicle_id: str,
+    routing_engine_mod: Any,
+    cch_ctx: Any,
+    snap_tree: Any,
+) -> Dict[str, Any]:
+    """Tính Polyline5 từng chặng thực tế trên đường cho 1 xe được chọn trong bảng."""
+    target_idx = None
+    for i, v in enumerate(session.vehicles):
+        if v.vehicle_id == vehicle_id:
+            target_idx = i
+            break
+    if target_idx is None:
+        return {"ok": False, "detail": f"Không tìm thấy xe '{vehicle_id}' trong phiên."}
+
+    veh = session.vehicles[target_idx]
+    route = session.cpp_routes[target_idx]
+    depot_lid = session.depot_loc_by_id.get(veh.depot_id)
+    depot_gl = session.loc_by_id.get(depot_lid) if depot_lid else None
+    if depot_gl is None or depot_gl.snapped_lat is None or depot_gl.snapped_lon is None:
+        return {"ok": False, "detail": "Không có tọa độ kho xuất phát."}
+
+    waypoints: List[Dict[str, Any]] = [{
+        "seq": 0,
+        "action": "DEPOT_START",
+        "location_id": depot_gl.location_id,
+        "label": depot_gl.name or depot_gl.location_id,
+        "lat": depot_gl.snapped_lat,
+        "lon": depot_gl.snapped_lon,
+        "frozen": True,
+    }]
+
+    for idx_s, st in enumerate(route.stops):
+        ord_meta = session.orders[st.order_idx]
+        lid = ord_meta.pickup_location_id if st.is_pickup else ord_meta.delivery_location_id
+        gl = session.loc_by_id[lid]
+        waypoints.append({
+            "seq": idx_s + 1,
+            "order_id": ord_meta.order_id,
+            "action": "PICKUP" if st.is_pickup else "DELIVERY",
+            "location_id": lid,
+            "label": gl.name or gl.raw_address or lid,
+            "lat": gl.snapped_lat,
+            "lon": gl.snapped_lon,
+            "arrival": _sec_to_hhmm(st.arrival_s),
+            "departure": _sec_to_hhmm(st.departure_s),
+            "frozen": bool(idx_s < route.frozen_prefix_len or st.frozen),
         })
 
-    unassigned_out = list(pre_rejected_orders)
-    for u in sol.unassigned:
-        unassigned_out.append({
-            "order_id": u.order_id,
-            "reason_code": u.reason_code(),
-            "detail": u.detail,
+    if route.stops:
+        waypoints.append({
+            "seq": len(route.stops) + 1,
+            "action": "DEPOT_END",
+            "location_id": depot_gl.location_id,
+            "label": depot_gl.name or depot_gl.location_id,
+            "lat": depot_gl.snapped_lat,
+            "lon": depot_gl.snapped_lon,
+            "frozen": False,
+        })
+
+    legs = []
+    for k in range(len(waypoints) - 1):
+        a = waypoints[k]
+        b = waypoints[k + 1]
+        sa = routing_engine_mod.snap_nearest_cch_cached(snap_tree, cch_ctx, float(a["lat"]), float(a["lon"]))
+        sb = routing_engine_mod.snap_nearest_cch_cached(snap_tree, cch_ctx, float(b["lat"]), float(b["lon"]))
+        res = routing_engine_mod.find_shortest_path_cch_endpoints(cch_ctx, sa, sb, False)
+        poly = routing_engine_mod.encode_polyline(res.path_coords) if res.valid else ""
+        legs.append({
+            "from_seq": a["seq"],
+            "to_seq": b["seq"],
+            "polyline": poly,
+            "distance_m": round(res.distance_m, 1) if res.valid else 0.0,
+            "time_s": round(res.time_s, 1) if res.valid else 0.0,
         })
 
     return {
         "ok": True,
-        "metric_version": int(mat_res.metric_version),
-        "matrix_compute_ms": round(float(mat_res.compute_ms), 2),
-        "solve_ms": round(float(sol.solve_ms), 2),
-        "alns_iterations_done": int(sol.alns_iterations_done),
-        "fleet_summary": fleet_summary,
-        "summary": {
-            "total_orders": len(imp.orders),
-            "served_orders": len(valid_orders) - len(sol.unassigned),
-            "unassigned_orders": len(unassigned_out),
-            "vehicles_used": used_vehicles,
-            "vehicles_available": len(vehicles_used),
-            "total_cost": round(float(sol.total_cost), 2),
-            "fixed_cost_sum": round(float(sol.fixed_cost_sum), 2),
-            "travel_cost_sum": round(float(sol.travel_cost_sum), 2),
-            "late_penalty_sum": round(float(sol.late_penalty_sum), 2),
-            "unserved_penalty_sum": round(float(sol.unserved_penalty_sum), 2),
-        },
-        "routes": routes_out,
-        "unassigned": unassigned_out,
+        "vehicle_id": vehicle_id,
+        "total_dist_km": round(route.total_dist_m / 1000.0, 2),
+        "total_time_min": round(route.total_time_s / 60.0, 1),
+        "waypoints": waypoints,
+        "legs": legs,
     }

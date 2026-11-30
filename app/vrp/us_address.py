@@ -305,3 +305,100 @@ def parse_us_address(
         is_wa_zip=is_wa_zip,
         canonical_key=canonical_key,
     )
+
+
+def _parse_with_libpostal(raw_text: str) -> Optional[dict]:
+    """Optional adapter nếu deploy trên server RAM lớn có cài pypostal/libpostal."""
+    try:
+        from postal.parser import parse_address  # type: ignore
+    except ImportError:
+        return None
+    parts: dict = {}
+    for val, label in parse_address(raw_text):
+        parts[label] = f"{parts[label]} {val}".strip() if label in parts else val
+    return {
+        "house_number": parts.get("house_number", ""),
+        "street": parts.get("road", ""),
+        "city": parts.get("city", ""),
+        "state": parts.get("state", "WA"),
+        "zip_code": parts.get("postcode", ""),
+    }
+
+
+def _parse_with_usaddress_crf(raw_text: str) -> Optional[dict]:
+    """Pre-trained US CRF parser (~100KB model, <5MB RAM) cho địa chỉ tự do thiếu dấu phẩy."""
+    try:
+        import usaddress  # type: ignore
+    except ImportError:
+        return None
+    try:
+        tagged, _ = usaddress.tag(raw_text)
+    except Exception:
+        try:
+            tokens = usaddress.parse(raw_text)
+            tagged = {}
+            for val, lbl in tokens:
+                tagged[lbl] = f"{tagged[lbl]} {val}".strip() if lbl in tagged else val
+        except Exception:
+            return None
+
+    street_parts = [
+        tagged.get("AddressNumberPrefix", ""),
+        tagged.get("StreetNamePreModifier", ""),
+        tagged.get("StreetNamePreDirectional", ""),
+        tagged.get("StreetNamePreType", ""),
+        tagged.get("StreetName", ""),
+        tagged.get("StreetNamePostType", ""),
+        tagged.get("StreetNamePostDirectional", ""),
+    ]
+    street = " ".join(p for p in street_parts if p).strip()
+    return {
+        "house_number": str(tagged.get("AddressNumber", "")).strip(),
+        "street": street,
+        "city": str(tagged.get("PlaceName", "")).strip(),
+        "state": str(tagged.get("StateName", "WA") or "WA").strip(),
+        "zip_code": str(tagged.get("ZipCode", "")).strip(),
+    }
+
+
+def parse_freeform_us_address(raw_text: str) -> ParsedUSAddress:
+    """
+    Bóc tách địa chỉ Mỹ tự do (1 dòng, kể cả thiếu dấu phẩy) theo backend cấu hình:
+    ADDRESS_PARSER_BACKEND = usaddress (mặc định) | libpostal (tùy chọn server lớn).
+    """
+    import os
+
+    text = (raw_text or "").strip()
+    if not text:
+        return parse_us_address()
+
+    backend = os.environ.get("ADDRESS_PARSER_BACKEND", "usaddress").strip().lower()
+    extracted: Optional[dict] = None
+    if backend == "libpostal":
+        extracted = _parse_with_libpostal(text)
+    if extracted is None:
+        extracted = _parse_with_usaddress_crf(text)
+
+    if extracted and (extracted.get("street") or extracted.get("city") or extracted.get("zip_code")):
+        return parse_us_address(
+            house_number=extracted.get("house_number", ""),
+            street=extracted.get("street", ""),
+            city=extracted.get("city", ""),
+            state=extracted.get("state", "WA"),
+            zip_code=extracted.get("zip_code", ""),
+        )
+
+    # Fallback tách dấu phẩy đơn giản nếu CRF không nhận diện được
+    segs = [s.strip() for s in text.split(",") if s.strip()]
+    street_s = segs[0] if len(segs) >= 1 else text
+    city_s = segs[1] if len(segs) >= 2 else ""
+    state_s, zip_s = "WA", ""
+    if len(segs) >= 3:
+        m = re.match(r"^\s*([A-Za-z]{2,})\s+(\d{5}(?:-\d{4})?)\s*$", segs[2])
+        if m:
+            state_s, zip_s = m.group(1), m.group(2)
+        else:
+            m_zip = re.search(r"\b(\d{5}(?:-\d{4})?)\b", segs[2])
+            if m_zip:
+                zip_s = m_zip.group(1)
+    return parse_us_address(street=street_s, city=city_s, state=state_s, zip_code=zip_s)
