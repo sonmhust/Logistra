@@ -234,42 +234,14 @@ html, body {
 .delta-pill.purple { background: #EDE9FE; color: #5B21B6; }
 .delta-pill.amber { background: #FEF3C7; color: #92400E; }
 
-/* Borderless Hero Truck + Floating Zoom Pill + Elliptical Contact Shadow + Frosted Cargo Slots */
+/* Borderless Fixed-Scale Hero Truck + Frosted Cargo Slots */
 .trailer-diagram {
   position: relative; width: 100%;
-  background: transparent; border: none; border-radius: 0; padding: 8px 44px 12px;
+  background: transparent; border: none; border-radius: 0; padding: 4px 12px 10px;
   overflow-x: auto;
 }
-.truck-zoom-pill {
-  position: absolute; left: 6px; top: 50%; transform: translateY(-50%); z-index: 15;
-  display: flex; flex-direction: column; align-items: center;
-  background: rgba(255, 255, 255, 0.70);
-  backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.88);
-  border-radius: 999px; box-shadow: 0 12px 28px -6px rgba(15, 23, 42, 0.12);
-  padding: 4px;
-}
-.zoom-pill-btn {
-  width: 28px; height: 28px; border: none; background: transparent; border-radius: 999px;
-  font-size: 15px; font-weight: 700; color: var(--text-1); cursor: pointer;
-  display: flex; align-items: center; justify-content: center; transition: background 0.14s;
-}
-.zoom-pill-btn:hover { background: rgba(15, 23, 42, 0.08); }
-.zoom-pill-sep { width: 16px; height: 1px; background: rgba(15, 23, 42, 0.12); margin: 2px 0; }
-
 .truck-stage-inner {
-  position: relative; width: 78%; min-width: 680px; max-width: 1120px; margin: 0 auto;
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-  transform-origin: center center;
-}
-.truck-tire-shadow {
-  position: absolute; left: 2%; right: 4%; bottom: 20%; height: 14%; z-index: 0;
-  background: radial-gradient(ellipse at center, rgba(15, 23, 42, 0.26) 0%, rgba(15, 23, 42, 0.08) 52%, rgba(15, 23, 42, 0) 76%);
-  filter: blur(8px); pointer-events: none;
-}
-.truck-shadow-img {
-  position: absolute; left: 0.5%; right: 2.5%; bottom: 13%; width: 97%; height: 28%;
-  object-fit: fill; pointer-events: none; user-select: none; z-index: 0; opacity: 0.65;
+  position: relative; width: 92%; min-width: 720px; max-width: 1260px; margin: 0 auto;
 }
 .truck-full-img {
   position: relative; z-index: 1;
@@ -277,10 +249,10 @@ html, body {
   image-rendering: -webkit-optimize-contrast;
 }
 .cargo-trailer {
-  position: absolute; left: 27.0%; top: 30.5%; right: 4.4%; bottom: 41.8%; z-index: 2;
-  background: rgba(255, 255, 255, 0.35); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
-  border: 1px solid rgba(255, 255, 255, 0.72); border-radius: 6px;
-  padding: 6px; display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  position: absolute; left: 35.6%; top: 20.8%; right: 14.0%; bottom: 33.5%; z-index: 2;
+  background: rgba(255, 255, 255, 0.38); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  border: 1px solid rgba(255, 255, 255, 0.78); border-radius: 6px;
+  padding: 6px; display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
   gap: 6px; align-content: start; overflow-y: auto;
 }
 .cargo-slot {
