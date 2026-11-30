@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Urbanist:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/app.css?v=en2" />
+  <link rel="stylesheet" href="/app.css?v=en3" />
 </head>
 
 <body>
@@ -197,11 +197,17 @@
               </div>
             </div>
 
-            <!-- Full Truck + Stretched Shadow + Interactive Cargo Slots Inside Trailer -->
+            <!-- Borderless Hero Truck + Floating Zoom Pill + Elliptical Ground Shadow + Frosted Cargo Slots -->
             <div class="trailer-diagram">
-              <div class="truck-stage-inner">
+              <div class="truck-zoom-pill" aria-label="Truck zoom controls">
+                <button type="button" class="zoom-pill-btn" id="btn-truck-zoom-in" title="Zoom in truck">+</button>
+                <div class="zoom-pill-sep"></div>
+                <button type="button" class="zoom-pill-btn" id="btn-truck-zoom-out" title="Zoom out truck">&minus;</button>
+              </div>
+              <div class="truck-stage-inner" id="truck-stage-inner">
+                <div class="truck-tire-shadow" aria-hidden="true"></div>
                 <img src="/shadow.png?v=2" class="truck-shadow-img" alt="" aria-hidden="true" />
-                <img src="/truck.png?v=1" class="truck-full-img" alt="Truck and Trailer" />
+                <img src="/truck-remake.png?v=1" class="truck-full-img" alt="Truck and Trailer" />
                 <div class="cargo-trailer" id="cargo-trailer-grid">
                   <div style="grid-column:1/-1;text-align:center;color:var(--text-3);padding:24px 12px;font-size:12px;">
                     No cargo loaded yet. Select an Orders List and click <strong>Run Planning</strong>.
@@ -486,7 +492,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="/pdptw_helpers.js?v=en2"></script>
-  <script src="/app.js?v=en2"></script>
+  <script src="/app.js?v=en3"></script>
 </body>
 
 </html>

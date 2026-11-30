@@ -327,6 +327,16 @@
     setRouteSidebarOpen(false);
   });
 
+  var _truckZoom = 1.0;
+  function applyTruckZoom() {
+    var el = document.getElementById('truck-stage-inner');
+    if (el) el.style.transform = _truckZoom === 1.0 ? '' : 'scale(' + _truckZoom.toFixed(2) + ')';
+  }
+  var btnZoomIn = document.getElementById('btn-truck-zoom-in');
+  var btnZoomOut = document.getElementById('btn-truck-zoom-out');
+  if (btnZoomIn) btnZoomIn.addEventListener('click', function () { _truckZoom = Math.min(1.25, _truckZoom + 0.08); applyTruckZoom(); });
+  if (btnZoomOut) btnZoomOut.addEventListener('click', function () { _truckZoom = Math.max(0.75, _truckZoom - 0.08); applyTruckZoom(); });
+
   // Estimate based on file size (rough heuristic: ~25ms per KB, min 2s, max 25s)
   function estimatePlanMs(fileBytes) {
     var kb = fileBytes / 1024;
