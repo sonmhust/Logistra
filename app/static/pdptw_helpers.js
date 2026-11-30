@@ -105,9 +105,12 @@
       if (!isFinite(owned) || owned < 0) owned = 0;
       var active = counts[t.type_id] !== undefined ? Number(counts[t.type_id]) : owned;
       if (!isFinite(active) || active < 0) active = 0;
-      active = Math.min(owned, active);
-      var off = Math.max(0, Math.round(owned - active));
-      if (off > 0) ovr.push({ type_id: t.type_id, off_count: off });
+      active = Math.max(0, Math.min(200, Math.round(active)));
+      if (active < owned) {
+        ovr.push({ type_id: t.type_id, off_count: Math.round(owned - active), active_count: active });
+      } else if (active > owned) {
+        ovr.push({ type_id: t.type_id, off_count: 0, active_count: active });
+      }
     });
     return ovr;
   }

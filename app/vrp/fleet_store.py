@@ -39,6 +39,7 @@ class VehicleTypeSpec(BaseModel):
 class VehicleOffOverride(BaseModel):
     type_id: str
     off_count: int = 0
+    active_count: Optional[int] = None
     depot_id: Optional[str] = None
     shift_start: Optional[str] = None
     shift_end: Optional[str] = None
@@ -206,9 +207,13 @@ class FleetTypeCatalogStore:
 
         for spec in all_types:
             ovr = ovr_map.get(spec.type_id)
-            off_cnt = max(0, int(ovr.off_count)) if ovr else 0
-            active_cnt = max(0, spec.total_owned_count - off_cnt)
-            eff_off = spec.total_owned_count - active_cnt
+            if ovr and ovr.active_count is not None:
+                active_cnt = max(0, int(ovr.active_count))
+                eff_off = max(0, spec.total_owned_count - active_cnt)
+            else:
+                off_cnt = max(0, int(ovr.off_count)) if ovr else 0
+                active_cnt = max(0, spec.total_owned_count - off_cnt)
+                eff_off = spec.total_owned_count - active_cnt
             total_owned += spec.total_owned_count
             total_off += eff_off
 

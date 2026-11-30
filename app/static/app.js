@@ -154,8 +154,8 @@
       return '<div class="fleet-type-chip">' +
         '<span class="tabular">' + H.escapeHtml(t.type_id) + '</span>' +
         '<button type="button" class="info-btn" data-type-id="' + H.escapeHtml(t.type_id) + '" title="View vehicle specifications">i</button>' +
-        '<input type="number" min="0" max="' + owned + '" value="' + cnt + '" data-type-id="' + H.escapeHtml(t.type_id) + '" ' +
-        'class="input tabular fleet-cnt-input" style="width:44px;padding:2px 4px;text-align:center;font-size:11.5px;" />' +
+        '<input type="number" min="0" max="200" value="' + cnt + '" data-type-id="' + H.escapeHtml(t.type_id) + '" ' +
+        'class="input tabular fleet-cnt-input" style="width:48px;padding:2px 4px;text-align:center;font-size:11.5px;" />' +
         '</div>';
     }).join('');
 
@@ -170,7 +170,7 @@
 
     box.querySelectorAll('.fleet-cnt-input').forEach(function (inp) {
       inp.addEventListener('change', function () {
-        var mx = parseInt(inp.getAttribute('max') || '100', 10);
+        var mx = parseInt(inp.getAttribute('max') || '200', 10);
         var val = Math.max(0, Math.min(mx, parseInt(inp.value || '0', 10)));
         inp.value = val;
         state.selectedCounts[inp.getAttribute('data-type-id')] = val;
