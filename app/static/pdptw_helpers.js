@@ -101,7 +101,8 @@
     var ovr = [];
     catalogTypes.forEach(function (t) {
       if (!t || !t.type_id) return;
-      var owned = (t.total_owned !== undefined && t.total_owned !== null) ? Number(t.total_owned) : 1;
+      var rawOwned = (t.total_owned_count !== undefined && t.total_owned_count !== null) ? t.total_owned_count : t.total_owned;
+      var owned = (rawOwned !== undefined && rawOwned !== null) ? Number(rawOwned) : 1;
       if (!isFinite(owned) || owned < 0) owned = 0;
       var active = counts[t.type_id] !== undefined ? Number(counts[t.type_id]) : owned;
       if (!isFinite(active) || active < 0) active = 0;

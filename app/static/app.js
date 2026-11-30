@@ -111,7 +111,7 @@
       '<div class="form-grid-3">' +
       '<div class="form-group-box"><span class="field-label">Max Weight</span><strong class="tabular" style="font-size:16px;">' + (t.cap_weight_kg || 0) + ' kg</strong></div>' +
       '<div class="form-group-box"><span class="field-label">Max Volume</span><strong class="tabular" style="font-size:16px;">' + (t.cap_volume_m3 || 0) + ' m&sup3;</strong></div>' +
-      '<div class="form-group-box"><span class="field-label">Total Owned</span><strong class="tabular" style="font-size:16px;">' + (t.total_owned || 1) + ' units</strong></div>' +
+      '<div class="form-group-box"><span class="field-label">Total Owned</span><strong class="tabular" style="font-size:16px;">' + ((t.total_owned_count !== undefined ? t.total_owned_count : t.total_owned) || 1) + ' units</strong></div>' +
       '</div>' +
       '<div class="form-grid-3">' +
       '<div class="form-group-box"><span class="field-label">Pallets / Units</span><strong class="tabular">' + (t.cap_pallets || 0) + ' pal / ' + (t.cap_units || 0) + ' u</strong></div>' +
@@ -127,7 +127,7 @@
   function updateActiveVehicleBadge() {
     var total = 0;
     state.catalogTypes.forEach(function (t) {
-      var owned = t.total_owned !== undefined ? t.total_owned : 1;
+      var owned = t.total_owned_count !== undefined ? t.total_owned_count : (t.total_owned !== undefined ? t.total_owned : 1);
       total += (state.selectedCounts[t.type_id] !== undefined ? state.selectedCounts[t.type_id] : owned);
     });
     document.getElementById('fleet-active-count').textContent = total + ' active';
@@ -149,7 +149,7 @@
       return;
     }
     box.innerHTML = state.catalogTypes.map(function (t) {
-      var owned = t.total_owned !== undefined ? t.total_owned : 1;
+      var owned = t.total_owned_count !== undefined ? t.total_owned_count : (t.total_owned !== undefined ? t.total_owned : 1);
       var cnt = state.selectedCounts[t.type_id] !== undefined ? state.selectedCounts[t.type_id] : owned;
       return '<div class="fleet-type-chip">' +
         '<span class="tabular">' + H.escapeHtml(t.type_id) + '</span>' +
