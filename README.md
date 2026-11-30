@@ -1,44 +1,60 @@
-# SoosleMap — Hệ thống Định tuyến & Điều phối Giao nhận Động (Dynamic PDPTW + CCH)
+# FleetDispatch — Dynamic Fleet Dispatch & Weather-Aware PDPTW Routing Engine
 
-## 1. Mô tả nghiệp vụ tổng thể
-
-Hệ thống phục vụ bài toán **Điều phối Lấy–Giao hàng Động theo Chu kỳ có Cam kết (Periodic Dynamic Pickup & Delivery Problem with Time Windows and Commitment — DP-PDPTW-C)** trên mạng lưới đường thực tế bang Washington (Mỹ):
-
-- **Đầu ngày:** Nhập kế hoạch gốc từ file Excel 6 sheet (`Locations`, `Depots`, `Vehicles`, `Orders`, `OrderItems`, `Rules`), chuẩn hóa & định vị địa chỉ khách hàng, tính ma trận thời gian/quãng đường `N × N`, và lập lịch gốc cho toàn bộ đội xe không đồng nhất.
-- **Trong ngày:** Đơn mới (điểm lấy, điểm giao, tải đa chiều `kg`/`m³`/`pallet`/`kiện`, khung giờ, yêu cầu xe chuyên dụng) đến liên tục. Cứ mỗi chu kỳ (khởi điểm `10–15 phút`, cấu hình được), hệ thống thực hiện 3 việc:
-  1. **Quyết định nhận, hoãn hay từ chối** từng đơn mới kèm lý do cụ thể (quá tải, trễ khung giờ, không có xe tương thích).
-  2. **Tối ưu lại phần lộ trình chưa cam kết** của cả đội xe và mở rộng nhanh ma trận điểm dừng sang `(N+m) × (N+m)` mà không tính lại khối `N × N` cũ.
-  3. **Phát hành phiên bản kế hoạch mới** cho tài xế nếu cải thiện đủ lớn và mức thay đổi nằm trong giới hạn ổn định.
-
-### Quy tắc vận hành cốt lõi
-- **Đóng băng (Commitment):** Cố định các điểm đã xong, điểm đang di chuyển tới, các điểm trong vùng cam kết `30 phút` tới (cấu hình được), và hàng đã bốc lên xe (ghim cứng vào xe hiện tại, không chuyển sang xe khác).
-- **Ổn định (Stability):** Mỗi xe chỉ được đổi tối đa `k` điểm mỗi chu kỳ (khởi điểm `k = 2`); mọi thay đổi thứ tự đều bị tính phạt trong hàm mục tiêu.
-- **Duyệt phát hành:** Phiên bản mới phát hành sau khi nhân viên duyệt, hoặc tự duyệt nếu độ lệch nằm dưới ngưỡng cấu hình.
-- **Hàm mục tiêu:** Tối thiểu hóa tổng chi phí tiền tệ gồm: phạt đơn không phục vụ + chi phí cố định mỗi xe + chi phí giờ chạy & dặm chạy (cần đủ cả 2 metric **thời gian** và **quãng đường**) + phạt giao trễ mềm + phạt thay đổi kế hoạch.
+**FleetDispatch** là hệ thống điều phối đội xe giao nhận động (**Dynamic Pickup & Delivery Problem with Time Windows and Commitment — DP-PDPTW-C**) chạy trên mạng lưới đường bộ thực tế bang Washington (Mỹ), kết hợp bộ định tuyến tốc độ cao **Customizable Contraction Hierarchies (CCH)** với **Weather-Aware Live Routing** và **Rolling-Horizon Re-optimization**.
 
 ---
 
-## 2. Lớp dữ liệu đầu vào sạch & Chuẩn bị Ma trận (`Phase 6.1-A` — Đã hoàn thành)
+## 1. Mô tả nghiệp vụ cốt lõi
 
-Trước khi bộ giải đội xe (`Phase 6.1-B`) chạy tối ưu, Giai đoạn 1 chuẩn hóa toàn bộ đầu vào thành dữ liệu sạch và tính sẵn ma trận chi phí di chuyển:
+Hệ thống giải quyết bài toán điều phối đội xe không đồng nhất theo thời gian thực trong một ngày vận hành:
 
-1. **Nhập & Kiểm định XLSX 6 Sheet (`POST /vrp/import-xlsx`):**
-   - Kiểm tra cấu trúc chuẩn 1 dòng tiêu đề, chặn ô gộp (`merged cells`).
-   - Đối chiếu khóa ngoại giữa `Orders` $\leftrightarrow$ `Locations`, `Vehicles` $\leftrightarrow$ `Depots`, và kiểm khớp tổng trọng lượng/thể tích `OrderItems == Orders`.
-2. **Geocoding 5 Tầng bang Washington & Vòng học từ Tài xế:**
-   - **Tầng 1 (`EXACT_PROVIDED`):** Dùng tọa độ có sẵn trong Excel nếu hợp lệ trong vùng phủ bang Washington.
-   - **Tầng 2 (`DRIVER_CONFIRMED`):** Ưu tiên tọa độ thực tế do tài xế/điều phối đã xác nhận trước đó (`POST /vrp/locations/{location_id}/confirm`, lưu bằng SQLite `WAL` riêng).
-   - **Tầng 3 (`EXACT_POI_ADDRESS`):** Chuẩn hóa địa chỉ Mỹ theo chuẩn USPS (`N/NE/SW`, `St/Ave/Blvd/Way...`, bỏ `Apt/Suite/Unit`) và khớp POI chính xác trong OSM.
-   - **Tầng 4 (`INTERPOLATED_RANGE`):** Nội suy tuyến tính theo dải số nhà (`addr_ranges` + hỗ trợ nạp US Census TIGER/Line theo county qua `scripts/import_tiger_wa.py`).
-   - **Tầng 5 (`STREET_MIDPOINT` / `REJECTED`):** Nếu chỉ khớp tên đường thì trả về điểm giữa đoạn đường kèm cờ vàng `needs_review=True` trong `Locations_resolved.xlsx` (`POST /vrp/import-xlsx/download-resolved`). Tuyệt đối **từ chối rơi về tâm ZIP** (`ZIP_CENTROID_REJECTED`).
-   - Toàn bộ điểm hợp lệ đều được **snap lên thành phần liên thông mạnh lớn nhất (`Largest SCC`)** để bảo đảm xe tải đi tới được.
-3. **Ma trận CCH 2 Kênh & Mở rộng Động (`POST /route/matrix`):**
-   - Tính đồng thời `time_s` (thời gian) và `dist_m` (quãng đường mét) cho `N × N` điểm dừng đầu ngày bằng Bucket-CCH song song.
-   - Khi có `m` điểm mới trong ngày, mở rộng sang `(N+m) × (N+m)` chỉ bằng $O(m)$ lượt duyệt đồ thị nhờ cache vết cây khử (`fwd_traces`/`bwd_traces`).
+- **Đầu ngày (`POST /vrp/plan/day-start`):**
+  - Nhập kế hoạch gốc từ file Excel 6 sheet (`Locations`, `Depots`, `Vehicles`, `Orders`, `OrderItems`, `Rules`).
+  - Chuẩn hóa & định vị địa chỉ 5 tầng, snap điểm lên thành phần liên thông mạnh lớn nhất (`Largest SCC`).
+  - Tính ma trận 2 kênh **thời gian (`time_s`)** và **quãng đường (`dist_m`)** kích thước `N × N` bằng **Bucket-CCH** song song.
+  - Lập lịch gốc cho toàn bộ đội xe không đồng nhất (tải trọng đa chiều `kg`, `m³`, `pallet`, `kiện`, khung giờ Time Window, và kỹ năng/trang bị xe như `reefer`, `liftgate`, `hazmat`).
+
+- **Trong ngày (Rolling-Horizon & Intraday Dispatch):**
+  - **Nhận đơn mới & Urgent Order (`POST /vrp/plan/{session_id}/orders/add`):** Đánh giá nhanh bằng cổng chi phí biên (Cost-Benefit Gate). Đơn thường bị từ chối/hoãn (`DEFERRED`) kèm lý do cụ thể (`OVER_CAPACITY`, `TW_INFEASIBLE`, `VEHICLE_INCOMPATIBLE`, `MARGINAL_COST_EXCEEDS_EXPRESS_FEE`), trong khi đơn hỏa tốc (`is_urgent=True`) có `express_fee` bù đắp được chèn nhanh vào lộ trình và mở rộng ma trận `(N+m) × (N+m)` chỉ với $O(m)$ truy vấn CCH.
+  - **Vòng lặp Rolling-Horizon (`POST /vrp/plan/{session_id}/tick`):** Dịch chuyển đồng hồ vận hành theo từng epoch, cập nhật trạng thái đơn (`LOCKED` / `IN_TRANSIT` / `DELIVERED`), đóng băng các điểm đã cam kết, đồng thời kiểm tra độ lệch ETA do thời tiết/giao thông.
+  - **Đóng băng cam kết (Commitment Horizon `30 phút`):** Cố định các điểm đã hoàn thành, điểm xe đang di chuyển tới, các điểm nằm trong vùng cam kết `30 phút` tới, và hàng đã bốc lên xe (`IN_TRANSIT` — ghim cứng vào xe hiện tại, không hoán đổi sang xe khác).
+  - **Giám sát ETA & Thời tiết trực tiếp (`POST /vrp/plan/{session_id}/simulate-storm`):** Áp hệ số giảm tốc theo mưa/bão trên từng ô lưới (`WeatherGrid` + `WeatherRuleEngine`), đo `max_eta_drift_min` và phát hiện vi phạm khung giờ mới để kích hoạt tái tối ưu sớm (`needs_early_reopt` khi `drift >= 10 phút` hoặc phát sinh trễ TW).
 
 ---
 
-## 3. Lộ trình tiếp theo
+## 2. Kiến trúc kỹ thuật đã hoàn thiện (`Phase 6.1-A` → `6.1-C`)
 
-- **Giai đoạn 2 (`Phase 6.1-B`):** Bộ giải PDPTW động cho đội `N` xe (`k-Regret Insertion` + `ALNS` + `PD-LS` + `AGES` + đóng băng vùng cam kết).
-- **Giai đoạn 3 (`Phase 6.1-C`):** Giả lập kiểm chứng `D0–D3`, tích hợp giao diện điều phối nhiều xe (`Multi-vehicle Polyline5`) và hook trọng số động Phase 7.
+### Giai đoạn 1 (`Phase 6.1-A`) — Dữ liệu sạch & Ma trận CCH 2 kênh
+- **Kiểm định XLSX 6 Sheet (`POST /vrp/import-xlsx`):** Chặn ô gộp, đối chiếu khóa ngoại `Orders ↔ Locations`, `Vehicles ↔ Depots`, và khớp tổng trọng lượng/thể tích `OrderItems == Orders`.
+- **Geocoding 5 Tầng bang Washington:**
+  1. `EXACT_PROVIDED`: Tọa độ sẵn có hợp lệ trong bang Washington.
+  2. `DRIVER_CONFIRMED`: Tọa độ do tài xế/điều phối xác nhận (`POST /vrp/locations/{location_id}/confirm`, lưu SQLite `WAL`).
+  3. `EXACT_POI_ADDRESS`: Chuẩn hóa địa chỉ Mỹ theo USPS và khớp POI OSM.
+  4. `INTERPOLATED_RANGE`: Nội suy theo dải số nhà (hỗ trợ US Census TIGER/Line qua `scripts/import_tiger_wa.py`).
+  5. `STREET_MIDPOINT` / `REJECTED`: Trả điểm giữa đoạn đường kèm cờ `needs_review=True`; tuyệt đối **không** fallback về tâm ZIP (`ZIP_CENTROID_REJECTED`).
+- **Ma trận CCH 2 kênh & Mở rộng động (`POST /route/matrix`):** Cache vết cây khử (`fwd_traces` / `bwd_traces`) để mở rộng `(N+m) × (N+m)` tức thời.
+
+### Giai đoạn 2 (`Phase 6.1-B`) — Bộ giải Hybrid PDPTW C++
+- Kết hợp **k-Regret Insertion** + **ALNS** (Adaptive Large Neighborhood Search) + **PD-LS** (Pickup-Delivery Local Search) + **AGES** (Ejection/Perturbation) bằng C++/pybind11.
+- Tối ưu đa mục tiêu: phạt đơn chưa phục vụ + chi phí cố định xe + chi phí giờ chạy & dặm chạy + phạt trễ mềm + phạt thay đổi kế hoạch (Stability Penalty).
+
+### Giai đoạn 3 (`Phase 6.1-C`) — Giao diện Điều phối Trực quan & Hook Phase 7
+- **Dashboard & Bản đồ đa xe (`Multi-vehicle Polyline5`):**
+  - Thanh trượt hàng hóa trên thùng xe (Cargo Capacity Bar) & Gantt timeline trực quan.
+  - Mô phỏng di chuyển mượt theo từng phút trên polyline đường thực tế, phân biệt chặng đã đi (nét đứt) vs chặng sắp đi (nét liền), hiển thị trạng thái bốc/dỡ hàng tại điểm dừng (`LOADING`/`UNLOADING`).
+  - Nút `Simulate Rain` / `Clear Rain` kiểm chứng trực tiếp độ trễ ETA do thời tiết.
+- **Đầu vào chuẩn cho Phase 7 ML/DL (`POST /vrp/plan/{session_id}/apply-speed-multipliers`):**
+  - Nhận hệ số dự báo tốc độ (`cell_multipliers`, `location_multipliers`, `global_multiplier`, `model_version`), tự động clamp trong `[0.2, 1.5]`.
+  - Áp dụng trực tiếp lên ma trận `time_s`, tính toán `max_eta_drift_min` và kích hoạt re-optimize có kiểm soát theo ngưỡng chống jitter.
+
+---
+
+## 3. Khởi chạy nhanh (Docker)
+
+```bash
+docker compose up -d --build
+```
+
+Sau khi container `routing_api` và `routing_nginx` sẵn sàng:
+- Giao diện điều phối: `http://localhost/`
+- Health check API: `http://localhost/health`

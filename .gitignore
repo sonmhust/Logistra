@@ -22,11 +22,34 @@ libosmium-*/
 osmium-tool-*/
 osmconvert*.exe
 
-# Compiled Python modules
+# Compiled Python modules & caches
 __pycache__/
 *.pyc
+*.pyo
 *.pyd
 *.so
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Node / Frontend tools
+node_modules/
+npm-debug.log*
+
+# Logs & OS junk
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+
+# Root-level temporary design assets (active sprites live in app/static/)
+/Gemini_Generated_Image_*.png
+/shadow-Photoroom.png
+/truck-remake.png
 
 # CMake / Make artifacts
 CMakeCache.txt
