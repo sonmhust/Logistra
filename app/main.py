@@ -1,5 +1,5 @@
 # pyrefly: ignore [missing-import]
-from fastapi import FastAPI, File, Header, HTTPException, Query, Response, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Response, UploadFile
 # pyrefly: ignore [missing-import]
 from fastapi.staticfiles import StaticFiles
 # pyrefly: ignore [missing-import]
@@ -24,7 +24,15 @@ import redis
 from app.batcher import SelfClockingBatcher, QueueFullError
 from app.coverage import build_or_load_coverage_mask, point_in_coverage
 from app.vrp.confirmation_store import DriverConfirmationStore
+from app.vrp.fleet_store import (
+    FleetTypeCatalogStore,
+    VehicleOffOverride,
+    VehicleTypeSpec,
+    build_vehicle_types_template_xlsx,
+    import_vehicle_types_xlsx,
+)
 from app.vrp.geocoder import WA5TierGeocoder, export_locations_resolved_xlsx
+from app.vrp.planner import plan_day_start_from_workbook
 from app.vrp.us_address import parse_us_address
 from app.vrp.xlsx_importer import import_vrp_workbook
 from app.weather.provider import OpenMeteoProvider, FixtureProvider
@@ -75,6 +83,7 @@ snap = None
 geocoder = None
 vrp_confirm_store: Optional[DriverConfirmationStore] = None
 vrp_geocoder: Optional[WA5TierGeocoder] = None
+vrp_fleet_store: Optional[FleetTypeCatalogStore] = None
 cache: redis.Redis = None
 admin_overrides: dict = {}
 next_override_id: int = 1
@@ -773,6 +782,117 @@ def vrp_get_confirmed_location(location_id: str):
     if rec is None:
         raise HTTPException(status_code=404, detail=f"Chưa có xác nhận thực tế cho '{location_id}'.")
     return rec.__dict__
+
+
+def _ensure_fleet_store() -> FleetTypeCatalogStore:
+    global vrp_fleet_store
+    if vrp_fleet_store is None:
+        fpath = os.environ.get("FLEET_DB_PATH", os.path.join(DATA_DIR, "fleet_catalog.sqlite"))
+        vrp_fleet_store = FleetTypeCatalogStore(fpath)
+    return vrp_fleet_store
+
+
+@app.get("/fleet", summary="Trang quản lý Danh mục Loại xe & Chia lộ trình (Phase 6.1-B)")
+def fleet_page():
+    fpath = os.path.join(STATIC_DIR, "fleet.html") if os.path.isdir(STATIC_DIR) else None
+    if fpath and os.path.isfile(fpath):
+        return FileResponse(fpath)
+    raise HTTPException(status_code=404, detail="Không tìm thấy fleet.html.")
+
+
+@app.get("/vrp/vehicle-types", summary="Tìm kiếm & liệt kê các loại xe trong Danh mục")
+def list_vehicle_types(q: str = ""):
+    store = _ensure_fleet_store()
+    items = store.list_types(q)
+    return {"items": [it.dict() for it in items], "count": len(items)}
+
+
+@app.post("/vrp/vehicle-types", summary="Thêm hoặc cập nhật 1 loại xe đặc thù")
+def upsert_vehicle_type(spec: VehicleTypeSpec):
+    store = _ensure_fleet_store()
+    saved = store.upsert(spec)
+    return {"ok": True, "item": saved.dict()}
+
+
+@app.delete("/vrp/vehicle-types/{type_id}", summary="Xóa 1 loại xe khỏi Danh mục")
+def delete_vehicle_type(type_id: str):
+    store = _ensure_fleet_store()
+    deleted = store.delete(type_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy type_id '{type_id}'.")
+    return {"ok": True, "deleted": type_id}
+
+
+@app.post("/vrp/vehicle-types/import-xlsx", summary="Import hàng loạt loại xe từ file XLSX")
+async def import_vehicle_types_from_xlsx(file: UploadFile = File(...)):
+    store = _ensure_fleet_store()
+    raw = await file.read()
+    ok, issues, items = import_vehicle_types_xlsx(store, raw)
+    return {
+        "ok": ok,
+        "count": len(items),
+        "issues": [iss.dict() for iss in issues],
+        "items": [it.dict() for it in items],
+    }
+
+
+@app.get("/vrp/templates/vehicle-types.xlsx", summary="Tải file XLSX mẫu Danh mục Loại xe")
+def download_vehicle_types_template():
+    data = build_vehicle_types_template_xlsx()
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="VehicleTypes_template.xlsx"'},
+    )
+
+
+@app.get("/vrp/templates/orders.xlsx", summary="Tải file XLSX mẫu Đơn hàng 6 sheet")
+def download_orders_template():
+    sample_path = os.path.join(os.path.dirname(__file__), "vrp", "fixtures", "wa_sample_day.xlsx")
+    if not os.path.isfile(sample_path):
+        raise HTTPException(status_code=404, detail="Không tìm thấy file mẫu wa_sample_day.xlsx.")
+    with open(sample_path, "rb") as f:
+        data = f.read()
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="Orders_6sheet_template.xlsx"'},
+    )
+
+
+@app.post("/vrp/plan/day-start", summary="Tiền xử lý XLSX + chọn xe khả dụng + chia lộ trình PDPTW Hybrid (Phase 6.1-B)")
+async def vrp_plan_day_start(
+    file: UploadFile = File(...),
+    off_overrides_json: str = Form(default="[]"),
+    use_catalog_fleet: bool = Form(default=True),
+    alns_max_iterations: int = Form(default=350),
+    time_limit_s: float = Form(default=8.0),
+):
+    if not cch_ctx or not snap or not hasattr(routing_engine, "solve_pdptw_hybrid"):
+        raise HTTPException(status_code=503, detail="C++ Hybrid PDPTW Solver chưa sẵn sàng.")
+    raw = await file.read()
+    try:
+        ovr_raw = json.loads(off_overrides_json or "[]")
+        overrides = [VehicleOffOverride(**x) for x in ovr_raw]
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"off_overrides_json không hợp lệ: {exc}")
+
+    geo = _ensure_vrp_geocoder()
+    fstore = _ensure_fleet_store()
+    return plan_day_start_from_workbook(
+        raw_xlsx=raw,
+        geocoder=geo,
+        fleet_store=fstore,
+        routing_engine_mod=routing_engine,
+        cch_ctx=cch_ctx,
+        snap_tree=snap,
+        off_overrides=overrides,
+        use_catalog_fleet=use_catalog_fleet,
+        alns_max_iterations=alns_max_iterations,
+        time_limit_s=time_limit_s,
+        max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
+        matrix_threads=MATRIX_THREADS,
+    )
 
 
 @app.get("/health")

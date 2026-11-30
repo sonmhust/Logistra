@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SoosleMap Fleet — Quản lý Loại xe & Chia lộ trình (Phase 6.1-B)</title>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --panel: #171a21;
+      --border: #2a303c;
+      --text: #e5e7eb;
+      --muted: #9ca3af;
+      --accent: #e09f3e;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --err: #f87171;
+    }
+    * { box-sizing: border-box; font-family: Inter, system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; }
+    h1, h2, h3 { margin: 0 0 12px; font-weight: 600; }
+    .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+    .badge { background: #262b36; color: var(--accent); padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 18px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+    input, button { background: #101319; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-size: 13px; }
+    input[type="number"] { width: 88px; }
+    button { background: var(--accent); color: #111; font-weight: 600; border: none; cursor: pointer; }
+    button.secondary { background: #262b36; color: var(--text); border: 1px solid var(--border); }
+    button:disabled { opacity: 0.5; cursor: wait; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; }
+    .pill { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; background: #252a34; margin-right: 4px; }
+    .ok { color: var(--ok); }
+    .err { color: var(--err); }
+    .route-box { border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 10px; background: #12151b; }
+    @media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div>
+      <h1>SoosleMap Fleet &amp; PDPTW Planner <span class="badge">Phase 6.1-B</span></h1>
+      <div style="color: var(--muted); font-size: 13px;">Khai báo loại xe 1 lần bằng XLSX — Mặc định ra quân 100%, chỉ tìm &amp; trừ số xe nghỉ hôm nay</div>
+    </div>
+    <a href="/" style="color: var(--accent); text-decoration: none; font-size: 13px;">← Quay lại Bản đồ</a>
+  </div>
+
+  <div class="card" style="margin-bottom: 16px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+    <div>
+      <strong style="font-size:14px;">File XLSX mẫu để điền dữ liệu</strong>
+      <div style="color:var(--muted); font-size:12px;">Tải mẫu chuẩn cột để nhập Danh mục Loại xe (1 lần) và Đơn hàng 6 sheet (hằng ngày), giữ nguyên 1 dòng tiêu đề và không gộp ô.</div>
+    </div>
+    <div class="row" style="margin:0;">
+      <a href="/vrp/templates/vehicle-types.xlsx" download="VehicleTypes_template.xlsx" style="background:#262b36; color:var(--accent); padding:8px 12px; border-radius:6px; text-decoration:none; font-size:13px; border:1px solid var(--border); font-weight:600;">⬇ Mẫu XLSX Loại xe</a>
+      <a href="/vrp/templates/orders.xlsx" download="Orders_6sheet_template.xlsx" style="background:#262b36; color:var(--ok); padding:8px 12px; border-radius:6px; text-decoration:none; font-size:13px; border:1px solid var(--border); font-weight:600;">⬇ Mẫu XLSX Đơn hàng (6 sheet)</a>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>1. Nhập Danh mục Loại xe (XLSX / Thêm nhanh)</h2>
+      <div class="row">
+        <input type="file" id="fleetXlsx" accept=".xlsx" />
+        <button onclick="importFleetXlsx()">Upload XLSX Loại xe</button>
+      </div>
+      <details style="margin-top: 8px;">
+        <summary style="cursor:pointer; color:var(--accent); font-size:13px;">+ Thêm / Cập nhật 1 loại xe thủ công</summary>
+        <div class="row" style="margin-top:10px;">
+          <input id="f_id" placeholder="Mã loại (VD: VAN_REEFER)" />
+          <input id="f_name" placeholder="Tên (VD: Van Lạnh 1.5T)" />
+          <input id="f_cnt" type="number" min="0" value="3" title="Tổng số xe sở hữu" />
+          <input id="f_kg" type="number" min="1" value="1500" placeholder="Tải kg" />
+          <input id="f_m3" type="number" min="0.1" step="0.1" value="9" placeholder="Thể tích m3" />
+          <input id="f_feat" placeholder="Tính năng (reefer,liftgate)" />
+          <input id="f_dep" value="D1" placeholder="Depot (D1)" style="width:70px;" />
+          <button onclick="saveSingleType()">Lưu loại xe</button>
+        </div>
+      </details>
+      <div id="fleetMsg" style="font-size:12px; margin-top:6px;"></div>
+    </div>
+
+    <div class="card">
+      <h2>2. Chia đơn hàng ngày từ XLSX (Giai đoạn A → B)</h2>
+      <div class="row">
+        <input type="file" id="ordersXlsx" accept=".xlsx" />
+        <label style="font-size:12px; color:var(--muted);">
+          <input type="checkbox" id="useCatalog" checked /> Dùng Danh mục Loại xe (mặc định ra quân trừ xe nghỉ)
+        </label>
+        <button id="solveBtn" onclick="runDayStartPlan()">Chia lộ trình đội xe</button>
+      </div>
+      <div id="planSummary" style="font-size:13px; color:var(--muted);">Chưa chạy lập lịch.</div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom: 18px;">
+    <div class="row" style="justify-content: space-between;">
+      <h2 style="margin:0;">Danh mục Loại xe &amp; Số xe nghỉ hôm nay</h2>
+      <div class="row" style="margin:0;">
+        <input id="searchBox" placeholder="Tìm loại xe / tính năng (vd: reefer, 3.5T)..." oninput="loadVehicleTypes()" style="width:280px;" />
+        <span id="fleetTotals" class="badge">Tổng: 0/0 xe ra quân</span>
+      </div>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>Mã loại</th>
+          <th>Tên loại xe</th>
+          <th>Đặc tính</th>
+          <th>Tải trọng (kg / m³)</th>
+          <th>Ca &amp; Kho</th>
+          <th>Tổng sở hữu</th>
+          <th>Số xe nghỉ hôm nay</th>
+          <th>Ra quân</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody id="fleetBody"></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Kết quả phân chia lộ trình theo xe</h2>
+    <div id="routesContainer" style="color: var(--muted); font-size: 13px;">Chưa có dữ liệu.</div>
+  </div>
+
+<script>
+const offMap = {};
+let allTypes = [];
+
+async function loadVehicleTypes() {
+  const q = encodeURIComponent(document.getElementById('searchBox').value.trim());
+  const resp = await fetch(`/vrp/vehicle-types?q=${q}`);
+  const data = await resp.json();
+  allTypes = data.items || [];
+  renderFleetTable();
+}
+
+function renderFleetTable() {
+  const body = document.getElementById('fleetBody');
+  body.innerHTML = '';
+  let totOwned = 0, totActive = 0;
+
+  for (const t of allTypes) {
+    const off = Math.min(t.total_owned_count, Math.max(0, offMap[t.type_id] ?? 0));
+    const active = Math.max(0, t.total_owned_count - off);
+    totOwned += t.total_owned_count;
+    totActive += active;
+
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><strong>${t.type_id}</strong></td>
+      <td>${t.name}</td>
+      <td>${(t.features || []).map(f => `<span class="pill">${f}</span>`).join('')}</td>
+      <td>${t.cap_weight_kg} kg / ${t.cap_volume_m3} m³</td>
+      <td>${t.default_shift_start}–${t.default_shift_end} (${t.default_depot_id})</td>
+      <td>${t.total_owned_count}</td>
+      <td><input type="number" min="0" max="${t.total_owned_count}" value="${off}" onchange="setOffCount('${t.type_id}', this.value)" /></td>
+      <td><strong class="${active > 0 ? 'ok' : 'err'}">${active}</strong></td>
+      <td><button class="secondary" onclick="deleteType('${t.type_id}')">Xóa</button></td>
+    `;
+    body.appendChild(tr);
+  }
+  document.getElementById('fleetTotals').textContent = `Hiển thị: ${totActive}/${totOwned} xe ra quân`;
+}
+
+function setOffCount(tid, val) {
+  offMap[tid] = Math.max(0, parseInt(val || '0', 10));
+  renderFleetTable();
+}
+
+async function importFleetXlsx() {
+  const f = document.getElementById('fleetXlsx').files[0];
+  if (!f) return alert('Chọn file XLSX danh mục loại xe trước.');
+  const fd = new FormData();
+  fd.append('file', f);
+  const resp = await fetch('/vrp/vehicle-types/import-xlsx', { method: 'POST', body: fd });
+  const data = await resp.json();
+  document.getElementById('fleetMsg').innerHTML = data.ok
+    ? `<span class="ok">Đã nhập ${data.count} loại xe.</span>`
+    : `<span class="err">Lỗi nhập XLSX: ${JSON.stringify(data.issues)}</span>`;
+  await loadVehicleTypes();
+}
+
+async function saveSingleType() {
+  const payload = {
+    type_id: document.getElementById('f_id').value.trim(),
+    name: document.getElementById('f_name').value.trim(),
+    total_owned_count: parseInt(document.getElementById('f_cnt').value || '1', 10),
+    cap_weight_kg: parseFloat(document.getElementById('f_kg').value || '1000'),
+    cap_volume_m3: parseFloat(document.getElementById('f_m3').value || '10'),
+    features: document.getElementById('f_feat').value.split(',').map(s => s.trim()).filter(Boolean),
+    default_depot_id: document.getElementById('f_dep').value.trim() || 'D1'
+  };
+  const resp = await fetch('/vrp/vehicle-types', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  if (!resp.ok) {
+    alert(await resp.text());
+    return;
+  }
+  await loadVehicleTypes();
+}
+
+async function deleteType(tid) {
+  await fetch(`/vrp/vehicle-types/${encodeURIComponent(tid)}`, { method: 'DELETE' });
+  delete offMap[tid];
+  await loadVehicleTypes();
+}
+
+async function runDayStartPlan() {
+  const f = document.getElementById('ordersXlsx').files[0];
+  if (!f) return alert('Chọn file XLSX đơn hàng ngày trước.');
+  const btn = document.getElementById('solveBtn');
+  btn.disabled = true;
+  document.getElementById('planSummary').textContent = 'Đang geocode + tính ma trận CCH + chạy Hybrid PDPTW...';
+
+  const overrides = Object.entries(offMap)
+    .filter(([, cnt]) => cnt > 0)
+    .map(([type_id, off_count]) => ({ type_id, off_count }));
+
+  const fd = new FormData();
+  fd.append('file', f);
+  fd.append('off_overrides_json', JSON.stringify(overrides));
+  fd.append('use_catalog_fleet', document.getElementById('useCatalog').checked ? 'true' : 'false');
+
+  try {
+    const resp = await fetch('/vrp/plan/day-start', { method: 'POST', body: fd });
+    const data = await resp.json();
+    if (!data.ok) {
+      document.getElementById('planSummary').innerHTML = `<span class="err">Lỗi: ${JSON.stringify(data.issues || data.detail)}</span>`;
+      return;
+    }
+    const s = data.summary;
+    document.getElementById('planSummary').innerHTML =
+      `<strong class="ok">Hoàn tất (${data.solve_ms} ms)</strong> — Phục vụ: <b>${s.served_orders}/${s.total_orders}</b> đơn | ` +
+      `Xe dùng: <b>${s.vehicles_used}/${s.vehicles_available}</b> | Tổng chi phí: <b>$${s.total_cost}</b>`;
+
+    let html = '';
+    for (const r of data.routes) {
+      html += `<div class="route-box">
+        <div><strong>${r.vehicle_id}</strong> (${r.features.join(', ') || 'standard'}) — ${r.num_stops} điểm dừng | ${r.total_dist_km} km | ${r.total_time_min} phút | Chi phí: $${r.route_cost}</div>
+        <ol style="margin:6px 0 0 18px; font-size:12px;">
+          ${r.stops.map(st => `<li><b>[${st.action}]</b> ${st.order_id} @ ${st.location_name} (${st.arrival} → ${st.departure}, tải: ${st.load_after.weight_kg} kg)</li>`).join('')}
+        </ol>
+      </div>`;
+    }
+    if (data.unassigned && data.unassigned.length > 0) {
+      html += `<div class="route-box" style="border-color: var(--err);">
+        <strong class="err">Đơn chưa xếp được (${data.unassigned.length}):</strong>
+        <ul style="margin:6px 0 0 18px; font-size:12px;">
+          ${data.unassigned.map(u => `<li>${u.order_id}: <b>${u.reason_code}</b> (${u.detail})</li>`).join('')}
+        </ul>
+      </div>`;
+    }
+    document.getElementById('routesContainer').innerHTML = html || 'Không có lộ trình.';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+loadVehicleTypes();
+</script>
+</body>
+</html>

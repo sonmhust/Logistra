@@ -52,6 +52,9 @@ pybind11_add_module(routing_engine
     src/routing/cch_batch.cpp
     src/routing/cch_matrix.cpp
     src/routing/weather_grid.cpp
+    src/vrp/evaluator.cpp
+    src/vrp/regret_insert.cpp
+    src/vrp/alns_solver.cpp
 )
 target_include_directories(routing_engine PRIVATE include)
 target_link_libraries(routing_engine PRIVATE
@@ -83,4 +86,15 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_cch_matrix.cpp")
     )
     target_include_directories(test_cch_matrix PRIVATE include)
     target_link_libraries(test_cch_matrix PRIVATE ZLIB::ZLIB Threads::Threads)
+endif()
+
+# 7. Unit Tests & Oracle Teacher cho Phase 6.1-B PDPTW Solver
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_vrp_solver.cpp")
+    add_executable(test_vrp_solver
+        tests/cpp/test_vrp_solver.cpp
+        src/vrp/evaluator.cpp
+        src/vrp/regret_insert.cpp
+        src/vrp/alns_solver.cpp
+    )
+    target_include_directories(test_vrp_solver PRIVATE include)
 endif()
