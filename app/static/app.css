@@ -414,16 +414,18 @@ table.ct-table tr.clickable:hover { background: var(--bg-hover); }
 
 /* ── Map Popup Modal (hidden by default; opens ONLY on vehicle click) ──── */
 .modal-backdrop {
-  position: fixed; inset: 0; background: rgba(17, 24, 39, 0.42);
-  backdrop-filter: blur(5px); z-index: 2500;
+  position: fixed; inset: 0; background: rgba(15, 23, 42, 0.22);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); z-index: 2500;
   display: none; align-items: center; justify-content: center; padding: 18px;
 }
 .modal-backdrop.open { display: flex; }
 .modal-card {
   width: 100%; max-width: 720px; max-height: 90vh;
-  background: var(--bg-surface); border: 1px solid var(--border-hair);
-  border-radius: 18px; display: flex; flex-direction: column; overflow: hidden;
-  box-shadow: var(--shadow-lg);
+  background: rgba(255, 255, 255, 0.74);
+  backdrop-filter: blur(24px) saturate(180%); -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  border-radius: 22px; display: flex; flex-direction: column; overflow: hidden;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.18);
 }
 .modal-card.map-modal {
   position: relative;
@@ -444,7 +446,7 @@ table.ct-table tr.clickable:hover { background: var(--bg-hover); }
 }
 .modal-card.map-modal .leaflet-top.leaflet-left { top: 82px; left: 6px; }
 .modal-body { padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
-.modal-foot { padding: 12px 18px; border-top: 1px solid var(--border-hair); display: flex; justify-content: flex-end; gap: 8px; background: var(--bg-canvas); }
+.modal-foot { padding: 12px 18px; border-top: 1px solid rgba(17, 24, 39, 0.08); display: flex; justify-content: flex-end; gap: 8px; background: rgba(255, 255, 255, 0.45); }
 
 .map-popup-grid { flex: 1; min-height: 0; position: relative; width: 100%; height: 100%; display: block; }
 #fleet-map { width: 100%; height: 100%; min-height: 300px; }
@@ -467,7 +469,7 @@ table.ct-table tr.clickable:hover { background: var(--bg-hover); }
 /* Autocomplete & Tìm đường Tab */
 .form-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .form-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.form-group-box { background: var(--bg-canvas); border: 1px solid var(--border-hair); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.form-group-box { background: rgba(255, 255, 255, 0.62); border: 1px solid rgba(255, 255, 255, 0.85); border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 .field-label { font-size: 11.5px; font-weight: 600; color: var(--text-2); margin-bottom: 4px; display: block; }
 .search-group { position: relative; }
 .suggestion-list { position: absolute; top: calc(100% + 5px); left: 0; right: 0; background: var(--bg-surface); border: 1px solid var(--border-hair); border-radius: 12px; z-index: 9999; display: none; max-height: 210px; overflow-y: auto; box-shadow: var(--shadow-lg); padding: 4px; }
