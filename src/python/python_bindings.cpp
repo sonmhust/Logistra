@@ -402,6 +402,7 @@ PYBIND11_MODULE(routing_engine, m) {
         .def_readwrite("time_limit_s", &vrp::SolverConfig::time_limit_s)
         .def_readwrite("lahc_len", &vrp::SolverConfig::lahc_len)
         .def_readwrite("random_seed", &vrp::SolverConfig::random_seed)
+        .def_readwrite("num_starts", &vrp::SolverConfig::num_starts)
         .def_readwrite("enable_symmetry_breaking", &vrp::SolverConfig::enable_symmetry_breaking)
         .def_readwrite("enable_alns", &vrp::SolverConfig::enable_alns)
         .def_readwrite("enable_local_search", &vrp::SolverConfig::enable_local_search)

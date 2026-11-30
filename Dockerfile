@@ -14,13 +14,14 @@ RUN apt-get update && apt-get install -y \
 WORKDIR /app
 
 COPY CMakeLists.txt .
+COPY third_party/ third_party/
 COPY src/ src/
 COPY include/ include/
 
 RUN cmake -B build -DCMAKE_BUILD_TYPE=Release
 
 # Chỉ build target routing_engine (.so), không build Parser (không cần khi runtime)
-RUN cmake --build build --config Release --target routing_engine
+RUN cmake --build build --config Release --target routing_engine --parallel 4
 
 # ==========================================
 # STAGE 2: Runner

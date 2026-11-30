@@ -195,8 +195,9 @@ def plan_day_start_from_workbook(
     use_catalog_fleet: bool = True,
     current_time_str: str = "07:00",
     time_to_wait_min: float = 15.0,
-    alns_max_iterations: int = 350,
-    time_limit_s: float = 8.0,
+    alns_max_iterations: int = 20000,
+    time_limit_s: float = 60.0,
+    num_starts: int = 4,
     max_snap_dist_m: float = 30000.0,
     matrix_threads: int = 4,
 ) -> Dict[str, Any]:
@@ -342,6 +343,7 @@ def plan_day_start_from_workbook(
     cfg.current_time_s = float(cur_s)
     cfg.alns_max_iterations = alns_max_iterations
     cfg.time_limit_s = time_limit_s
+    cfg.num_starts = max(1, int(num_starts))
 
     sol = routing_engine_mod.solve_pdptw_hybrid(cpp_vehicles, cpp_orders, mat_res, cfg, None)
 
@@ -567,20 +569,69 @@ def add_order_to_session(
     co.pinned_vehicle_idx = -1
     session.cpp_orders.append(co)
 
+    # Nghiệp vụ trong ngày: đơn thường đẩy sang Next-Day Backlog, chỉ đơn Urgent/Express mới chèn ngay
+    is_urgent = bool(order_payload.get("is_urgent", True))
+    express_fee_raw = order_payload.get("express_fee")
+    express_fee = float(express_fee_raw) if express_fee_raw is not None else None
+
+    if not is_urgent:
+        session.deferred_queue.append(
+            DeferredOrderEntry(
+                order=new_order,
+                reason_code="STANDARD_DEFERRED_TO_NEXT_DAY",
+                detail="Đơn thường trong ngày mặc định chuyển sang Next-Day Backlog để giữ ổn định lộ trình.",
+                created_at_s=session.current_time_s,
+                next_retry_at_s=session.current_time_s + session.time_to_wait_s,
+                retry_count=0,
+            )
+        )
+        return {
+            "ok": True,
+            "decision": "DEFERRED",
+            "order_id": oid,
+            "reason_code": "STANDARD_DEFERRED_TO_NEXT_DAY",
+            "plan": _serialize_routes_and_summary(session, session.last_solution),
+        }
+
     # Khóa cam kết 30 phút trước khi chèn
     compute_frozen_prefixes(session, session.current_time_s)
+    prev_routes_cost = sum(float(r.route_cost) for r in session.cpp_routes)
     cfg = _build_solver_cfg(routing_engine_mod, session, alns_iters=0, time_limit_s=1.0)
     sol = routing_engine_mod.insert_orders_fast(
         session.cpp_vehicles, session.cpp_orders, session.mat_res, cfg, session.cpp_routes, [new_idx]
     )
 
     if len(sol.unassigned) == 0:
+        new_routes_cost = sum(float(r.route_cost) for r in sol.routes)
+        marginal_cost = round(new_routes_cost - prev_routes_cost, 2)
+        if express_fee is not None and marginal_cost > express_fee + 1e-6:
+            session.deferred_queue.append(
+                DeferredOrderEntry(
+                    order=new_order,
+                    reason_code="MARGINAL_COST_EXCEEDS_EXPRESS_FEE",
+                    detail=f"Chi phí biên chèn ngay ({marginal_cost:.2f}) vượt phụ phí Express ({express_fee:.2f}).",
+                    created_at_s=session.current_time_s,
+                    next_retry_at_s=session.current_time_s + session.time_to_wait_s,
+                    retry_count=0,
+                )
+            )
+            return {
+                "ok": True,
+                "decision": "DEFERRED",
+                "order_id": oid,
+                "reason_code": "MARGINAL_COST_EXCEEDS_EXPRESS_FEE",
+                "marginal_cost": marginal_cost,
+                "express_fee": express_fee,
+                "plan": _serialize_routes_and_summary(session, session.last_solution),
+            }
+
         session.cpp_routes = list(sol.routes)
         session.last_solution = sol
         return {
             "ok": True,
             "decision": "ACCEPTED",
             "order_id": oid,
+            "marginal_cost": marginal_cost,
             "plan": _serialize_routes_and_summary(session, sol),
         }
 

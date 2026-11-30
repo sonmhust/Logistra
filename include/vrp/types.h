@@ -114,6 +114,7 @@ struct SolverConfig {
     double time_limit_s = 10.0;
     int32_t lahc_len = 2000;
     uint32_t random_seed = 42;
+    int32_t num_starts = 1; // Multi-start parallel portfolio workers
     bool enable_symmetry_breaking = true;
     bool enable_alns = true;
     bool enable_local_search = true;

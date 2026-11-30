@@ -17,14 +17,18 @@ find_package(ZLIB REQUIRED)
 find_package(SQLite3 REQUIRED)
 set(SQLITE3_LIB SQLite::SQLite3)
 
-# 4. Find Pybind11 via FetchContent
-include(FetchContent)
-FetchContent_Declare(
-  pybind11
-  URL https://github.com/pybind/pybind11/archive/refs/tags/v2.13.5.zip
-  TLS_VERIFY OFF
-)
-FetchContent_MakeAvailable(pybind11)
+# 4. Find Pybind11 (prefer local vendored copy for fast offline Docker builds)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pybind11/CMakeLists.txt")
+  add_subdirectory(third_party/pybind11)
+else()
+  include(FetchContent)
+  FetchContent_Declare(
+    pybind11
+    URL https://github.com/pybind/pybind11/archive/refs/tags/v2.13.5.zip
+    TLS_VERIFY OFF
+  )
+  FetchContent_MakeAvailable(pybind11)
+endif()
 
 
 

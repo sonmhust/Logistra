@@ -299,7 +299,8 @@
     var btn = this;
     btn.disabled = true; btn.textContent = 'Solving…';
 
-    var estMs = estimatePlanMs(f.size);
+    var budgetS = parseFloat((document.getElementById('inp-opt-budget') && document.getElementById('inp-opt-budget').value) || '60');
+    var estMs = Math.max(estimatePlanMs(f.size), budgetS * 1000);
     showPlanningOverlay(estMs);
 
     var fd = new FormData();
@@ -308,6 +309,9 @@
     fd.append('off_overrides_json', JSON.stringify(H.buildOffOverrides(state.catalogTypes, state.selectedCounts)));
     fd.append('current_time', document.getElementById('inp-current-time').value.trim() || '07:00');
     fd.append('time_to_wait_min', document.getElementById('inp-wait-min').value || '15');
+    fd.append('time_limit_s', String(budgetS));
+    fd.append('alns_max_iterations', '50000');
+    fd.append('num_starts', '4');
 
     fetch(API_BASE + '/vrp/plan/day-start', { method: 'POST', body: fd })
       .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.detail || 'Error'); return j; }); })

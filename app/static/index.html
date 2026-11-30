@@ -127,6 +127,15 @@
               <input type="number" id="inp-wait-min" value="15" min="1" max="180" class="input tabular"
                 style="width:60px;margin-left:4px;" />
             </label>
+            <label style="font-size:12px;color:var(--text-2);">Budget:
+              <select id="inp-opt-budget" class="input tabular" style="width:128px;margin-left:4px;padding:4px 6px;" title="Day-Start Economy Optimization Budget">
+                <option value="60" selected>Economy (60s)</option>
+                <option value="180">Deep (180s)</option>
+                <option value="300">Max (300s)</option>
+                <option value="600">Oracle (600s)</option>
+                <option value="15">Quick (15s)</option>
+              </select>
+            </label>
             <button class="btn primary sm" id="btn-run-plan" type="button">Run Planning</button>
             <button class="btn sm" id="btn-retry-deferred" type="button" disabled>Retry Deferred</button>
             <button class="btn sm" id="btn-reoptimize" type="button" disabled>Re-optimize (30m)</button>
