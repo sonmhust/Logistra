@@ -11,9 +11,9 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Urbanist:wght@400;500;600;700;800&display=swap"
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Urbanist:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/app.css?v=en1" />
+  <link rel="stylesheet" href="/app.css?v=en2" />
 </head>
 
 <body>
@@ -33,7 +33,7 @@
     <div class="topbar-center" id="topbar-session-strip">
       <span class="kpi-inline">Session <strong id="hdr-session">--</strong></span>
       <span class="kpi-inline">Time <strong id="hdr-time">07:00</strong></span>
-      <span class="kpi-inline freeze">Freeze 30m <strong id="hdr-freeze">--</strong></span>
+      <span class="kpi-inline freeze">Freeze 30m <strong id="hdr-freeze">--</strong><button type="button" class="info-btn info-tip-btn" data-tip="30-minute Freeze Horizon: Mọi điểm dừng có ETA trong vòng 30 phút tới kể từ Current Time — và các đơn đã bốc lên xe — sẽ bị khóa cứng (LOCKED) để tài xế kịp thực hiện, không bị đổi xe khi Re-optimize." aria-label="Freeze 30m info">i</button></span>
       <span class="kpi-inline">Served <strong id="hdr-served" style="color:var(--ok);">0</strong>/<strong
           id="hdr-total">0</strong></span>
       <span class="kpi-inline">Deferred <strong id="hdr-def" style="color:var(--warn);">0</strong></span>
@@ -80,6 +80,7 @@
         <span class="planning-pct tabular" id="planning-pct">0%</span>
       </div>
       <div class="planning-eta tabular" id="planning-eta">Estimating&hellip;</div>
+      <button class="btn sm danger" id="btn-cancel-plan" type="button" style="margin-top:6px;">Cancel Planning</button>
     </div>
   </div>
 
@@ -123,23 +124,37 @@
               <input type="text" id="inp-current-time" value="07:00" class="input tabular"
                 style="width:68px;margin-left:4px;" />
             </label>
-            <label style="font-size:12px;color:var(--text-2);">Wait (m):
+            <label style="font-size:12px;color:var(--text-2);display:inline-flex;align-items:center;gap:4px;">Wait (m):
               <input type="number" id="inp-wait-min" value="15" min="1" max="180" class="input tabular"
-                style="width:60px;margin-left:4px;" />
+                style="width:56px;" />
+              <button type="button" class="info-btn info-tip-btn" data-tip="Thời gian chờ (phút) trước khi một đơn hàng bị hoãn (Deferred) đến hạn được thử chèn lại vào lộ trình khi bấm Retry Deferred." aria-label="Wait info">i</button>
             </label>
-            <label style="font-size:12px;color:var(--text-2);">Budget:
-              <select id="inp-opt-budget" class="input tabular" style="width:128px;margin-left:4px;padding:4px 6px;" title="Day-Start Economy Optimization Budget">
+            <label style="font-size:12px;color:var(--text-2);display:inline-flex;align-items:center;gap:4px;">Budget:
+              <select id="inp-opt-budget" class="input tabular" style="width:128px;padding:4px 6px;" title="Day-Start Economy Optimization Budget">
                 <option value="60" selected>Economy (60s)</option>
                 <option value="180">Deep (180s)</option>
                 <option value="300">Max (300s)</option>
                 <option value="600">Oracle (600s)</option>
                 <option value="15">Quick (15s)</option>
               </select>
+              <button type="button" class="info-btn info-tip-btn" data-tip="Ngân sách thời gian tối đa cho thuật toán Multi-Start ALNS đầu ngày. Thời gian càng lớn thì chi phí đội xe (số xe + km) càng được tối ưu sâu." aria-label="Budget info">i</button>
             </label>
-            <button class="btn primary sm" id="btn-run-plan" type="button">Run Planning</button>
-            <button class="btn sm" id="btn-retry-deferred" type="button" disabled>Retry Deferred</button>
-            <button class="btn sm" id="btn-reoptimize" type="button" disabled>Re-optimize (30m)</button>
-            <button class="btn danger sm" id="btn-end-of-day" type="button" disabled>End of Day</button>
+            <span class="btn-with-info">
+              <button class="btn primary sm" id="btn-run-plan" type="button">Run Planning</button>
+              <button type="button" class="info-btn info-tip-btn" data-tip="Chạy thuật toán lập lịch đầu ngày (k-Regret + Multi-Start ALNS + Fleet Minimization + M4 Tail-Swap) cho toàn bộ danh sách đơn." aria-label="Run Planning info">i</button>
+            </span>
+            <span class="btn-with-info">
+              <button class="btn sm" id="btn-retry-deferred" type="button" disabled>Retry Deferred</button>
+              <button type="button" class="info-btn info-tip-btn" data-tip="Thử chèn lại các đơn trong hàng chờ Deferred đã hết thời gian Wait (m), ưu tiên đơn có TTL thấp nhất (sắp hết hạn) trước và áp dụng ngưỡng bù lỗ 15%–25%." aria-label="Retry Deferred info">i</button>
+            </span>
+            <span class="btn-with-info">
+              <button class="btn sm" id="btn-reoptimize" type="button" disabled>Re-optimize (30m)</button>
+              <button type="button" class="info-btn info-tip-btn" data-tip="Tái tối ưu toàn bộ lộ trình phần chưa đóng băng sau Current Time, bảo toàn tuyệt đối các điểm trong vùng Freeze 30 phút và hàng đã bốc." aria-label="Re-optimize info">i</button>
+            </span>
+            <span class="btn-with-info">
+              <button class="btn danger sm" id="btn-end-of-day" type="button" disabled>End of Day</button>
+              <button type="button" class="info-btn info-tip-btn" data-tip="Chốt ca cuối ngày: chuyển toàn bộ đơn còn trong Deferred sang Next-Day Backlog (tự động giảm TTL và tăng ưu tiên cho ngày hôm sau)." aria-label="End of Day info">i</button>
+            </span>
           </div>
 
           <!-- Compact Fleet Chips with (i) info button -->
@@ -152,17 +167,17 @@
           </div>
         </div>
 
-        <!-- Truck&Co Hero Stage -->
-        <div class="truck-stage">
+        <!-- Truck&Co Hero Stage (Full-width Truck + Slide-out Glassmorphic Load Planning Sidebar) -->
+        <div class="truck-stage" id="truck-stage">
           <div class="truck-visual-card">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
               <div>
                 <div style="font-size:12px;color:var(--text-2);font-weight:600;" id="stage-veh-sub">Upload an Orders
                   List and run planning to inspect cargo &amp; routes</div>
-                <div style="font-size:20px;font-weight:800;letter-spacing:-0.02em;" id="stage-veh-title">Trucks &amp;
+                <div style="font-size:20px;font-weight:700;letter-spacing:-0.02em;" id="stage-veh-title">Trucks &amp;
                   Cargo Management</div>
               </div>
-              <div class="truck-kpi-row">
+              <div class="truck-kpi-row" style="align-items:center;">
                 <div>
                   <div class="big-kpi-lbl">Peak Weight</div>
                   <div class="big-kpi-val tabular"><span id="kpi-peak-kg">0 kg</span><span class="delta-pill green"
@@ -178,6 +193,7 @@
                   <div class="big-kpi-val tabular"><span id="kpi-veh-alerts">0</span><span class="delta-pill amber"
                       id="kpi-veh-late">0m late</span></div>
                 </div>
+                <button class="btn dark sm" id="btn-toggle-route-sidebar" type="button" disabled>Show Route</button>
               </div>
             </div>
 
@@ -195,14 +211,17 @@
             </div>
           </div>
 
-          <!-- Floating Load Planning Card -->
-          <div class="load-planning-card">
+          <!-- Glassmorphic Slide-out Load Planning Sidebar -->
+          <aside class="load-planning-card load-planning-sidebar" id="load-planning-sidebar" aria-hidden="true">
             <div class="lp-head">
               <div>
-                <div style="font-size:11.5px;color:var(--text-3);font-weight:600;" id="lp-sub">Route Inspector</div>
-                <div style="font-size:16px;font-weight:800;" id="lp-title">Load Planning</div>
+                <div style="font-size:11px;color:var(--text-3);font-weight:600;" id="lp-sub">Route Inspector</div>
+                <div style="font-size:16px;font-weight:700;letter-spacing:-0.01em;" id="lp-title">Load Planning</div>
               </div>
-              <button class="btn dark sm" id="btn-open-map-popup" type="button" disabled>View Route Map</button>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <button class="btn dark sm" id="btn-open-map-popup" type="button" disabled>View Map</button>
+                <button class="btn sm" id="btn-close-route-sidebar" type="button" title="Hide route sidebar" style="padding:5px 9px;">&#10005;</button>
+              </div>
             </div>
             <div class="lp-list" id="lp-stop-list">
               <div style="padding:26px 12px;text-align:center;color:var(--text-3);font-size:12px;">
@@ -212,7 +231,7 @@
             <div id="lp-order-detail"
               style="display:none;padding:8px 10px;border-radius:10px;background:var(--accent-soft);font-size:11.5px;">
             </div>
-          </div>
+          </aside>
         </div>
 
         <!-- Horizontal Vehicle Selector Strip -->
@@ -463,10 +482,11 @@
   </div>
 
   <div id="toast"></div>
+  <div id="info-popover" class="info-popover" role="tooltip"></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="/pdptw_helpers.js?v=en1"></script>
-  <script src="/app.js?v=en1"></script>
+  <script src="/pdptw_helpers.js?v=en2"></script>
+  <script src="/app.js?v=en2"></script>
 </body>
 
 </html>

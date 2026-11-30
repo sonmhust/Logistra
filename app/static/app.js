@@ -281,10 +281,51 @@
     }, 420);
   }
 
+  var _planAbortController = null;
+  var _planCancelled = false;
+
   function hidePlanningOverlay() {
     clearInterval(_planOverlayTimer);
-    document.getElementById('planning-overlay').classList.remove('active');
+    _planOverlayTimer = null;
+    var overlay = document.getElementById('planning-overlay');
+    var fill    = document.getElementById('planning-bar-fill');
+    var pctEl   = document.getElementById('planning-pct');
+    var phaseEl = document.getElementById('planning-phase-label');
+    var etaEl   = document.getElementById('planning-eta');
+    if (overlay) overlay.classList.remove('active');
+    if (fill) fill.style.width = '0%';
+    if (pctEl) pctEl.textContent = '0%';
+    if (phaseEl) phaseEl.textContent = '';
+    if (etaEl) etaEl.textContent = '';
   }
+
+  document.getElementById('btn-cancel-plan').addEventListener('click', function () {
+    _planCancelled = true;
+    if (_planAbortController) {
+      try { _planAbortController.abort(); } catch (e) {}
+      _planAbortController = null;
+    }
+    hidePlanningOverlay();
+    var btn = document.getElementById('btn-run-plan');
+    if (btn) { btn.disabled = false; btn.textContent = 'Run Planning'; }
+    showToast('Planning cancelled.');
+  });
+
+  function setRouteSidebarOpen(open) {
+    var sb = document.getElementById('load-planning-sidebar');
+    var btn = document.getElementById('btn-toggle-route-sidebar');
+    if (!sb) return;
+    sb.classList.toggle('open', !!open);
+    sb.setAttribute('aria-hidden', open ? 'false' : 'true');
+    if (btn) btn.textContent = open ? 'Hide Route' : 'Show Route';
+  }
+  document.getElementById('btn-toggle-route-sidebar').addEventListener('click', function () {
+    var sb = document.getElementById('load-planning-sidebar');
+    setRouteSidebarOpen(!(sb && sb.classList.contains('open')));
+  });
+  document.getElementById('btn-close-route-sidebar').addEventListener('click', function () {
+    setRouteSidebarOpen(false);
+  });
 
   // Estimate based on file size (rough heuristic: ~25ms per KB, min 2s, max 25s)
   function estimatePlanMs(fileBytes) {
@@ -297,7 +338,13 @@
     var f = document.getElementById('orders-xlsx-file').files[0];
     if (!f) { showToast('Please select an Orders List (.xlsx) file first.', true); return; }
     var btn = this;
-    btn.disabled = true; btn.textContent = 'Solving…';
+    btn.disabled = true; btn.textContent = 'Solving\u2026';
+
+    if (_planAbortController) {
+      try { _planAbortController.abort(); } catch (e) {}
+    }
+    _planCancelled = false;
+    _planAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
 
     var budgetS = parseFloat((document.getElementById('inp-opt-budget') && document.getElementById('inp-opt-budget').value) || '60');
     var estMs = Math.max(estimatePlanMs(f.size), budgetS * 1000);
@@ -313,30 +360,41 @@
     fd.append('alns_max_iterations', '50000');
     fd.append('num_starts', '4');
 
-    fetch(API_BASE + '/vrp/plan/day-start', { method: 'POST', body: fd })
+    var fetchOpts = { method: 'POST', body: fd };
+    if (_planAbortController) fetchOpts.signal = _planAbortController.signal;
+
+    fetch(API_BASE + '/vrp/plan/day-start', fetchOpts)
       .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.detail || 'Error'); return j; }); })
       .then(function (data) {
+        if (_planCancelled) return;
         if (data.ok === false) {
           throw new Error((data.issues && data.issues[0]) ? data.issues[0].message : 'Invalid XLSX');
         }
         completePlanningOverlay(function () {
+          if (_planCancelled) return;
           state.sessionId = data.session_id;
           state.geoCache = {};
           state.selectedVehicleId = (data.routes && data.routes[0]) ? data.routes[0].vehicle_id : null;
           state.selectedOrderId = null;
 
-          ['btn-retry-deferred', 'btn-reoptimize', 'btn-end-of-day', 'btn-open-urgent-modal', 'btn-add-order', 'btn-export-backlog', 'btn-open-map-popup'].forEach(function (id) {
-            document.getElementById(id).disabled = false;
+          ['btn-retry-deferred', 'btn-reoptimize', 'btn-end-of-day', 'btn-open-urgent-modal', 'btn-add-order', 'btn-export-backlog', 'btn-open-map-popup', 'btn-toggle-route-sidebar'].forEach(function (id) {
+            var el = document.getElementById(id);
+            if (el) el.disabled = false;
           });
           applyPlanUpdate(data);
           showToast('Planned ' + data.summary.served_orders + '/' + data.summary.total_orders + ' orders in ' + data.solve_ms + ' ms.');
         });
       })
       .catch(function (err) {
+        if (_planCancelled || (err && err.name === 'AbortError')) return;
         hidePlanningOverlay();
         showToast('Planning error: ' + err.message, true);
       })
-      .finally(function () { btn.disabled = false; btn.textContent = 'Run Planning'; });
+      .finally(function () {
+        _planAbortController = null;
+        btn.disabled = false;
+        btn.textContent = 'Run Planning';
+      });
   });
 
   function applyPlanUpdate(planData) {
@@ -456,7 +514,7 @@
         '<div class="tabular" style="font-size:11px;color:var(--text-2);">' + H.countRouteOrders(rt) + ' orders · ' + rt.total_dist_km.toFixed(1) + ' km · ' + (rt.peak_load_pct || 0).toFixed(0) + '%</div>' +
         '</div>' +
         '<img src="/truck-mini.png?v=en2" style="width:68px;height:auto;object-fit:contain;" alt="" />' +
-        '<button type="button" class="btn sm btn-pop-map" data-vid="' + H.escapeHtml(rt.vehicle_id) + '">Map</button>' +
+        '<button type="button" class="btn sm btn-show-route" data-vid="' + H.escapeHtml(rt.vehicle_id) + '">Show Route</button>' +
         '</div>';
     }).join('');
 
@@ -469,10 +527,15 @@
         renderDockBody();
       });
     });
-    strip.querySelectorAll('.btn-pop-map').forEach(function (btn) {
+    strip.querySelectorAll('.btn-show-route').forEach(function (btn) {
       btn.addEventListener('click', function (e) {
         e.stopPropagation();
-        openMapPopup(btn.getAttribute('data-vid'));
+        state.selectedVehicleId = btn.getAttribute('data-vid');
+        state.selectedOrderId = null;
+        renderTruckStage();
+        renderVehicleStrip();
+        renderDockBody();
+        setRouteSidebarOpen(true);
       });
     });
   }
@@ -1005,6 +1068,36 @@
       document.getElementById('status-text').textContent = 'API disconnected';
     });
   }
+  function initInfoPopovers() {
+    var pop = document.getElementById('info-popover');
+    if (!pop) return;
+    function showPop(btn) {
+      var text = btn.getAttribute('data-tip');
+      if (!text) return;
+      pop.textContent = text;
+      pop.classList.add('visible');
+      var r = btn.getBoundingClientRect();
+      var pw = pop.offsetWidth || 260;
+      var ph = pop.offsetHeight || 60;
+      var left = Math.max(10, Math.min(window.innerWidth - pw - 10, r.left + r.width / 2 - pw / 2));
+      var top = (r.bottom + ph + 10 < window.innerHeight) ? (r.bottom + 8) : (r.top - ph - 8);
+      pop.style.left = left + 'px';
+      pop.style.top = Math.max(10, top) + 'px';
+    }
+    function hidePop() { pop.classList.remove('visible'); }
+    document.querySelectorAll('.info-tip-btn').forEach(function (btn) {
+      btn.addEventListener('mouseenter', function () { showPop(btn); });
+      btn.addEventListener('mouseleave', hidePop);
+      btn.addEventListener('click', function (e) {
+        e.preventDefault(); e.stopPropagation();
+        if (pop.classList.contains('visible') && pop.textContent === btn.getAttribute('data-tip')) hidePop();
+        else showPop(btn);
+      });
+    });
+    document.addEventListener('click', hidePop);
+  }
+  initInfoPopovers();
+
   checkHealth();
   setInterval(checkHealth, 30000);
 })();

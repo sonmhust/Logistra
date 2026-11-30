@@ -37,7 +37,7 @@
   --shadow-md:     0 6px 22px rgba(17, 24, 39, 0.07);
   --shadow-lg:     0 20px 50px rgba(17, 24, 39, 0.16);
 
-  --font-ui:       'Urbanist', 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
+  --font-ui:       'Plus Jakarta Sans', 'Urbanist', 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
   --header-h:      58px;
 }
 
@@ -202,21 +202,34 @@ html, body {
 }
 .info-btn:hover { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
 
-/* Truck&Co Hero Grid: Left Truck+Cargo Slots | Right Floating Load Planning */
-.truck-stage {
-  flex-shrink: 0;
-  display: grid; grid-template-columns: 1.45fr 1fr; gap: 14px; align-items: stretch;
+.btn-with-info { display: inline-flex; align-items: center; gap: 4px; }
+.info-popover {
+  position: fixed; z-index: 12000; max-width: 290px;
+  padding: 10px 12px; border-radius: 12px;
+  background: rgba(17, 24, 39, 0.90); color: #F9FAFB;
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  font-size: 12px; line-height: 1.45; font-weight: 500;
+  box-shadow: 0 12px 32px rgba(17, 24, 39, 0.28);
+  pointer-events: none; opacity: 0; transform: translateY(4px);
+  transition: opacity 0.15s ease, transform 0.15s ease;
 }
-@media (max-width: 1120px) { .truck-stage { grid-template-columns: 1fr; } }
+.info-popover.visible { opacity: 1; transform: translateY(0); }
+
+/* Truck&Co Hero Stage: Full-width Truck + Glassmorphic Slide-out Load Planning Sidebar */
+.truck-stage {
+  position: relative;
+  flex-shrink: 0;
+  display: block;
+}
 
 .truck-visual-card {
   background: var(--bg-surface); border-radius: 18px; border: 1px solid var(--border-hair);
   box-shadow: var(--shadow-sm); padding: 18px 20px;
   display: flex; flex-direction: column; justify-content: space-between; gap: 14px;
 }
-.truck-kpi-row { display: flex; align-items: center; gap: 28px; flex-wrap: wrap; }
+.truck-kpi-row { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
 .big-kpi-lbl { font-size: 12px; color: var(--text-2); font-weight: 500; }
-.big-kpi-val { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; display: inline-flex; align-items: center; gap: 8px; }
+.big-kpi-val { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; display: inline-flex; align-items: center; gap: 8px; }
 .delta-pill { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
 .delta-pill.green { background: #D9F99D; color: #365314; }
 .delta-pill.purple { background: #EDE9FE; color: #5B21B6; }
@@ -256,22 +269,38 @@ html, body {
 .slot-top { display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; }
 .slot-sub { font-size: 10.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* Floating Load Planning Card */
-.load-planning-card {
-  background: var(--bg-surface); border-radius: 18px; border: 1px solid var(--border-hair);
-  box-shadow: var(--shadow-md); padding: 16px 18px;
-  display: flex; flex-direction: column; gap: 10px; max-height: 330px;
+/* Glassmorphic Slide-out Load Planning Sidebar */
+.load-planning-card.load-planning-sidebar {
+  position: absolute; top: 12px; right: 12px; bottom: 12px; z-index: 20;
+  width: min(410px, calc(100% - 24px));
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  border-radius: 22px;
+  box-shadow: 0 20px 50px rgba(17, 24, 39, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  padding: 16px 18px;
+  display: flex; flex-direction: column; gap: 10px;
+  opacity: 0; pointer-events: none;
+  transform: translateX(28px);
+  transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.load-planning-card.load-planning-sidebar.open {
+  opacity: 1; pointer-events: auto; transform: translateX(0);
 }
 .lp-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.lp-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.lp-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 2px; }
 .lp-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 8px 10px; border-radius: 10px; background: var(--bg-canvas);
-  border: 1px solid var(--border-hair); cursor: pointer; font-size: 12px;
-  transition: background 0.12s, border-color 0.12s;
+  padding: 8px 12px; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.90);
+  border: 1px solid rgba(17, 24, 39, 0.06);
+  box-shadow: 0 2px 6px rgba(17, 24, 39, 0.04);
+  cursor: pointer; font-size: 12px;
+  transition: background 0.12s, border-color 0.12s, transform 0.12s;
 }
-.lp-row:hover { background: var(--bg-hover); }
-.lp-row.selected { border-color: var(--accent); background: var(--accent-soft); }
+.lp-row:hover { background: #FFFFFF; transform: translateY(-1px); }
+.lp-row.selected { border-color: var(--accent); background: rgba(224, 242, 254, 0.95); }
 .lp-row.frozen { border-left: 3px solid var(--accent); }
 
 /* Horizontal Vehicle Selector Strip */
@@ -386,15 +415,22 @@ table.ct-table tr.clickable:hover { background: var(--bg-hover); }
   border-radius: 18px; display: flex; flex-direction: column; overflow: hidden;
   box-shadow: var(--shadow-lg);
 }
-.modal-card.map-modal { max-width: 1140px; height: 84vh; }
-.modal-head { padding: 14px 18px; border-bottom: 1px solid var(--border-hair); display: flex; justify-content: space-between; align-items: center; }
+.modal-card.map-modal {
+  max-width: 1140px; height: 84vh;
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  border-radius: 22px;
+}
+.modal-head { padding: 14px 18px; border-bottom: 1px solid rgba(17, 24, 39, 0.08); display: flex; justify-content: space-between; align-items: center; background: rgba(255, 255, 255, 0.45); }
 .modal-body { padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
 .modal-foot { padding: 12px 18px; border-top: 1px solid var(--border-hair); display: flex; justify-content: flex-end; gap: 8px; background: var(--bg-canvas); }
 
 .map-popup-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.55fr 1fr; }
 @media (max-width: 900px) { .map-popup-grid { grid-template-columns: 1fr; grid-template-rows: 1.2fr 1fr; } }
 #fleet-map { width: 100%; height: 100%; min-height: 300px; }
-.popup-timeline { overflow-y: auto; padding: 14px; border-left: 1px solid var(--border-hair); display: flex; flex-direction: column; gap: 8px; background: var(--bg-canvas); }
+.popup-timeline { overflow-y: auto; padding: 14px; border-left: 1px solid rgba(17, 24, 39, 0.08); display: flex; flex-direction: column; gap: 8px; background: rgba(255, 255, 255, 0.52); }
 
 .leaflet-tile-pane { filter: saturate(0.55) brightness(1.03) contrast(0.96); }
 
