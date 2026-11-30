@@ -1202,15 +1202,17 @@
 
   document.getElementById('btn-sim-rain').addEventListener('click', function () {
     if (!state.sessionId) return;
+    var btn = this;
     var ct = document.getElementById('inp-current-time').value.trim() || '07:00';
-    fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/simulate-storm?current_time=' + encodeURIComponent(ct), { method: 'POST' })
+    fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/simulate-storm?current_time=' + encodeURIComponent(ct) + '&action=toggle', { method: 'POST' })
       .then(function (r) { return r.json(); })
       .then(function (res) {
         if (res && res.plan) applyPlanUpdate(res.plan);
         if (mapModal.classList.contains('open') && state.selectedVehicleId) openMapPopup(state.selectedVehicleId, true);
+        btn.textContent = res.storm_active ? 'Clear Rain' : 'Simulate Rain';
         if (res && res.metric_sync) {
           var ms = res.metric_sync;
-          showToast('Storm active (v' + ms.metric_version + '): ETA drift ' + ms.max_eta_drift_min + 'm' + (res.reoptimized ? ' -> Re-optimized!' : ''));
+          showToast((res.storm_active ? 'Storm active' : 'Weather cleared') + ' (v' + ms.metric_version + '): ETA drift ' + ms.max_eta_drift_min + 'm' + (res.reoptimized ? ' -> Re-optimized!' : ''));
         }
       })
       .catch(function () { showToast('Storm simulation failed.', true); });

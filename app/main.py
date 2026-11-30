@@ -41,6 +41,7 @@ from app.vrp.planner import (
     reoptimize_session,
     retry_due_deferred,
     rolling_tick_session,
+    sync_session_metric_and_check_drift,
 )
 from app.vrp.session_store import DispatchSessionManager, export_next_day_backlog_xlsx
 from app.vrp.us_address import parse_us_address
@@ -1103,10 +1104,11 @@ def vrp_rolling_tick_session(
     )
 
 
-@app.post("/vrp/plan/{session_id}/simulate-storm", summary="Giả lập bão mưa (Fixture P5) + tự động đồng bộ CCH metric & Rolling Tick")
+@app.post("/vrp/plan/{session_id}/simulate-storm", summary="Bật/tắt bão mưa (Fixture P5) trên vùng hoạt động + đồng bộ CCH metric & Rolling Tick")
 def vrp_simulate_storm(
     session_id: str,
     current_time: Optional[str] = Query(default=None),
+    action: str = Query(default="toggle", pattern="^(toggle|storm|clear)$"),
 ):
     if not hasattr(routing_engine, "solve_pdptw_hybrid"):
         raise HTTPException(status_code=503, detail="C++ Hybrid Solver chưa sẵn sàng.")
@@ -1114,7 +1116,28 @@ def vrp_simulate_storm(
     sess = sm.get_session(session_id)
     if sess is None:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
-    w_res = _refresh_weather_internal("fixture")
+
+    currently_storm = bool(getattr(weather_engine, "storm_active", False))
+    want_storm = (not currently_storm) if action == "toggle" else (action == "storm")
+
+    if weather_grid is not None:
+        if want_storm:
+            # Áp dụng mưa lớn trực tiếp lên các ô lưới có xe/đơn hàng đang hoạt động
+            storm_mm = {}
+            for lid in sess.active_loc_ids:
+                gl = sess.loc_by_id[lid]
+                cid = weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon))
+                storm_mm[cid] = 35.0
+            weather_engine.update(storm_mm)
+            weather_engine.update(storm_mm)
+            weather_engine.storm_active = True
+        else:
+            clear_mm = {cid: 0.0 for cid in list(weather_engine.cell_level.keys())}
+            weather_engine.update(clear_mm)
+            weather_engine.update(clear_mm)
+            weather_engine.storm_active = False
+
+    weather_engine.metric_bump = getattr(weather_engine, "metric_bump", 0) + 1
     tick_res = rolling_tick_session(
         session=sess,
         routing_engine_mod=routing_engine,
@@ -1127,8 +1150,65 @@ def vrp_simulate_storm(
         max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
         matrix_threads=MATRIX_THREADS,
     )
-    tick_res["weather_refresh"] = w_res
+    tick_res["storm_active"] = bool(getattr(weather_engine, "storm_active", False))
     return tick_res
+
+
+class Phase7SpeedMultipliersReq(BaseModel):
+    model_version: str = "phase7-v1"
+    cell_multipliers: dict[str, float] = {}
+    location_multipliers: dict[str, float] = {}
+    global_multiplier: float = 1.0
+    current_time: Optional[str] = None
+    trigger_tick: bool = True
+
+
+@app.post("/vrp/plan/{session_id}/apply-speed-multipliers", summary="Phase 7 ML Hook: nhận hệ số tốc độ dự báo theo cell/location và đồng bộ PDPTW")
+def vrp_apply_phase7_speed_multipliers(session_id: str, req: Phase7SpeedMultipliersReq):
+    if not hasattr(routing_engine, "solve_pdptw_hybrid"):
+        raise HTTPException(status_code=503, detail="C++ Hybrid Solver chưa sẵn sàng.")
+    sm = _ensure_session_manager()
+    sess = sm.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
+
+    def _clamp_sp(val: float) -> float:
+        return max(0.2, min(1.5, float(val)))
+
+    weather_engine.ml_model_version = req.model_version
+    weather_engine.ml_cell_multipliers = {int(k): _clamp_sp(v) for k, v in req.cell_multipliers.items()}
+    weather_engine.ml_location_multipliers = {str(k): _clamp_sp(v) for k, v in req.location_multipliers.items()}
+    weather_engine.ml_global_multiplier = _clamp_sp(req.global_multiplier)
+    weather_engine.metric_bump = getattr(weather_engine, "metric_bump", 0) + 1
+
+    if req.trigger_tick:
+        res = rolling_tick_session(
+            session=sess,
+            routing_engine_mod=routing_engine,
+            cch_ctx=cch_ctx,
+            snap_tree=snap,
+            weather_engine=weather_engine,
+            weather_grid=weather_grid,
+            current_time_str=req.current_time,
+            force_reopt=False,
+            max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
+            matrix_threads=MATRIX_THREADS,
+        )
+    else:
+        sync_info = sync_session_metric_and_check_drift(
+            session=sess,
+            routing_engine_mod=routing_engine,
+            cch_ctx=cch_ctx,
+            snap_tree=snap,
+            weather_engine=weather_engine,
+            weather_grid=weather_grid,
+            max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
+            matrix_threads=MATRIX_THREADS,
+        )
+        res = {"ok": True, "metric_sync": sync_info, "reoptimized": False}
+
+    res["model_version"] = req.model_version
+    return res
 
 
 @app.post("/vrp/plan/{session_id}/end-of-day", summary="Chốt ca: chuyển toàn bộ DEFERRED còn lại sang Công việc ngày mai")

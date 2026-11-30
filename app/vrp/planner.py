@@ -778,23 +778,40 @@ def sync_session_metric_and_check_drift(
         cch_ctx, snap_tree, stops_in, matrix_threads, max_snap_dist_m, False
     )
 
-    # Áp dụng hệ số thời tiết (P5 WeatherRuleEngine) lên ma trận time_s nếu có ô mưa hoạt động
+    # Áp dụng hệ số thời tiết (P5 WeatherRuleEngine) + Phase 7 ML speed multipliers lên ma trận time_s
     n = int(new_mat.n)
-    if weather_engine is not None and weather_grid is not None and getattr(weather_engine, "cell_level", None):
+    ml_cell = getattr(weather_engine, "ml_cell_multipliers", {}) if weather_engine is not None else {}
+    ml_loc = getattr(weather_engine, "ml_location_multipliers", {}) if weather_engine is not None else {}
+    ml_global = float(getattr(weather_engine, "ml_global_multiplier", 1.0)) if weather_engine is not None else 1.0
+    has_weather_cells = weather_engine is not None and weather_grid is not None and bool(getattr(weather_engine, "cell_level", None))
+
+    if has_weather_cells or ml_cell or ml_loc or abs(ml_global - 1.0) > 1e-4:
         node_time_mult = []
         for lid in session.active_loc_ids:
             gl = session.loc_by_id[lid]
-            cid = weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon))
-            lvl = weather_engine.cell_level.get(cid, "none")
-            sp_mult, is_closed = weather_engine.get_speed_multiplier("primary_secondary", lvl)
-            t_mult = 2.5 if is_closed else (1.0 / max(0.2, sp_mult))
-            node_time_mult.append(t_mult)
+            sp_mult = ml_global
+            if lid in ml_loc:
+                sp_mult = min(sp_mult, float(ml_loc[lid]))
+            if weather_grid is not None:
+                cid = weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon))
+                if cid in ml_cell:
+                    sp_mult = min(sp_mult, float(ml_cell[cid]))
+                if has_weather_cells:
+                    lvl = weather_engine.cell_level.get(cid, "none")
+                    w_sp, is_closed = weather_engine.get_speed_multiplier("primary_secondary", lvl)
+                    if is_closed:
+                        sp_mult = min(sp_mult, 0.4)
+                    else:
+                        sp_mult = min(sp_mult, w_sp)
+            sp_mult = max(0.2, min(1.5, sp_mult))
+            node_time_mult.append(1.0 / sp_mult)
+
         scaled_times = list(new_mat.time_s)
         for i in range(n):
             mi = node_time_mult[i]
             for j in range(n):
                 m_avg = 0.5 * (mi + node_time_mult[j])
-                if m_avg > 1.001:
+                if abs(m_avg - 1.0) > 1e-4:
                     scaled_times[i * n + j] = scaled_times[i * n + j] * m_avg
         new_mat.time_s = scaled_times
 
