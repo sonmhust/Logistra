@@ -751,15 +751,19 @@ def sync_session_metric_and_check_drift(
     routing_engine_mod: Any,
     cch_ctx: Any,
     snap_tree: Any,
+    weather_engine: Any = None,
+    weather_grid: Any = None,
     max_snap_dist_m: float = 30000.0,
     matrix_threads: int = 4,
 ) -> Dict[str, Any]:
-    """Kiểm tra metric_version của CCH; nếu thay đổi (mưa/giao thông) thì tính lại ma trận và đo độ lệch ETA."""
+    """Kiểm tra metric_version của CCH / WeatherRuleEngine; nếu thay đổi thì tính lại ma trận và đo độ lệch ETA."""
     if cch_ctx is None or snap_tree is None:
         return {"metric_changed": False, "metric_version": int(session.mat_res.metric_version), "max_eta_drift_min": 0.0, "tw_violations": 0, "needs_early_reopt": False}
 
     live_ver = int(cch_ctx.metric_version())
-    sess_ver = int(session.mat_res.metric_version)
+    if weather_engine is not None:
+        live_ver += int(getattr(weather_engine, "metric_bump", 0))
+    sess_ver = int(getattr(session, "_applied_metric_ver", session.mat_res.metric_version))
     if live_ver == sess_ver:
         return {"metric_changed": False, "metric_version": sess_ver, "max_eta_drift_min": 0.0, "tw_violations": 0, "needs_early_reopt": False}
 
@@ -774,8 +778,27 @@ def sync_session_metric_and_check_drift(
         cch_ctx, snap_tree, stops_in, matrix_threads, max_snap_dist_m, False
     )
 
-    # Ước lượng độ lệch ETA và vi phạm TW trên các điểm dừng chưa đóng băng
+    # Áp dụng hệ số thời tiết (P5 WeatherRuleEngine) lên ma trận time_s nếu có ô mưa hoạt động
     n = int(new_mat.n)
+    if weather_engine is not None and weather_grid is not None and getattr(weather_engine, "cell_level", None):
+        node_time_mult = []
+        for lid in session.active_loc_ids:
+            gl = session.loc_by_id[lid]
+            cid = weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon))
+            lvl = weather_engine.cell_level.get(cid, "none")
+            sp_mult, is_closed = weather_engine.get_speed_multiplier("primary_secondary", lvl)
+            t_mult = 2.5 if is_closed else (1.0 / max(0.2, sp_mult))
+            node_time_mult.append(t_mult)
+        scaled_times = list(new_mat.time_s)
+        for i in range(n):
+            mi = node_time_mult[i]
+            for j in range(n):
+                m_avg = 0.5 * (mi + node_time_mult[j])
+                if m_avg > 1.001:
+                    scaled_times[i * n + j] = scaled_times[i * n + j] * m_avg
+        new_mat.time_s = scaled_times
+
+    # Ước lượng độ lệch ETA và vi phạm TW trên các điểm dừng chưa đóng băng
     max_drift_s = 0.0
     tw_violations = 0
     for v_idx, rt in enumerate(session.cpp_routes):
@@ -803,6 +826,7 @@ def sync_session_metric_and_check_drift(
             prev_mat = cur_mat
 
     session.mat_res = new_mat
+    session._applied_metric_ver = live_ver
     max_drift_min = round(max_drift_s / 60.0, 2)
     needs_early = bool(tw_violations > 0 or max_drift_min >= 10.0)
     return {
@@ -898,6 +922,8 @@ def rolling_tick_session(
     routing_engine_mod: Any,
     cch_ctx: Any = None,
     snap_tree: Any = None,
+    weather_engine: Any = None,
+    weather_grid: Any = None,
     current_time_str: Optional[str] = None,
     force_reopt: bool = False,
     alns_max_iterations: int = 200,
@@ -916,6 +942,8 @@ def rolling_tick_session(
         routing_engine_mod=routing_engine_mod,
         cch_ctx=cch_ctx,
         snap_tree=snap_tree,
+        weather_engine=weather_engine,
+        weather_grid=weather_grid,
         max_snap_dist_m=max_snap_dist_m,
         matrix_threads=matrix_threads,
     )

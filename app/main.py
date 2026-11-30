@@ -126,7 +126,12 @@ def _refresh_weather_internal(provider_mode: Optional[str] = None) -> dict:
 
         mm_map = prov.fetch_precipitation(centers)
         changed = weather_engine.update(mm_map)
-        return {"ok": True, "cells": len(mm_map), "changed": changed, "stale": False}
+        if mode == "fixture":
+            # Force-apply heavy rain immediately in simulation mode bypassing 2-cycle hysteresis
+            changed = weather_engine.update(mm_map) or changed
+        if changed or mode == "fixture":
+            weather_engine.metric_bump = getattr(weather_engine, "metric_bump", 0) + 1
+        return {"ok": True, "cells": len(mm_map), "changed": changed, "metric_bump": getattr(weather_engine, "metric_bump", 0), "stale": False}
     except Exception as exc:
         weather_engine.check_stale()
         return {"ok": False, "error": str(exc), "stale": weather_engine.stale}
@@ -1087,6 +1092,8 @@ def vrp_rolling_tick_session(
         routing_engine_mod=routing_engine,
         cch_ctx=cch_ctx,
         snap_tree=snap,
+        weather_engine=weather_engine,
+        weather_grid=weather_grid,
         current_time_str=current_time,
         force_reopt=force_reopt,
         alns_max_iterations=alns_max_iterations,
@@ -1113,6 +1120,8 @@ def vrp_simulate_storm(
         routing_engine_mod=routing_engine,
         cch_ctx=cch_ctx,
         snap_tree=snap,
+        weather_engine=weather_engine,
+        weather_grid=weather_grid,
         current_time_str=current_time,
         force_reopt=False,
         max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
