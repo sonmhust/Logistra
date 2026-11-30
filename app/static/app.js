@@ -377,7 +377,7 @@
           state.selectedVehicleId = (data.routes && data.routes[0]) ? data.routes[0].vehicle_id : null;
           state.selectedOrderId = null;
 
-          ['btn-retry-deferred', 'btn-reoptimize', 'btn-end-of-day', 'btn-open-urgent-modal', 'btn-add-order', 'btn-export-backlog', 'btn-open-map-popup', 'btn-toggle-route-sidebar'].forEach(function (id) {
+          ['btn-retry-deferred', 'btn-reoptimize', 'btn-end-of-day', 'btn-open-urgent-modal', 'btn-add-order', 'btn-export-backlog', 'btn-open-map-popup', 'btn-toggle-route-sidebar', 'btn-sim-toggle', 'btn-sim-rain'].forEach(function (id) {
             var el = document.getElementById(id);
             if (el) el.disabled = false;
           });
@@ -766,6 +766,30 @@
           L.marker([wp.lat, wp.lon], { icon: ic }).addTo(fleetLayersGroup)
             .bindPopup('<b>#' + wp.seq + ' ' + wp.action + '</b><br>' + H.escapeHtml(wp.order_id || wp.location_id) + '<br>ETA: ' + (wp.arrival || '--'));
         });
+
+        // Live interpolated truck marker at state.plan.current_time
+        var curMin = H.hhmmToMinutes(state.plan.current_time);
+        var wps = geo.waypoints || [];
+        var liveLatLon = null;
+        for (var wi = 0; wi < wps.length - 1; wi++) {
+          var t1 = H.hhmmToMinutes(wps[wi].departure || wps[wi].arrival);
+          var t2 = H.hhmmToMinutes(wps[wi + 1].arrival || wps[wi + 1].departure);
+          if (curMin >= t1 && curMin <= t2 && t2 > t1) {
+            var frac = (curMin - t1) / (t2 - t1);
+            liveLatLon = [wps[wi].lat + frac * (wps[wi + 1].lat - wps[wi].lat), wps[wi].lon + frac * (wps[wi + 1].lon - wps[wi].lon)];
+            break;
+          }
+        }
+        if (!liveLatLon && wps.length) liveLatLon = [wps[0].lat, wps[0].lon];
+        if (liveLatLon) {
+          var truckIc = L.divIcon({
+            className: '',
+            html: '<div style="width:28px;height:28px;border-radius:50%;background:#111827;color:#fff;font-size:13px;display:flex;align-items:center;justify-content:center;border:2.5px solid #38BDF8;box-shadow:0 4px 12px rgba(2,132,199,0.5);">&#128666;</div>',
+            iconSize: [28, 28], iconAnchor: [14, 14]
+          });
+          L.marker(liveLatLon, { icon: truckIc, zIndexOffset: 900 }).addTo(fleetLayersGroup)
+            .bindPopup('<b>Live Truck: ' + H.escapeHtml(rt.vehicle_id) + '</b><br>Sim Time: ' + H.escapeHtml(state.plan.current_time));
+        }
       }
     });
     if (boundsPts.length >= 2) {
@@ -1068,6 +1092,60 @@
       document.getElementById('status-text').textContent = 'API disconnected';
     });
   }
+  // ── Phase 6.1-C: Live Rolling Simulation (60x) & Storm Trigger ──────────
+  var _simTimer = null;
+  function stepRollingTick(forceReopt) {
+    if (!state.sessionId) return Promise.resolve();
+    var inpT = document.getElementById('inp-current-time');
+    var mins = H.hhmmToMinutes(inpT.value.trim() || '07:00') + 15;
+    if (mins > 20 * 60) {
+      clearInterval(_simTimer); _simTimer = null;
+      document.getElementById('btn-sim-toggle').innerHTML = '&#9654; Sim (60x)';
+      showToast('Simulation reached 20:00 shift end.');
+      return Promise.resolve();
+    }
+    var hh = String(Math.floor(mins / 60)).padStart(2, '0');
+    var mm = String(mins % 60).padStart(2, '0');
+    var nextTime = hh + ':' + mm;
+    inpT.value = nextTime;
+    return fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/tick?current_time=' + encodeURIComponent(nextTime) + '&force_reopt=' + (forceReopt ? 'true' : 'false'), { method: 'POST' })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (res && res.plan) applyPlanUpdate(res.plan);
+        if (mapModal.classList.contains('open')) drawMapPopupRoutes();
+        return res;
+      });
+  }
+
+  document.getElementById('btn-sim-toggle').addEventListener('click', function () {
+    if (!state.sessionId) return;
+    if (_simTimer) {
+      clearInterval(_simTimer); _simTimer = null;
+      this.innerHTML = '&#9654; Sim (60x)';
+      showToast('Simulation paused.');
+    } else {
+      this.innerHTML = '&#9208; Pause Sim';
+      stepRollingTick(false);
+      _simTimer = setInterval(function () { stepRollingTick(false); }, 2500);
+    }
+  });
+
+  document.getElementById('btn-sim-rain').addEventListener('click', function () {
+    if (!state.sessionId) return;
+    var ct = document.getElementById('inp-current-time').value.trim() || '07:00';
+    fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/simulate-storm?current_time=' + encodeURIComponent(ct), { method: 'POST' })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (res && res.plan) applyPlanUpdate(res.plan);
+        if (mapModal.classList.contains('open')) drawMapPopupRoutes();
+        if (res && res.metric_sync) {
+          var ms = res.metric_sync;
+          showToast('Storm active (v' + ms.metric_version + '): ETA drift ' + ms.max_eta_drift_min + 'm' + (res.reoptimized ? ' -> Re-optimized!' : ''));
+        }
+      })
+      .catch(function () { showToast('Storm simulation failed.', true); });
+  });
+
   function initInfoPopovers() {
     var pop = document.getElementById('info-popover');
     if (!pop) return;

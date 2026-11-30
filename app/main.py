@@ -40,6 +40,7 @@ from app.vrp.planner import (
     plan_day_start_from_workbook,
     reoptimize_session,
     retry_due_deferred,
+    rolling_tick_session,
 )
 from app.vrp.session_store import DispatchSessionManager, export_next_day_backlog_xlsx
 from app.vrp.us_address import parse_us_address
@@ -1060,7 +1061,65 @@ def vrp_reoptimize_session(
         current_time_str=current_time,
         alns_max_iterations=alns_max_iterations,
         time_limit_s=time_limit_s,
+        cch_ctx=cch_ctx,
+        snap_tree=snap,
+        max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
+        matrix_threads=MATRIX_THREADS,
     )
+
+
+@app.post("/vrp/plan/{session_id}/tick", summary="Chu kỳ Rolling-Horizon: đồng bộ metric thời tiết, retry Deferred & re-optimize khi lệch ETA")
+def vrp_rolling_tick_session(
+    session_id: str,
+    current_time: Optional[str] = Query(default=None),
+    force_reopt: bool = Query(default=False),
+    alns_max_iterations: int = Query(default=200, ge=20, le=2000),
+    time_limit_s: float = Query(default=3.0, ge=0.5, le=30.0),
+):
+    if not hasattr(routing_engine, "solve_pdptw_hybrid"):
+        raise HTTPException(status_code=503, detail="C++ Hybrid Solver chưa sẵn sàng.")
+    sm = _ensure_session_manager()
+    sess = sm.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
+    return rolling_tick_session(
+        session=sess,
+        routing_engine_mod=routing_engine,
+        cch_ctx=cch_ctx,
+        snap_tree=snap,
+        current_time_str=current_time,
+        force_reopt=force_reopt,
+        alns_max_iterations=alns_max_iterations,
+        time_limit_s=time_limit_s,
+        max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
+        matrix_threads=MATRIX_THREADS,
+    )
+
+
+@app.post("/vrp/plan/{session_id}/simulate-storm", summary="Giả lập bão mưa (Fixture P5) + tự động đồng bộ CCH metric & Rolling Tick")
+def vrp_simulate_storm(
+    session_id: str,
+    current_time: Optional[str] = Query(default=None),
+):
+    if not hasattr(routing_engine, "solve_pdptw_hybrid"):
+        raise HTTPException(status_code=503, detail="C++ Hybrid Solver chưa sẵn sàng.")
+    sm = _ensure_session_manager()
+    sess = sm.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
+    w_res = _refresh_weather_internal("fixture")
+    tick_res = rolling_tick_session(
+        session=sess,
+        routing_engine_mod=routing_engine,
+        cch_ctx=cch_ctx,
+        snap_tree=snap,
+        current_time_str=current_time,
+        force_reopt=False,
+        max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
+        matrix_threads=MATRIX_THREADS,
+    )
+    tick_res["weather_refresh"] = w_res
+    return tick_res
 
 
 @app.post("/vrp/plan/{session_id}/end-of-day", summary="Chốt ca: chuyển toàn bộ DEFERRED còn lại sang Công việc ngày mai")

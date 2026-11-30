@@ -155,6 +155,10 @@
               <button class="btn danger sm" id="btn-end-of-day" type="button" disabled>End of Day</button>
               <button type="button" class="info-btn info-tip-btn" data-tip="Close today's shift and roll over any remaining unserved orders so they are prioritized for tomorrow's schedule." aria-label="End of Day info">i</button>
             </span>
+            <span class="btn-with-info">
+              <button class="btn sm" id="btn-sim-toggle" type="button" disabled>&#9654; Sim (60x)</button>
+              <button class="btn sm" id="btn-sim-rain" type="button" disabled title="Simulate storm weather &amp; sync ETAs">Simulate Rain</button>
+            </span>
           </div>
 
           <!-- Compact Fleet Chips with (i) info button -->
@@ -485,7 +489,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="/pdptw_helpers.js?v=en2"></script>
-  <script src="/app.js?v=en4"></script>
+  <script src="/app.js?v=en5"></script>
 </body>
 
 </html>

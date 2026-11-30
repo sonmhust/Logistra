@@ -745,6 +745,77 @@ def retry_due_deferred(
     }
 
 
+def sync_session_metric_and_check_drift(
+    *,
+    session: DispatchSession,
+    routing_engine_mod: Any,
+    cch_ctx: Any,
+    snap_tree: Any,
+    max_snap_dist_m: float = 30000.0,
+    matrix_threads: int = 4,
+) -> Dict[str, Any]:
+    """Kiểm tra metric_version của CCH; nếu thay đổi (mưa/giao thông) thì tính lại ma trận và đo độ lệch ETA."""
+    if cch_ctx is None or snap_tree is None:
+        return {"metric_changed": False, "metric_version": int(session.mat_res.metric_version), "max_eta_drift_min": 0.0, "tw_violations": 0, "needs_early_reopt": False}
+
+    live_ver = int(cch_ctx.metric_version())
+    sess_ver = int(session.mat_res.metric_version)
+    if live_ver == sess_ver:
+        return {"metric_changed": False, "metric_version": sess_ver, "max_eta_drift_min": 0.0, "tw_violations": 0, "needs_early_reopt": False}
+
+    stops_in = [
+        routing_engine_mod.MatrixStopInput(
+            float(session.loc_by_id[lid].snapped_lat),
+            float(session.loc_by_id[lid].snapped_lon),
+        )
+        for lid in session.active_loc_ids
+    ]
+    new_mat = routing_engine_mod.compute_cch_matrix(
+        cch_ctx, snap_tree, stops_in, matrix_threads, max_snap_dist_m, False
+    )
+
+    # Ước lượng độ lệch ETA và vi phạm TW trên các điểm dừng chưa đóng băng
+    n = int(new_mat.n)
+    max_drift_s = 0.0
+    tw_violations = 0
+    for v_idx, rt in enumerate(session.cpp_routes):
+        if not rt.stops:
+            continue
+        veh = session.vehicles[v_idx]
+        dep_mat = session.cpp_vehicles[v_idx].depot_matrix_idx
+        t_cur = float(veh.shift_start_s)
+        prev_mat = dep_mat
+        for st_i, st in enumerate(rt.stops):
+            cur_mat = int(st.matrix_idx)
+            tt_new = float(new_mat.time_s[prev_mat * n + cur_mat]) if (0 <= prev_mat < n and 0 <= cur_mat < n) else 0.0
+            arr_new = t_cur + tt_new
+            ord_obj = session.orders[st.order_idx]
+            tw_s = float(ord_obj.pickup_tw_start_s if st.is_pickup else ord_obj.delivery_tw_start_s)
+            tw_e = float(ord_obj.pickup_tw_end_s if st.is_pickup else ord_obj.delivery_tw_end_s)
+            srv_s = float(ord_obj.service_pickup_min if st.is_pickup else ord_obj.service_delivery_min) * 60.0
+            if st_i >= rt.frozen_prefix_len:
+                drift = abs(arr_new - float(st.arrival_s))
+                if drift > max_drift_s:
+                    max_drift_s = drift
+                if arr_new > tw_e + 60.0:
+                    tw_violations += 1
+            t_cur = max(arr_new, tw_s) + srv_s
+            prev_mat = cur_mat
+
+    session.mat_res = new_mat
+    max_drift_min = round(max_drift_s / 60.0, 2)
+    needs_early = bool(tw_violations > 0 or max_drift_min >= 10.0)
+    return {
+        "metric_changed": True,
+        "old_metric_version": sess_ver,
+        "metric_version": live_ver,
+        "matrix_compute_ms": round(float(new_mat.compute_ms), 2),
+        "max_eta_drift_min": max_drift_min,
+        "tw_violations": tw_violations,
+        "needs_early_reopt": needs_early,
+    }
+
+
 def reoptimize_session(
     *,
     session: DispatchSession,
@@ -752,6 +823,10 @@ def reoptimize_session(
     current_time_str: Optional[str] = None,
     alns_max_iterations: int = 300,
     time_limit_s: float = 5.0,
+    cch_ctx: Any = None,
+    snap_tree: Any = None,
+    max_snap_dist_m: float = 30000.0,
+    matrix_threads: int = 4,
 ) -> Dict[str, Any]:
     """Tái tối ưu toàn cục phần lộ trình chưa đóng băng, BẢO TOÀN cam kết 30 phút & hàng đã bốc."""
     if current_time_str:
@@ -759,6 +834,14 @@ def reoptimize_session(
         if ok_t:
             session.current_time_s = float(cur_s)
 
+    sync_session_metric_and_check_drift(
+        session=session,
+        routing_engine_mod=routing_engine_mod,
+        cch_ctx=cch_ctx,
+        snap_tree=snap_tree,
+        max_snap_dist_m=max_snap_dist_m,
+        matrix_threads=matrix_threads,
+    )
     compute_frozen_prefixes(session, session.current_time_s)
     cfg = _build_solver_cfg(routing_engine_mod, session, alns_iters=alns_max_iterations, time_limit_s=time_limit_s)
 
@@ -807,6 +890,62 @@ def reoptimize_session(
             )
 
     return _serialize_routes_and_summary(session, sol)
+
+
+def rolling_tick_session(
+    *,
+    session: DispatchSession,
+    routing_engine_mod: Any,
+    cch_ctx: Any = None,
+    snap_tree: Any = None,
+    current_time_str: Optional[str] = None,
+    force_reopt: bool = False,
+    alns_max_iterations: int = 200,
+    time_limit_s: float = 3.0,
+    max_snap_dist_m: float = 30000.0,
+    matrix_threads: int = 4,
+) -> Dict[str, Any]:
+    """Chu kỳ Rolling-Horizon: đồng bộ metric thời tiết -> khóa 30m freeze -> retry Deferred -> re-opt khi cần."""
+    if current_time_str:
+        cur_s, _, ok_t = parse_time_to_seconds(current_time_str)
+        if ok_t:
+            session.current_time_s = float(cur_s)
+
+    metric_sync = sync_session_metric_and_check_drift(
+        session=session,
+        routing_engine_mod=routing_engine_mod,
+        cch_ctx=cch_ctx,
+        snap_tree=snap_tree,
+        max_snap_dist_m=max_snap_dist_m,
+        matrix_threads=matrix_threads,
+    )
+    compute_frozen_prefixes(session, session.current_time_s)
+    retry_res = retry_due_deferred(
+        session=session,
+        routing_engine_mod=routing_engine_mod,
+    )
+
+    did_reopt = False
+    if force_reopt or metric_sync.get("needs_early_reopt"):
+        plan_out = reoptimize_session(
+            session=session,
+            routing_engine_mod=routing_engine_mod,
+            alns_max_iterations=alns_max_iterations,
+            time_limit_s=time_limit_s,
+        )
+        did_reopt = True
+    else:
+        plan_out = retry_res["plan"]
+
+    return {
+        "ok": True,
+        "current_time": _sec_to_hhmm(session.current_time_s),
+        "metric_sync": metric_sync,
+        "retried_count": retry_res["retried_count"],
+        "accepted_deferred_ids": retry_res["accepted_ids"],
+        "reoptimized": did_reopt,
+        "plan": plan_out,
+    }
 
 
 def end_of_day_rollover(
