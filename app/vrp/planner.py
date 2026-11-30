@@ -1022,6 +1022,8 @@ def build_vehicle_route_geometry(
         "label": depot_gl.name or depot_gl.location_id,
         "lat": depot_gl.snapped_lat,
         "lon": depot_gl.snapped_lon,
+        "arrival": _sec_to_hhmm(veh.shift_start_s),
+        "departure": _sec_to_hhmm(veh.shift_start_s),
         "frozen": True,
     }]
 
@@ -1043,6 +1045,7 @@ def build_vehicle_route_geometry(
         })
 
     if route.stops:
+        end_s = float(veh.shift_start_s) + float(route.total_time_s)
         waypoints.append({
             "seq": len(route.stops) + 1,
             "action": "DEPOT_END",
@@ -1050,6 +1053,8 @@ def build_vehicle_route_geometry(
             "label": depot_gl.name or depot_gl.location_id,
             "lat": depot_gl.snapped_lat,
             "lon": depot_gl.snapped_lon,
+            "arrival": _sec_to_hhmm(end_s),
+            "departure": _sec_to_hhmm(end_s),
             "frozen": False,
         })
 

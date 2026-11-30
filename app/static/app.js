@@ -766,6 +766,7 @@
       }
 
       // Selected vehicle: split completed path (dashed) vs remaining path (solid)
+      var liveStatus = 'At Depot';
       legs.forEach(function (leg, li) {
         var pts = H.decodePolyline5(leg.polyline);
         if (pts.length < 2) return;
@@ -773,12 +774,12 @@
 
         var wStart = wps[li] || {};
         var wEnd = wps[li + 1] || {};
-        var depMin = H.hhmmToMinutes(wStart.departure || wStart.arrival);
-        var arrMin = H.hhmmToMinutes(wEnd.arrival || wEnd.departure);
+        var depMin = wStart.departure ? H.hhmmToMinutes(wStart.departure) : (wStart.arrival ? H.hhmmToMinutes(wStart.arrival) : -1);
+        var arrMin = wEnd.arrival ? H.hhmmToMinutes(wEnd.arrival) : (wEnd.departure ? H.hhmmToMinutes(wEnd.departure) : -1);
 
-        if (curMin >= arrMin && arrMin > 0) {
+        if (arrMin > 0 && curMin >= arrMin) {
           L.polyline(pts, { color: '#64748B', weight: 3.5, opacity: 0.62, dashArray: '6, 8' }).addTo(fleetLayersGroup);
-        } else if (curMin <= depMin || arrMin <= depMin) {
+        } else if (depMin < 0 || arrMin <= depMin || curMin <= depMin) {
           L.polyline(pts, { color: col, weight: 5, opacity: 0.94 }).addTo(fleetLayersGroup);
         } else {
           var frac = Math.max(0, Math.min(1, (curMin - depMin) / (arrMin - depMin)));
@@ -792,13 +793,20 @@
             L.polyline(remPts, { color: col, weight: 5, opacity: 0.94 }).addTo(fleetLayersGroup);
           }
           liveLatLon = pts[splitIdx];
+          liveStatus = 'En route to #' + (wEnd.seq || (li + 1)) + ' (' + (wEnd.label || '') + ')';
         }
       });
 
       wps.forEach(function (wp) {
         var isDepot = wp.action === 'DEPOT_START' || wp.action === 'DEPOT_END';
-        var wpMin = H.hhmmToMinutes(wp.arrival || wp.departure);
-        var isDone = !isDepot && wpMin > 0 && curMin >= wpMin;
+        var arrM = wp.arrival ? H.hhmmToMinutes(wp.arrival) : -1;
+        var depM = wp.departure ? H.hhmmToMinutes(wp.departure) : arrM;
+        var isDone = !isDepot && depM > 0 && curMin >= depM;
+        var isServing = !isDepot && arrM > 0 && curMin >= arrM && curMin < depM;
+        if (isServing) {
+          liveLatLon = [wp.lat, wp.lon];
+          liveStatus = (wp.action === 'PICKUP' ? 'Loading' : 'Unloading') + ' at #' + wp.seq + ' (' + Math.max(1, Math.round(depM - curMin)) + 'm left)';
+        }
         var bg = isDone ? '#64748B' : (isDepot ? '#111827' : (wp.action === 'PICKUP' ? '#0284C7' : '#EA580C'));
         var ic = L.divIcon({
           className: '',
@@ -806,15 +814,19 @@
           iconSize: [22, 22], iconAnchor: [11, 11]
         });
         L.marker([wp.lat, wp.lon], { icon: ic }).addTo(fleetLayersGroup)
-          .bindPopup('<b>#' + wp.seq + ' ' + wp.action + (isDone ? ' (DONE)' : '') + '</b><br>' + H.escapeHtml(wp.order_id || wp.location_id) + '<br>ETA: ' + (wp.arrival || '--'));
+          .bindPopup('<b>#' + wp.seq + ' ' + wp.action + (isDone ? ' (DONE)' : (isServing ? ' (ACTIVE)' : '')) + '</b><br>' + H.escapeHtml(wp.order_id || wp.location_id) + '<br>ETA: ' + (wp.arrival || '--'));
       });
 
       if (!liveLatLon && wps.length) {
-        var lastDone = wps[0];
+        var lastWp = wps[0];
         for (var wi = 0; wi < wps.length; wi++) {
-          if (curMin >= H.hhmmToMinutes(wps[wi].arrival || wps[wi].departure)) lastDone = wps[wi];
+          var wArr = wps[wi].arrival ? H.hhmmToMinutes(wps[wi].arrival) : -1;
+          if (wArr > 0 && curMin >= wArr) {
+            lastWp = wps[wi];
+            liveStatus = lastWp.action === 'DEPOT_END' ? 'Shift Complete (At Depot)' : ('Waiting at #' + lastWp.seq);
+          }
         }
-        liveLatLon = [lastDone.lat, lastDone.lon];
+        liveLatLon = [lastWp.lat, lastWp.lon];
       }
       if (liveLatLon) {
         var truckIc = L.divIcon({
@@ -823,7 +835,7 @@
           iconSize: [28, 28], iconAnchor: [14, 14]
         });
         L.marker(liveLatLon, { icon: truckIc, zIndexOffset: 900 }).addTo(fleetLayersGroup)
-          .bindPopup('<b>Live Truck: ' + H.escapeHtml(rt.vehicle_id) + '</b><br>Sim Time: ' + H.escapeHtml(state.plan.current_time));
+          .bindPopup('<b>Live Truck: ' + H.escapeHtml(rt.vehicle_id) + '</b><br>' + H.escapeHtml(liveStatus) + '<br>Sim Time: ' + H.escapeHtml(state.plan.current_time));
       }
     });
     if (!skipFit && boundsPts.length >= 2) {
@@ -1126,23 +1138,46 @@
       document.getElementById('status-text').textContent = 'API disconnected';
     });
   }
-  // ── Phase 6.1-C: Live Rolling Simulation (60x) & Storm Trigger ──────────
+  // ── Phase 6.1-C: Smooth 1-min Visual Simulation + 15-min Backend Rolling Tick ─
   var _simTimer = null;
+  var _simStepsSinceBackend = 0;
+
+  function formatMinToHHMMSS(mins) {
+    var hh = String(Math.floor(mins / 60)).padStart(2, '0');
+    var mm = String(mins % 60).padStart(2, '0');
+    return hh + ':' + mm + ':00';
+  }
+
   function stepRollingTick(forceReopt) {
-    if (!state.sessionId) return Promise.resolve();
+    if (!state.sessionId || !state.plan) return Promise.resolve();
     var inpT = document.getElementById('inp-current-time');
-    var mins = H.hhmmToMinutes(inpT.value.trim() || '07:00') + 15;
+    var mins = H.hhmmToMinutes(inpT.value.trim() || state.plan.current_time || '07:00') + 1;
     if (mins > 20 * 60) {
       clearInterval(_simTimer); _simTimer = null;
       document.getElementById('btn-sim-toggle').innerHTML = '&#9654; Sim (60x)';
       showToast('Simulation reached 20:00 shift end.');
       return Promise.resolve();
     }
-    var hh = String(Math.floor(mins / 60)).padStart(2, '0');
-    var mm = String(mins % 60).padStart(2, '0');
-    var nextTime = hh + ':' + mm;
-    inpT.value = nextTime;
-    return fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/tick?current_time=' + encodeURIComponent(nextTime) + '&force_reopt=' + (forceReopt ? 'true' : 'false'), { method: 'POST' })
+    var hhmm = formatMinToHHMMSS(mins).slice(0, 5);
+    inpT.value = hhmm;
+    state.plan.current_time = formatMinToHHMMSS(mins);
+    document.getElementById('hdr-time').textContent = state.plan.current_time;
+
+    // Smoothly move truck marker & dashed line every 1 simulated minute (zero latency)
+    if (mapModal.classList.contains('open') && state.selectedVehicleId) {
+      drawMapPopupRoutes(true);
+    }
+    if (state.activeDockTab === 'gantt') {
+      renderDockBody();
+    }
+
+    _simStepsSinceBackend += 1;
+    if (!forceReopt && _simStepsSinceBackend < 15) {
+      return Promise.resolve();
+    }
+    _simStepsSinceBackend = 0;
+
+    return fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/tick?current_time=' + encodeURIComponent(hhmm) + '&force_reopt=' + (forceReopt ? 'true' : 'false'), { method: 'POST' })
       .then(function (r) { return r.json(); })
       .then(function (res) {
         if (res && res.plan) applyPlanUpdate(res.plan);
@@ -1159,8 +1194,9 @@
       showToast('Simulation paused.');
     } else {
       this.innerHTML = '&#9208; Pause Sim';
+      _simStepsSinceBackend = 0;
       stepRollingTick(false);
-      _simTimer = setInterval(function () { stepRollingTick(false); }, 2500);
+      _simTimer = setInterval(function () { stepRollingTick(false); }, 500);
     }
   });
 
