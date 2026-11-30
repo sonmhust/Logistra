@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import heapq
 import io
 import json
 import os
@@ -9,7 +10,7 @@ import threading
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
@@ -25,6 +26,78 @@ class DeferredOrderEntry:
     created_at_s: float
     next_retry_at_s: float
     retry_count: int = 0
+    ttl_remaining: int = 5
+    max_ttl: int = 5
+    carryover_days: int = 0
+    expected_revenue: float = 0.0
+
+
+class BucketedDeferredQueue:
+    """Bucketed Min-Heap theo ttl_remaining (0..max_ttl) tối ưu O(1) chọn bucket + early-exit khi chưa đến hạn."""
+
+    def __init__(self, max_ttl: int = 5):
+        self.max_ttl = max(1, int(max_ttl))
+        self._buckets: List[List[Tuple[float, int, int, DeferredOrderEntry]]] = [
+            [] for _ in range(self.max_ttl + 1)
+        ]
+        self._seq = 0
+        self._count = 0
+
+    def append(self, entry: DeferredOrderEntry) -> None:
+        self.push(entry)
+
+    def push(self, entry: DeferredOrderEntry) -> None:
+        ttl = max(0, min(self.max_ttl, int(entry.ttl_remaining)))
+        entry.ttl_remaining = ttl
+        self._seq += 1
+        heapq.heappush(
+            self._buckets[ttl],
+            (float(entry.next_retry_at_s), -int(entry.order.priority), self._seq, entry),
+        )
+        self._count += 1
+
+    def pop_due(self, current_time_s: float, force_all: bool = False) -> List[DeferredOrderEntry]:
+        due: List[DeferredOrderEntry] = []
+        for ttl in range(self.max_ttl + 1):
+            h = self._buckets[ttl]
+            while h and (force_all or h[0][0] <= current_time_s):
+                _, _, _, ent = heapq.heappop(h)
+                self._count -= 1
+                due.append(ent)
+        return due
+
+    def remove_by_order_ids(self, order_ids: Set[str]) -> int:
+        if not order_ids:
+            return 0
+        removed = 0
+        for ttl in range(self.max_ttl + 1):
+            h = self._buckets[ttl]
+            if not h:
+                continue
+            kept = [item for item in h if item[3].order.order_id not in order_ids]
+            diff = len(h) - len(kept)
+            if diff > 0:
+                removed += diff
+                self._count -= diff
+                heapq.heapify(kept)
+                self._buckets[ttl] = kept
+        return removed
+
+    def clear(self) -> None:
+        for h in self._buckets:
+            h.clear()
+        self._count = 0
+
+    def __len__(self) -> int:
+        return self._count
+
+    def __bool__(self) -> bool:
+        return self._count > 0
+
+    def __iter__(self) -> Iterator[DeferredOrderEntry]:
+        for ttl in range(self.max_ttl + 1):
+            for _, _, _, ent in sorted(self._buckets[ttl], key=lambda x: (x[0], x[1], x[2])):
+                yield ent
 
 
 @dataclass
@@ -50,7 +123,7 @@ class DispatchSession:
     cpp_routes: List[Any]
     last_solution: Any
     fleet_summary: Dict[str, Any] = field(default_factory=dict)
-    deferred_queue: List[DeferredOrderEntry] = field(default_factory=list)
+    deferred_queue: BucketedDeferredQueue = field(default_factory=BucketedDeferredQueue)
     rejected_orders: List[Dict[str, Any]] = field(default_factory=list)
     next_day_backlog: List[Dict[str, Any]] = field(default_factory=list)
 
@@ -84,10 +157,18 @@ class DispatchSessionManager:
                     delivery_loc_json TEXT NOT NULL,
                     reason_code TEXT NOT NULL,
                     retry_count INTEGER NOT NULL DEFAULT 0,
+                    ttl_remaining INTEGER NOT NULL DEFAULT 5,
+                    carryover_days INTEGER NOT NULL DEFAULT 0,
                     created_at  TEXT NOT NULL
                 );
                 """
             )
+            # Safe migration for existing DBs
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(next_day_backlog)").fetchall()}
+            if "ttl_remaining" not in cols:
+                self._conn.execute("ALTER TABLE next_day_backlog ADD COLUMN ttl_remaining INTEGER NOT NULL DEFAULT 5;")
+            if "carryover_days" not in cols:
+                self._conn.execute("ALTER TABLE next_day_backlog ADD COLUMN carryover_days INTEGER NOT NULL DEFAULT 0;")
             self._conn.commit()
 
     def create_session(self, session: DispatchSession) -> str:
@@ -116,6 +197,8 @@ class DispatchSessionManager:
                 o = ent.order
                 p_loc = session.loc_by_id.get(o.pickup_location_id)
                 d_loc = session.loc_by_id.get(o.delivery_location_id)
+                next_ttl = max(0, ent.ttl_remaining - 1)
+                next_carry = ent.carryover_days + 1
                 row_obj = {
                     "order_id": o.order_id,
                     "order": o.dict(),
@@ -124,6 +207,9 @@ class DispatchSessionManager:
                     "reason_code": ent.reason_code,
                     "detail": ent.detail,
                     "retry_count": ent.retry_count,
+                    "ttl_remaining": next_ttl,
+                    "max_ttl": ent.max_ttl,
+                    "carryover_days": next_carry,
                     "created_at": now_iso,
                 }
                 session.next_day_backlog.append(row_obj)
@@ -131,8 +217,9 @@ class DispatchSessionManager:
                     """
                     INSERT INTO next_day_backlog (
                         session_id, order_id, order_json, pickup_loc_json,
-                        delivery_loc_json, reason_code, retry_count, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                        delivery_loc_json, reason_code, retry_count,
+                        ttl_remaining, carryover_days, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         session.session_id,
@@ -142,6 +229,8 @@ class DispatchSessionManager:
                         json.dumps(d_loc.dict() if d_loc else {}),
                         ent.reason_code,
                         ent.retry_count,
+                        next_ttl,
+                        next_carry,
                         now_iso,
                     ),
                 )
@@ -214,12 +303,16 @@ def export_next_day_backlog_xlsx(session: DispatchSession) -> bytes:
     for item in session.next_day_backlog:
         o = item["order"]
         backlog_order_ids.add(o["order_id"])
+        ttl_rem = int(item.get("ttl_remaining", 5))
+        max_ttl = max(1, int(item.get("max_ttl", 5)))
+        esc_factor = 1.0 + ((max_ttl - ttl_rem) / float(max_ttl)) * 2.0
+        esc_penalty = round(float(o["penalty_unserved"]) * esc_factor, 2)
         ws_ord.append([
             o["order_id"], o["pickup_location_id"], o["delivery_location_id"],
             o["weight_kg"], o["volume_m3"], o["pallets"], o["units"],
             o["pickup_tw_start"], o["pickup_tw_end"], o["delivery_tw_start"], o["delivery_tw_end"],
             o["service_pickup_min"], o["service_delivery_min"],
-            ",".join(o.get("required_features", [])), o["priority"], o["penalty_unserved"],
+            ",".join(o.get("required_features", [])), o["priority"], esc_penalty,
         ])
 
     ws_it = wb.create_sheet("OrderItems")

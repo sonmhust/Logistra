@@ -601,18 +601,26 @@
     } else if (state.activeDockTab === 'deferred') {
       var def = (state.plan.deferred_queue || []).filter(function (d) { return !q || d.order_id.toLowerCase().indexOf(q) !== -1; });
       if (!def.length) { body.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text-3);">No deferred orders.</div>'; return; }
-      body.innerHTML = '<table class="ct-table"><thead><tr><th>Order ID</th><th>Reason</th><th>Details</th><th>Retries</th><th>Next Retry</th></tr></thead><tbody>' +
+      body.innerHTML = '<table class="ct-table"><thead><tr><th>Order ID</th><th>TTL</th><th>Reason</th><th>Details</th><th>Retries</th><th>Next Retry</th></tr></thead><tbody>' +
         def.map(function (d) {
-          return '<tr><td class="tabular"><b>' + H.escapeHtml(d.order_id) + '</b></td><td><span class="badge badge-warn">' + H.escapeHtml(d.reason_code) + '</span></td>' +
+          var ttl = d.ttl_remaining !== undefined ? d.ttl_remaining : 5;
+          var maxTtl = d.max_ttl || 5;
+          var ttlBadge = d.critical_sla
+            ? '<span class="badge badge-err tabular">' + ttl + '/' + maxTtl + ' CRITICAL_SLA</span>'
+            : '<span class="badge badge-neutral tabular">' + ttl + '/' + maxTtl + '</span>';
+          return '<tr><td class="tabular"><b>' + H.escapeHtml(d.order_id) + '</b></td><td>' + ttlBadge + '</td><td><span class="badge badge-warn">' + H.escapeHtml(d.reason_code) + '</span></td>' +
             '<td>' + H.escapeHtml(d.detail || d.reason_code) + '</td><td class="tabular">' + (d.retry_count || 0) + '</td><td class="tabular">' + H.escapeHtml(d.next_retry_at || '--') + '</td></tr>';
         }).join('') + '</tbody></table>';
     } else if (state.activeDockTab === 'backlog') {
       var bl = (state.plan.next_day_backlog || []).filter(function (b) { return !q || (b.order_id || '').toLowerCase().indexOf(q) !== -1; });
       if (!bl.length) { body.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text-3);">No next-day backlog orders.</div>'; return; }
-      body.innerHTML = '<table class="ct-table"><thead><tr><th>Order ID</th><th>Reason</th><th>Pickup &rarr; Delivery</th><th>Weight</th></tr></thead><tbody>' +
+      body.innerHTML = '<table class="ct-table"><thead><tr><th>Order ID</th><th>TTL / Carry</th><th>Reason</th><th>Pickup &rarr; Delivery</th><th>Weight</th></tr></thead><tbody>' +
         bl.map(function (b) {
-          return '<tr><td class="tabular"><b>' + H.escapeHtml(b.order_id) + '</b></td><td><span class="badge badge-warn">' + H.escapeHtml(b.reason_code || '') + '</span></td>' +
-            '<td class="tabular">' + H.escapeHtml(b.pickup_location_id || b.pickup_id || '') + ' &rarr; ' + H.escapeHtml(b.delivery_location_id || b.delivery_id || '') + '</td><td class="tabular">' + (b.weight_kg || 0) + ' kg</td></tr>';
+          var ttl = b.ttl_remaining !== undefined ? b.ttl_remaining : 5;
+          var carry = b.carryover_days || 1;
+          var ord = b.order || b;
+          return '<tr><td class="tabular"><b>' + H.escapeHtml(b.order_id) + '</b></td><td class="tabular"><span class="badge ' + (ttl <= 1 ? 'badge-err' : 'badge-warn') + '">TTL ' + ttl + ' · +' + carry + 'd</span></td><td><span class="badge badge-warn">' + H.escapeHtml(b.reason_code || '') + '</span></td>' +
+            '<td class="tabular">' + H.escapeHtml(ord.pickup_location_id || b.pickup_id || '') + ' &rarr; ' + H.escapeHtml(ord.delivery_location_id || b.delivery_id || '') + '</td><td class="tabular">' + (ord.weight_kg || 0) + ' kg</td></tr>';
         }).join('') + '</tbody></table>';
     } else {
       var rej = (state.plan.unassigned || []).filter(function (r) { return !q || r.order_id.toLowerCase().indexOf(q) !== -1; });

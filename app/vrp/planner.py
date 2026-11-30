@@ -7,7 +7,7 @@ from app.vrp.address_verifier import verify_and_resolve_address
 from app.vrp.fleet_store import FleetTypeCatalogStore, VehicleOffOverride
 from app.vrp.geocoder import WA5TierGeocoder
 from app.vrp.schemas import GeocodedLocation, OrderRow, VehicleRow, WorkbookImportResult
-from app.vrp.session_store import DeferredOrderEntry, DispatchSession, DispatchSessionManager
+from app.vrp.session_store import BucketedDeferredQueue, DeferredOrderEntry, DispatchSession, DispatchSessionManager
 from app.vrp.xlsx_importer import import_vrp_workbook, parse_time_to_seconds
 
 
@@ -89,8 +89,11 @@ def _serialize_routes_and_summary(
             "stops": stops_out,
         })
 
+    deferred_ids = {d.order.order_id for d in session.deferred_queue}
     unassigned_out = list(pre_rejected or session.rejected_orders)
     for u in sol.unassigned:
+        if u.order_id in deferred_ids:
+            continue
         unassigned_out.append({
             "order_id": u.order_id,
             "reason_code": u.reason_code(),
@@ -106,6 +109,10 @@ def _serialize_routes_and_summary(
             "reason_code": d.reason_code,
             "detail": d.detail,
             "retry_count": d.retry_count,
+            "ttl_remaining": d.ttl_remaining,
+            "max_ttl": d.max_ttl,
+            "carryover_days": d.carryover_days,
+            "critical_sla": d.ttl_remaining <= 1,
             "next_retry_at": _sec_to_hhmm(d.next_retry_at_s),
         }
         for d in session.deferred_queue
@@ -372,27 +379,35 @@ def plan_day_start_from_workbook(
         rejected_orders=pre_rejected_orders,
     )
 
-    # Nếu đầu ngày đã có đơn rớt do tạm kín lịch/TW -> phân loại REJECTED cứng vs DEFERRED
+    # Nếu đầu ngày đã có đơn rớt: chỉ REJECTED cứng khi không có xe phù hợp / vượt tải max / bất khả kháng;
+    # mọi trường hợp thiếu xe hoặc hết ca/kẹt lịch đều đưa vào DEFERRED với TTL.
     ttw_s = sess.time_to_wait_s
     for u in sol.unassigned:
         rc = u.reason_code()
         ord_obj = valid_orders[u.order_idx]
-        if rc in ("CAPACITY_EXCEEDED", "TIME_WINDOW_INFEASIBLE", "UNPROFITABLE_VS_PENALTY"):
-            # Kiểm tra xem bản thân đơn có vượt tải mọi xe không (nếu vượt mọi xe -> REJECTED)
-            fits_any_cap = any(
-                ord_obj.weight_kg <= v.cap_weight_kg + 1e-6 and ord_obj.volume_m3 <= v.cap_volume_m3 + 1e-6
-                for v in vehicles_used
-            )
-            if fits_any_cap:
-                sess.deferred_queue.append(
-                    DeferredOrderEntry(
-                        order=ord_obj,
-                        reason_code=rc,
-                        detail=u.detail,
-                        created_at_s=float(cur_s),
-                        next_retry_at_s=float(cur_s) + ttw_s,
-                    )
+        fits_any_cap = any(
+            ord_obj.weight_kg <= v.cap_weight_kg + 1e-6 and ord_obj.volume_m3 <= v.cap_volume_m3 + 1e-6
+            for v in vehicles_used
+        )
+        hard_reject = (
+            rc in ("NO_COMPATIBLE_VEHICLE", "UNREACHABLE_PAIR")
+            or (rc == "CAPACITY_EXCEEDED" and not fits_any_cap)
+        )
+        if not hard_reject:
+            est_rev = max(float(ord_obj.penalty_unserved) * 0.4, float(ord_obj.weight_kg) * 0.5, 25.0)
+            sess.deferred_queue.push(
+                DeferredOrderEntry(
+                    order=ord_obj,
+                    reason_code=rc,
+                    detail=u.detail,
+                    created_at_s=float(cur_s),
+                    next_retry_at_s=float(cur_s) + ttw_s,
+                    ttl_remaining=5,
+                    max_ttl=5,
+                    carryover_days=0,
+                    expected_revenue=est_rev,
                 )
+            )
 
     if session_manager is not None:
         session_manager.create_session(sess)
@@ -668,8 +683,9 @@ def retry_due_deferred(
     routing_engine_mod: Any,
     current_time_str: Optional[str] = None,
     force_all: bool = False,
+    max_loss_cap: float = 100.0,
 ) -> Dict[str, Any]:
-    """Kiểm tra các đơn DEFERRED đã hết time_to_wait: chèn lại; nếu vẫn rớt thì đẩy xuống CUỐI hàng chờ."""
+    """Truy vấn Bucketed Min-Heap theo TTL tăng dần: ưu tiên đơn sắp hết TTL + áp dụng ngưỡng bù lỗ."""
     if current_time_str:
         cur_s, _, ok_t = parse_time_to_seconds(current_time_str)
         if ok_t:
@@ -678,42 +694,53 @@ def retry_due_deferred(
     compute_frozen_prefixes(session, session.current_time_s)
     oid_to_idx = {o.order_id: i for i, o in enumerate(session.orders)}
 
-    due: List[DeferredOrderEntry] = []
-    not_due: List[DeferredOrderEntry] = []
-    for ent in session.deferred_queue:
-        if force_all or session.current_time_s >= ent.next_retry_at_s:
-            due.append(ent)
-        else:
-            not_due.append(ent)
+    due = session.deferred_queue.pop_due(session.current_time_s, force_all=force_all)
 
     accepted_ids: List[str] = []
-    still_deferred_tail: List[DeferredOrderEntry] = []
+    still_deferred: List[DeferredOrderEntry] = []
     cfg = _build_solver_cfg(routing_engine_mod, session, alns_iters=0, time_limit_s=1.0)
 
     for ent in due:
         oidx = oid_to_idx.get(ent.order.order_id)
         if oidx is None:
             continue
+
+        # Khi TTL <= 1: tự động leo thang must_go + penalty để ưu tiên giữ khách
+        if ent.ttl_remaining <= 1:
+            esc_factor = 1.0 + ((ent.max_ttl - ent.ttl_remaining) / float(max(1, ent.max_ttl))) * 2.0
+            session.cpp_orders[oidx].must_go = True
+            session.cpp_orders[oidx].penalty_unserved = float(ent.order.penalty_unserved) * esc_factor
+
+        prev_cost = sum(float(r.route_cost) for r in session.cpp_routes)
         sol = routing_engine_mod.insert_orders_fast(
             session.cpp_vehicles, session.cpp_orders, session.mat_res, cfg, session.cpp_routes, [oidx]
         )
         if len(sol.unassigned) == 0:
-            session.cpp_routes = list(sol.routes)
-            session.last_solution = sol
-            accepted_ids.append(ent.order.order_id)
-        else:
-            ent.retry_count += 1
-            ent.next_retry_at_s = session.current_time_s + session.time_to_wait_s
-            ent.reason_code = sol.unassigned[0].reason_code()
-            still_deferred_tail.append(ent)
+            new_cost = sum(float(r.route_cost) for r in sol.routes)
+            marginal_cost = new_cost - prev_cost
+            rev = ent.expected_revenue if ent.expected_revenue > 0 else max(float(ent.order.penalty_unserved) * 0.4, float(ent.order.weight_kg) * 0.5, 25.0)
+            loss_pct = 0.25 if ent.ttl_remaining <= 0 else (0.15 if ent.ttl_remaining == 1 else 0.0)
+            max_allowed = rev + min(rev * loss_pct, max_loss_cap)
 
-    # Round-Robin: các đơn chưa đến hạn giữ nguyên phía trước, đơn thử trượt đẩy xuống CUỐI!
-    session.deferred_queue = not_due + still_deferred_tail
+            if ent.ttl_remaining <= 1 or marginal_cost <= max_allowed + 1e-6:
+                session.cpp_routes = list(sol.routes)
+                session.last_solution = sol
+                accepted_ids.append(ent.order.order_id)
+                continue
+
+        ent.retry_count += 1
+        ent.ttl_remaining = max(0, ent.ttl_remaining - 1)
+        ent.next_retry_at_s = session.current_time_s + session.time_to_wait_s
+        if len(sol.unassigned) > 0:
+            ent.reason_code = sol.unassigned[0].reason_code()
+        still_deferred.append(ent)
+        session.deferred_queue.push(ent)
+
     return {
         "ok": True,
         "retried_count": len(due),
         "accepted_ids": accepted_ids,
-        "requeued_to_tail": [e.order.order_id for e in still_deferred_tail],
+        "requeued_to_tail": [e.order.order_id for e in still_deferred],
         "plan": _serialize_routes_and_summary(session, session.last_solution),
     }
 
@@ -743,36 +770,41 @@ def reoptimize_session(
     session.cpp_routes = list(sol.routes)
     session.last_solution = sol
 
-    # Cập nhật lại deferred_queue theo thứ tự cũ + đẩy các đơn vẫn chưa vào được xuống cuối
-    served_set = {s.order_idx for r in sol.routes for s in r.stops if s.is_pickup}
+    # Cập nhật lại BucketedDeferredQueue: xóa đơn đã được phục vụ, đẩy đơn mới rớt vào bucket TTL
+    served_oids = {
+        session.orders[s.order_idx].order_id
+        for r in sol.routes for s in r.stops if s.is_pickup
+    }
+    session.deferred_queue.remove_by_order_ids(served_oids)
     old_def_map = {e.order.order_id: e for e in session.deferred_queue}
     oid_to_order = {o.order_id: o for o in session.orders}
 
-    kept_def = []
-    tail_def = []
     for u in sol.unassigned:
         oid = u.order_id
         if oid in old_def_map:
+            session.deferred_queue.remove_by_order_ids({oid})
             ent = old_def_map[oid]
             ent.retry_count += 1
+            ent.ttl_remaining = max(0, ent.ttl_remaining - 1)
             ent.next_retry_at_s = session.current_time_s + session.time_to_wait_s
             ent.reason_code = u.reason_code()
-            tail_def.append(ent)
+            session.deferred_queue.push(ent)
         elif oid in oid_to_order:
-            tail_def.append(
+            ord_obj = oid_to_order[oid]
+            est_rev = max(float(ord_obj.penalty_unserved) * 0.4, float(ord_obj.weight_kg) * 0.5, 25.0)
+            session.deferred_queue.push(
                 DeferredOrderEntry(
-                    order=oid_to_order[oid],
+                    order=ord_obj,
                     reason_code=u.reason_code(),
                     detail=u.detail,
                     created_at_s=session.current_time_s,
                     next_retry_at_s=session.current_time_s + session.time_to_wait_s,
                     retry_count=1,
+                    ttl_remaining=4,
+                    max_ttl=5,
+                    expected_revenue=est_rev,
                 )
             )
-    for ent in session.deferred_queue:
-        if ent.order.order_id not in served_set and all(t.order.order_id != ent.order.order_id for t in tail_def):
-            kept_def.append(ent)
-    session.deferred_queue = kept_def + tail_def
 
     return _serialize_routes_and_summary(session, sol)
 
@@ -783,7 +815,7 @@ def end_of_day_rollover(
     session_manager: DispatchSessionManager,
 ) -> Dict[str, Any]:
     """Chốt cuối ngày: đưa toàn bộ đơn còn trong DEFERRED vào Công việc ngày mai."""
-    moved = session_manager.save_next_day_orders(session, session.deferred_queue)
+    moved = session_manager.save_next_day_orders(session, list(session.deferred_queue))
     session.deferred_queue.clear()
     return {
         "ok": True,
