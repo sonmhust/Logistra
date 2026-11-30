@@ -1,395 +1,462 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MyPDPTW — Fleet Dispatch &amp; Route Control Tower</title>
-  <meta name="description" content="MyPDPTW: Modern Logistics TMS for PDPTW Fleet Dispatch, Cargo Planning &amp; Route Optimization." />
+  <meta name="description"
+    content="MyPDPTW: Modern Logistics TMS for PDPTW Fleet Dispatch, Cargo Planning &amp; Route Optimization." />
 
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Urbanist:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Urbanist:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet" />
   <link rel="stylesheet" href="/app.css?v=en1" />
 </head>
+
 <body>
 
-<header id="topbar">
-  <div class="topbar-left">
-    <div class="brand-mini">
-      <div class="brand-badge">PD</div>
-      <span>MyPDPTW</span>
+  <header id="topbar">
+    <div class="topbar-left">
+      <div class="brand-mini">
+        <div class="brand-badge">PD</div>
+        <span>MyPDPTW</span>
+      </div>
+      <nav class="nav-pills" aria-label="Workspace">
+        <button class="nav-tab active" data-tab="fleet" id="tab-btn-fleet" type="button">Fleet Dispatch</button>
+        <button class="nav-tab" data-tab="routing" id="tab-btn-routing" type="button">Route Finder</button>
+      </nav>
     </div>
-    <nav class="nav-pills" aria-label="Workspace">
-      <button class="nav-tab active" data-tab="fleet" id="tab-btn-fleet" type="button">Fleet Dispatch</button>
-      <button class="nav-tab" data-tab="routing" id="tab-btn-routing" type="button">Route Finder</button>
-    </nav>
-  </div>
 
-  <div class="topbar-center" id="topbar-session-strip">
-    <span class="kpi-inline">Session <strong id="hdr-session">--</strong></span>
-    <span class="kpi-inline">Time <strong id="hdr-time">07:00</strong></span>
-    <span class="kpi-inline freeze">Freeze 30m <strong id="hdr-freeze">--</strong></span>
-    <span class="kpi-inline">Served <strong id="hdr-served" style="color:var(--ok);">0</strong>/<strong id="hdr-total">0</strong></span>
-    <span class="kpi-inline">Deferred <strong id="hdr-def" style="color:var(--warn);">0</strong></span>
-    <span class="kpi-inline">Rejected <strong id="hdr-rej" style="color:var(--err);">0</strong></span>
-    <span class="kpi-inline">Solve <strong id="hdr-solve">--</strong></span>
-  </div>
+    <div class="topbar-center" id="topbar-session-strip">
+      <span class="kpi-inline">Session <strong id="hdr-session">--</strong></span>
+      <span class="kpi-inline">Time <strong id="hdr-time">07:00</strong></span>
+      <span class="kpi-inline freeze">Freeze 30m <strong id="hdr-freeze">--</strong></span>
+      <span class="kpi-inline">Served <strong id="hdr-served" style="color:var(--ok);">0</strong>/<strong
+          id="hdr-total">0</strong></span>
+      <span class="kpi-inline">Deferred <strong id="hdr-def" style="color:var(--warn);">0</strong></span>
+      <span class="kpi-inline">Rejected <strong id="hdr-rej" style="color:var(--err);">0</strong></span>
+      <span class="kpi-inline">Solve <strong id="hdr-solve">--</strong></span>
+    </div>
 
-  <div class="topbar-right">
-    <button class="btn dark sm" id="btn-open-urgent-modal" type="button" disabled>+ Urgent Order</button>
-    <div class="dropdown" id="xlsx-dropdown">
-      <button class="btn sm" id="btn-xlsx-menu" type="button">Templates / Export &#9662;</button>
-      <div class="dropdown-menu" id="xlsx-menu">
-        <a class="dropdown-item" href="/vrp/templates/vehicle-types.xlsx" download="VehicleTypes_template.xlsx">
-          <span>Vehicle Types Template</span><span class="dropdown-tag">XLSX</span>
-        </a>
-        <a class="dropdown-item" href="/vrp/templates/orders.xlsx" download="Orders_6sheet_template.xlsx">
-          <span>Orders Sample (5 orders)</span><span class="dropdown-tag">XLSX</span>
-        </a>
-        <a class="dropdown-item" href="/vrp/templates/orders-stress.xlsx" download="Orders_120_stress_test.xlsx">
-          <span>Orders Stress Test (120 orders)</span><span class="dropdown-tag">STRESS</span>
-        </a>
-        <button class="dropdown-item" id="btn-export-backlog" type="button" disabled>
-          <span>Export Next-Day Backlog</span><span class="dropdown-tag">BACKLOG</span>
-        </button>
+    <div class="topbar-right">
+      <button class="btn dark sm" id="btn-open-urgent-modal" type="button" disabled>+ Urgent Order</button>
+      <div class="dropdown" id="xlsx-dropdown">
+        <button class="btn sm" id="btn-xlsx-menu" type="button">Templates / Export &#9662;</button>
+        <div class="dropdown-menu" id="xlsx-menu">
+          <a class="dropdown-item" href="/vrp/templates/vehicle-types.xlsx" download="VehicleTypes_template.xlsx">
+            <span>Vehicle Types Template</span><span class="dropdown-tag">XLSX</span>
+          </a>
+          <a class="dropdown-item" href="/vrp/templates/orders-stress.xlsx" download="Orders_200_stress_test.xlsx">
+            <span>Orders Stress Test (200 orders)</span><span class="dropdown-tag">STRESS</span>
+          </a>
+          <button class="dropdown-item" id="btn-export-backlog" type="button" disabled>
+            <span>Export Next-Day Backlog</span><span class="dropdown-tag">BACKLOG</span>
+          </button>
+        </div>
       </div>
     </div>
-  </div>
-</header>
+  </header>
 
-<div id="shell">
-  <!-- ══ TAB 1: FLEET DISPATCH ════════════════════════════════════════════ -->
-  <section id="view-fleet" class="view-pane active">
-    <div id="dispatch-scroll">
-      <!-- Control Ribbon -->
-      <div class="control-ribbon">
-        <div class="ribbon-group">
-          <input type="file" id="fleet-xlsx-file" accept=".xlsx" class="file-input-hidden" />
-          <label for="fleet-xlsx-file" class="upload-pill" title="Select Vehicle Types XLSX">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-            <span class="fname" id="fleet-file-name">Import Trucks</span>
-          </label>
-          <button class="btn sm" id="btn-upload-fleet-types" type="button">Load</button>
+  <div id="shell">
 
-          <input type="file" id="orders-xlsx-file" accept=".xlsx" class="file-input-hidden" />
-          <label for="orders-xlsx-file" class="upload-pill" title="Select Orders List (.xlsx)">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-            <span class="fname" id="orders-file-name">Orders List</span>
-          </label>
-
-          <label class="toggle-row" for="chk-use-catalog">
-            <span>Use Fleet Catalog</span>
-            <span class="toggle-switch">
-              <input type="checkbox" id="chk-use-catalog" checked />
-              <span class="toggle-track"><span class="toggle-thumb"></span></span>
-            </span>
-          </label>
-        </div>
-
-        <div class="ribbon-group">
-          <label style="font-size:12px;color:var(--text-2);">Time:
-            <input type="text" id="inp-current-time" value="07:00" class="input tabular" style="width:68px;margin-left:4px;" />
-          </label>
-          <label style="font-size:12px;color:var(--text-2);">Wait (m):
-            <input type="number" id="inp-wait-min" value="15" min="1" max="180" class="input tabular" style="width:60px;margin-left:4px;" />
-          </label>
-          <button class="btn primary sm" id="btn-run-plan" type="button">Run Planning</button>
-          <button class="btn sm" id="btn-retry-deferred" type="button" disabled>Retry Deferred</button>
-          <button class="btn sm" id="btn-reoptimize" type="button" disabled>Re-optimize (30m)</button>
-          <button class="btn danger sm" id="btn-end-of-day" type="button" disabled>End of Day</button>
-        </div>
-
-        <!-- Compact Fleet Chips with (i) info button -->
-        <div class="fleet-chips-bar" id="fleet-chips-bar">
-          <span style="font-size:12px;font-weight:700;color:var(--text-2);" id="fleet-cat-count">Fleet Types:</span>
-          <input type="text" id="fleet-search-q" class="input" placeholder="Filter vehicle type..." style="padding:4px 10px;width:140px;font-size:12px;" />
-          <div id="fleet-catalog-list" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;"></div>
-          <span class="badge badge-neutral tabular" id="fleet-active-count">0 active</span>
-        </div>
+  <!-- ══ PLANNING OVERLAY ════════════════════════════════════════════════ -->
+  <div id="planning-overlay" role="dialog" aria-modal="true" aria-label="Running planning solver" aria-live="polite">
+    <div class="planning-card">
+      <div class="planning-spinner" aria-hidden="true">
+        <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="24" cy="24" r="20" stroke="var(--border-strong)" stroke-width="4"/>
+          <path d="M44 24C44 13 35 4 24 4" stroke="var(--accent)" stroke-width="4" stroke-linecap="round"/>
+        </svg>
       </div>
+      <div class="planning-title">Running Planning Solver</div>
+      <div class="planning-phase" id="planning-phase-label">Initializing&hellip;</div>
+      <div class="planning-bar-wrap">
+        <div class="planning-bar-track">
+          <div class="planning-bar-fill" id="planning-bar-fill"></div>
+        </div>
+        <span class="planning-pct tabular" id="planning-pct">0%</span>
+      </div>
+      <div class="planning-eta tabular" id="planning-eta">Estimating&hellip;</div>
+    </div>
+  </div>
 
-      <!-- Truck&Co Hero Stage -->
-      <div class="truck-stage">
-        <div class="truck-visual-card">
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
-            <div>
-              <div style="font-size:12px;color:var(--text-2);font-weight:600;" id="stage-veh-sub">Upload an Orders List and run planning to inspect cargo &amp; routes</div>
-              <div style="font-size:20px;font-weight:800;letter-spacing:-0.02em;" id="stage-veh-title">Trucks &amp; Cargo Management</div>
-            </div>
-            <div class="truck-kpi-row">
-              <div>
-                <div class="big-kpi-lbl">Peak Weight</div>
-                <div class="big-kpi-val tabular"><span id="kpi-peak-kg">0 kg</span><span class="delta-pill green" id="kpi-load-pct">0%</span></div>
-              </div>
-              <div>
-                <div class="big-kpi-lbl">Assigned Orders</div>
-                <div class="big-kpi-val tabular"><span id="kpi-veh-orders">0</span><span class="delta-pill purple" id="kpi-veh-stops">0 stops</span></div>
-              </div>
-              <div>
-                <div class="big-kpi-lbl">Alerts / Deferred</div>
-                <div class="big-kpi-val tabular"><span id="kpi-veh-alerts">0</span><span class="delta-pill amber" id="kpi-veh-late">0m late</span></div>
-              </div>
-            </div>
+    <!-- ══ TAB 1: FLEET DISPATCH ════════════════════════════════════════════ -->
+    <section id="view-fleet" class="view-pane active">
+      <div id="dispatch-scroll">
+        <!-- Control Ribbon -->
+        <div class="control-ribbon">
+          <div class="ribbon-group">
+            <input type="file" id="fleet-xlsx-file" accept=".xlsx" class="file-input-hidden" />
+            <label for="fleet-xlsx-file" class="upload-pill" title="Select Vehicle Types XLSX">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="17 8 12 3 7 8" />
+                <line x1="12" y1="3" x2="12" y2="15" />
+              </svg>
+              <span class="fname" id="fleet-file-name">Import Trucks</span>
+            </label>
+            <button class="btn sm" id="btn-upload-fleet-types" type="button">Load</button>
+
+            <input type="file" id="orders-xlsx-file" accept=".xlsx" class="file-input-hidden" />
+            <label for="orders-xlsx-file" class="upload-pill" title="Select Orders List (.xlsx)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                <polyline points="14 2 14 8 20 8" />
+              </svg>
+              <span class="fname" id="orders-file-name">Orders List</span>
+            </label>
+
+            <label class="toggle-row" for="chk-use-catalog">
+              <span>Use Fleet Catalog</span>
+              <span class="toggle-switch">
+                <input type="checkbox" id="chk-use-catalog" checked />
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+              </span>
+            </label>
           </div>
 
-          <!-- Full Truck + Interactive Cargo Slots Inside Trailer -->
-          <div class="trailer-diagram">
-            <div class="truck-stage-inner">
-              <img src="/truck-full.png?v=en3" class="truck-full-img" alt="Truck and Trailer" />
-              <div class="cargo-trailer" id="cargo-trailer-grid">
-                <div style="grid-column:1/-1;text-align:center;color:var(--text-3);padding:24px 12px;font-size:12px;">
-                  No cargo loaded yet. Select an Orders List and click <strong>Run Planning</strong>.
+          <div class="ribbon-group">
+            <label style="font-size:12px;color:var(--text-2);">Time:
+              <input type="text" id="inp-current-time" value="07:00" class="input tabular"
+                style="width:68px;margin-left:4px;" />
+            </label>
+            <label style="font-size:12px;color:var(--text-2);">Wait (m):
+              <input type="number" id="inp-wait-min" value="15" min="1" max="180" class="input tabular"
+                style="width:60px;margin-left:4px;" />
+            </label>
+            <button class="btn primary sm" id="btn-run-plan" type="button">Run Planning</button>
+            <button class="btn sm" id="btn-retry-deferred" type="button" disabled>Retry Deferred</button>
+            <button class="btn sm" id="btn-reoptimize" type="button" disabled>Re-optimize (30m)</button>
+            <button class="btn danger sm" id="btn-end-of-day" type="button" disabled>End of Day</button>
+          </div>
+
+          <!-- Compact Fleet Chips with (i) info button -->
+          <div class="fleet-chips-bar" id="fleet-chips-bar">
+            <span style="font-size:12px;font-weight:700;color:var(--text-2);" id="fleet-cat-count">Fleet Types:</span>
+            <input type="text" id="fleet-search-q" class="input" placeholder="Filter vehicle type..."
+              style="padding:4px 10px;width:140px;font-size:12px;" />
+            <div id="fleet-catalog-list" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;"></div>
+            <span class="badge badge-neutral tabular" id="fleet-active-count">0 active</span>
+          </div>
+        </div>
+
+        <!-- Truck&Co Hero Stage -->
+        <div class="truck-stage">
+          <div class="truck-visual-card">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+              <div>
+                <div style="font-size:12px;color:var(--text-2);font-weight:600;" id="stage-veh-sub">Upload an Orders
+                  List and run planning to inspect cargo &amp; routes</div>
+                <div style="font-size:20px;font-weight:800;letter-spacing:-0.02em;" id="stage-veh-title">Trucks &amp;
+                  Cargo Management</div>
+              </div>
+              <div class="truck-kpi-row">
+                <div>
+                  <div class="big-kpi-lbl">Peak Weight</div>
+                  <div class="big-kpi-val tabular"><span id="kpi-peak-kg">0 kg</span><span class="delta-pill green"
+                      id="kpi-load-pct">0%</span></div>
+                </div>
+                <div>
+                  <div class="big-kpi-lbl">Assigned Orders</div>
+                  <div class="big-kpi-val tabular"><span id="kpi-veh-orders">0</span><span class="delta-pill purple"
+                      id="kpi-veh-stops">0 stops</span></div>
+                </div>
+                <div>
+                  <div class="big-kpi-lbl">Alerts / Deferred</div>
+                  <div class="big-kpi-val tabular"><span id="kpi-veh-alerts">0</span><span class="delta-pill amber"
+                      id="kpi-veh-late">0m late</span></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Full Truck + Interactive Cargo Slots Inside Trailer -->
+            <div class="trailer-diagram">
+              <div class="truck-stage-inner">
+                <img src="/truck-full.png?v=en3" class="truck-full-img" alt="Truck and Trailer" />
+                <div class="cargo-trailer" id="cargo-trailer-grid">
+                  <div style="grid-column:1/-1;text-align:center;color:var(--text-3);padding:24px 12px;font-size:12px;">
+                    No cargo loaded yet. Select an Orders List and click <strong>Run Planning</strong>.
+                  </div>
                 </div>
               </div>
             </div>
           </div>
+
+          <!-- Floating Load Planning Card -->
+          <div class="load-planning-card">
+            <div class="lp-head">
+              <div>
+                <div style="font-size:11.5px;color:var(--text-3);font-weight:600;" id="lp-sub">Route Inspector</div>
+                <div style="font-size:16px;font-weight:800;" id="lp-title">Load Planning</div>
+              </div>
+              <button class="btn dark sm" id="btn-open-map-popup" type="button" disabled>View Route Map</button>
+            </div>
+            <div class="lp-list" id="lp-stop-list">
+              <div style="padding:26px 12px;text-align:center;color:var(--text-3);font-size:12px;">
+                Pickup &amp; delivery sequence for the selected vehicle will appear here.
+              </div>
+            </div>
+            <div id="lp-order-detail"
+              style="display:none;padding:8px 10px;border-radius:10px;background:var(--accent-soft);font-size:11.5px;">
+            </div>
+          </div>
         </div>
 
-        <!-- Floating Load Planning Card -->
-        <div class="load-planning-card">
-          <div class="lp-head">
-            <div>
-              <div style="font-size:11.5px;color:var(--text-3);font-weight:600;" id="lp-sub">Route Inspector</div>
-              <div style="font-size:16px;font-weight:800;" id="lp-title">Load Planning</div>
+        <!-- Horizontal Vehicle Selector Strip -->
+        <div class="vehicle-strip" id="vehicle-strip"></div>
+
+        <!-- Bottom Gantt Chart + Operations Tabs -->
+        <div class="gantt-card">
+          <div class="gantt-header">
+            <div class="nav-pills">
+              <button class="nav-tab active" data-dock="gantt" type="button">Gantt Timeline</button>
+              <button class="nav-tab" data-dock="routes" type="button">Fleet Routes <span class="pill-cnt"
+                  id="cnt-routes">0</span></button>
+              <button class="nav-tab" data-dock="deferred" type="button">Deferred <span class="pill-cnt"
+                  id="cnt-deferred">0</span></button>
+              <button class="nav-tab" data-dock="backlog" type="button">Next-Day <span class="pill-cnt"
+                  id="cnt-backlog">0</span></button>
+              <button class="nav-tab" data-dock="rejected" type="button">Rejected <span class="pill-cnt"
+                  id="cnt-rejected">0</span></button>
             </div>
-            <button class="btn dark sm" id="btn-open-map-popup" type="button" disabled>View Route Map</button>
-          </div>
-          <div class="lp-list" id="lp-stop-list">
-            <div style="padding:26px 12px;text-align:center;color:var(--text-3);font-size:12px;">
-              Pickup &amp; delivery sequence for the selected vehicle will appear here.
+            <div class="ribbon-group">
+              <label style="font-size:11.5px;color:var(--text-2);display:inline-flex;align-items:center;gap:6px;"
+                id="gantt-zoom-wrap">
+                Zoom
+                <input type="range" id="gantt-zoom" min="100" max="220" value="100"
+                  style="width:90px;accent-color:var(--accent);" />
+              </label>
+              <input type="text" id="dock-filter-q" class="input" placeholder="Filter vehicle / order..."
+                style="padding:5px 10px;width:165px;font-size:12px;" />
             </div>
           </div>
-          <div id="lp-order-detail" style="display:none;padding:8px 10px;border-radius:10px;background:var(--accent-soft);font-size:11.5px;"></div>
+
+          <div id="dock-body">
+            <div style="padding:24px;text-align:center;color:var(--text-3);font-size:12.5px;">
+              No active plan. Select an Orders List and click <strong>Run Planning</strong>.
+            </div>
+          </div>
         </div>
       </div>
+    </section>
 
-      <!-- Horizontal Vehicle Selector Strip -->
-      <div class="vehicle-strip" id="vehicle-strip"></div>
-
-      <!-- Bottom Gantt Chart + Operations Tabs -->
-      <div class="gantt-card">
-        <div class="gantt-header">
-          <div class="nav-pills">
-            <button class="nav-tab active" data-dock="gantt" type="button">Gantt Timeline</button>
-            <button class="nav-tab" data-dock="routes" type="button">Fleet Routes <span class="pill-cnt" id="cnt-routes">0</span></button>
-            <button class="nav-tab" data-dock="deferred" type="button">Deferred <span class="pill-cnt" id="cnt-deferred">0</span></button>
-            <button class="nav-tab" data-dock="backlog" type="button">Next-Day <span class="pill-cnt" id="cnt-backlog">0</span></button>
-            <button class="nav-tab" data-dock="rejected" type="button">Rejected <span class="pill-cnt" id="cnt-rejected">0</span></button>
+    <!-- ══ TAB 2: ROUTE FINDER (Phase 1-5 preserved) ════════════════════════ -->
+    <section id="view-routing" class="view-pane">
+      <div id="app">
+        <div id="panel">
+          <div class="panel-header">
+            <div class="logo">
+              <div class="logo-icon">CH</div>
+              <div>
+                <div class="logo-text">MyPDPTW &mdash; Route Finder</div>
+                <div class="logo-sub">47.61N 122.33W &middot; C++ CCH Engine</div>
+              </div>
+            </div>
           </div>
-          <div class="ribbon-group">
-            <label style="font-size:11.5px;color:var(--text-2);display:inline-flex;align-items:center;gap:6px;" id="gantt-zoom-wrap">
-              Zoom
-              <input type="range" id="gantt-zoom" min="100" max="220" value="100" style="width:90px;accent-color:var(--accent);" />
-            </label>
-            <input type="text" id="dock-filter-q" class="input" placeholder="Filter vehicle / order..." style="padding:5px 10px;width:165px;font-size:12px;" />
+          <div class="panel-body">
+            <div>
+              <div class="section-label">Search Location (Washington)</div>
+              <div class="search-group">
+                <input id="poi-search" class="search-input" type="text" placeholder="Seattle, Pike Place, Bellevue..."
+                  autocomplete="off" />
+                <span class="search-icon">&#9906;</span>
+                <div class="suggestion-list" id="suggestion-list"></div>
+              </div>
+            </div>
+            <div>
+              <div class="section-label">Origin &amp; Destination</div>
+              <div style="display:flex;flex-direction:column;gap:8px;">
+                <div class="waypoint-row">
+                  <div class="waypoint-dot dot-a"></div>
+                  <div class="waypoint-info empty" id="wp-a-info">Click map to select Point A</div>
+                  <button class="clear-btn" id="btn-clear-a" title="Clear Point A">&#10005;</button>
+                </div>
+                <div class="waypoint-row">
+                  <div class="waypoint-dot dot-b"></div>
+                  <div class="waypoint-info empty" id="wp-b-info">Click map to select Point B</div>
+                  <button class="clear-btn" id="btn-clear-b" title="Clear Point B">&#10005;</button>
+                </div>
+              </div>
+            </div>
+            <div>
+              <div class="section-label">Vehicle</div>
+              <div class="mode-grid"><button class="mode-btn active" data-mode="1" id="mode-car" type="button">Car (CCH
+                  Network)</button></div>
+            </div>
+            <button id="btn-route" disabled type="button">Find Route</button>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button id="btn-compare" class="btn" disabled style="flex:1;" type="button">Compare Dry vs Rain</button>
+              <button id="btn-weather-layer" class="btn" type="button">Rain Grid</button>
+            </div>
+            <div id="result-card">
+              <div class="section-label" style="margin-top:6px;">Route Results</div>
+              <div class="result-row"><span class="result-key">Distance</span><span class="result-val green"
+                  id="res-dist">--</span></div>
+              <div class="result-row"><span class="result-key">Duration</span><span class="result-val accent"
+                  id="res-time">--</span></div>
+              <div class="result-row"><span class="result-key">Waypoints</span><span class="result-val"
+                  id="res-pts">--</span></div>
+              <div class="result-row"><span class="result-key">Query time</span><span class="result-val"
+                  id="res-qtime">--</span></div>
+              <div class="result-row"><span class="result-key">Snap A / B</span><span class="result-val" id="res-snap"
+                  style="font-size:11.5px;color:var(--text-2);">--</span></div>
+            </div>
+          </div>
+          <div id="status-bar">
+            <div class="status-dot" id="status-dot"></div><span id="status-text">Connecting to API...</span>
           </div>
         </div>
-
-        <div id="dock-body">
-          <div style="padding:24px;text-align:center;color:var(--text-3);font-size:12.5px;">
-            No active plan. Select an Orders List and click <strong>Run Planning</strong>.
+        <div id="map">
+          <div id="map-hint">Click map &middot; 1st = Point A &middot; 2nd = Point B</div>
+          <div id="mode-indicator">
+            <div class="mode-pill active-a" id="pill-a">Select Point A</div>
+            <div class="mode-pill" id="pill-b">Wait Point B</div>
           </div>
         </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ══ MODAL: VEHICLE SPECIFICATION PAGE ((i) Button) ════════════════════ -->
+  <div class="modal-backdrop" id="modal-vehicle-info" role="dialog" aria-modal="true" aria-labelledby="vinfo-title">
+    <div class="modal-card" style="max-width:540px;">
+      <div class="modal-head">
+        <div>
+          <div id="vinfo-title" style="font-weight:800;font-size:16px;">Vehicle Specifications</div>
+          <div id="vinfo-sub" style="font-size:12px;color:var(--text-2);">--</div>
+        </div>
+        <button class="btn sm" id="btn-close-vinfo" type="button">&#10005;</button>
+      </div>
+      <div class="modal-body" id="vinfo-body"></div>
+      <div class="modal-foot">
+        <button class="btn dark sm" id="btn-ok-vinfo" type="button">Close</button>
       </div>
     </div>
-  </section>
+  </div>
 
-  <!-- ══ TAB 2: ROUTE FINDER (Phase 1-5 preserved) ════════════════════════ -->
-  <section id="view-routing" class="view-pane">
-    <div id="app">
-      <div id="panel">
-        <div class="panel-header">
-          <div class="logo">
-            <div class="logo-icon">CH</div>
-            <div>
-              <div class="logo-text">MyPDPTW &mdash; Route Finder</div>
-              <div class="logo-sub">47.61N 122.33W &middot; C++ CCH Engine</div>
-            </div>
+  <!-- ══ POPUP MODAL: FLEET ROUTE MAP (Opens ONLY on vehicle click) ═════════ -->
+  <div class="modal-backdrop" id="modal-fleet-map" role="dialog" aria-modal="true" aria-labelledby="map-modal-title">
+    <div class="modal-card map-modal">
+      <div class="modal-head">
+        <div>
+          <div id="map-modal-title" style="font-weight:800;font-size:15px;">Vehicle Route Map</div>
+          <div class="tabular" id="map-modal-sub" style="font-size:12px;color:var(--text-2);">--</div>
+        </div>
+        <div class="ribbon-group">
+          <button class="btn sm" id="btn-map-mode-all" type="button">All Fleet</button>
+          <button class="btn sm" id="btn-map-fit" type="button">Fit Bounds</button>
+          <button class="btn sm" id="btn-close-map-modal" type="button">&#10005; Close Map</button>
+        </div>
+      </div>
+      <div class="map-popup-grid">
+        <div id="fleet-map"></div>
+        <div class="popup-timeline" id="popup-timeline"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══ MODAL: URGENT ORDER INSERTION ══════════════════════════════════════ -->
+  <div class="modal-backdrop" id="modal-urgent-order" role="dialog" aria-modal="true" aria-labelledby="modal-ao-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <div id="modal-ao-title" style="font-weight:700;font-size:15px;">Insert Urgent Order (PDPTW Fast Insertion)
+          </div>
+          <div style="font-size:12px;color:var(--text-2);">2-Stage WA Verify &rarr; Expand CCH Matrix &rarr; Preserve
+            30m Freeze</div>
+        </div>
+        <button class="btn sm" id="btn-close-urgent-modal" type="button">&#10005;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label" for="ao-id">Order ID</label>
+            <input type="text" id="ao-id" class="input tabular" placeholder="e.g. ORD_URG_01" style="width:100%;" />
+          </div>
+          <div>
+            <label class="field-label" for="ao-features">Required Vehicle Features (optional)</label>
+            <input type="text" id="ao-features" class="input" placeholder="e.g. reefer, liftgate, hazmat"
+              style="width:100%;" />
           </div>
         </div>
-        <div class="panel-body">
-          <div>
-            <div class="section-label">Search Location (Washington)</div>
+        <div class="form-grid-2">
+          <div class="form-group-box">
+            <div style="font-size:12.5px;font-weight:700;color:var(--pickup);">Pickup</div>
             <div class="search-group">
-              <input id="poi-search" class="search-input" type="text" placeholder="Seattle, Pike Place, Bellevue..." autocomplete="off" />
-              <span class="search-icon">&#9906;</span>
-              <div class="suggestion-list" id="suggestion-list"></div>
+              <label class="field-label" for="ao-pickup">Address / Location Book</label>
+              <input type="text" id="ao-pickup" class="input" placeholder="Search Location Book or type US address..."
+                autocomplete="off" style="width:100%;" />
+              <div class="suggestion-list" id="ao-pickup-sug"></div>
+            </div>
+            <div>
+              <label class="field-label" for="ao-tw-p">Pickup Time Window (HH:MM-HH:MM)</label>
+              <input type="text" id="ao-tw-p" value="08:00-18:00" class="input tabular" style="width:100%;" />
             </div>
           </div>
-          <div>
-            <div class="section-label">Origin &amp; Destination</div>
-            <div style="display:flex;flex-direction:column;gap:8px;">
-              <div class="waypoint-row">
-                <div class="waypoint-dot dot-a"></div>
-                <div class="waypoint-info empty" id="wp-a-info">Click map to select Point A</div>
-                <button class="clear-btn" id="btn-clear-a" title="Clear Point A">&#10005;</button>
-              </div>
-              <div class="waypoint-row">
-                <div class="waypoint-dot dot-b"></div>
-                <div class="waypoint-info empty" id="wp-b-info">Click map to select Point B</div>
-                <button class="clear-btn" id="btn-clear-b" title="Clear Point B">&#10005;</button>
-              </div>
+          <div class="form-group-box">
+            <div style="font-size:12.5px;font-weight:700;color:var(--delivery);">Delivery</div>
+            <div class="search-group">
+              <label class="field-label" for="ao-delivery">Address / Location Book</label>
+              <input type="text" id="ao-delivery" class="input" placeholder="Search Location Book or type US address..."
+                autocomplete="off" style="width:100%;" />
+              <div class="suggestion-list" id="ao-delivery-sug"></div>
+            </div>
+            <div>
+              <label class="field-label" for="ao-tw-d">Delivery Time Window (HH:MM-HH:MM)</label>
+              <input type="text" id="ao-tw-d" value="08:00-20:00" class="input tabular" style="width:100%;" />
             </div>
           </div>
-          <div>
-            <div class="section-label">Vehicle</div>
-            <div class="mode-grid"><button class="mode-btn active" data-mode="1" id="mode-car" type="button">Car (CCH Network)</button></div>
-          </div>
-          <button id="btn-route" disabled type="button">Find Route</button>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <button id="btn-compare" class="btn" disabled style="flex:1;" type="button">Compare Dry vs Rain</button>
-            <button id="btn-weather-layer" class="btn" type="button">Rain Grid</button>
-          </div>
-          <div id="result-card">
-            <div class="section-label" style="margin-top:6px;">Route Results</div>
-            <div class="result-row"><span class="result-key">Distance</span><span class="result-val green" id="res-dist">--</span></div>
-            <div class="result-row"><span class="result-key">Duration</span><span class="result-val accent" id="res-time">--</span></div>
-            <div class="result-row"><span class="result-key">Waypoints</span><span class="result-val" id="res-pts">--</span></div>
-            <div class="result-row"><span class="result-key">Query time</span><span class="result-val" id="res-qtime">--</span></div>
-            <div class="result-row"><span class="result-key">Snap A / B</span><span class="result-val" id="res-snap" style="font-size:11.5px;color:var(--text-2);">--</span></div>
-          </div>
         </div>
-        <div id="status-bar"><div class="status-dot" id="status-dot"></div><span id="status-text">Connecting to API...</span></div>
-      </div>
-      <div id="map">
-        <div id="map-hint">Click map &middot; 1st = Point A &middot; 2nd = Point B</div>
-        <div id="mode-indicator">
-          <div class="mode-pill active-a" id="pill-a">Select Point A</div>
-          <div class="mode-pill" id="pill-b">Wait Point B</div>
+        <div class="form-grid-3">
+          <div><label class="field-label" for="ao-weight">Weight (kg)</label><input type="number" id="ao-weight"
+              value="120" min="0" step="10" class="input tabular" style="width:100%;" /></div>
+          <div><label class="field-label" for="ao-vol">Volume (m&sup3;)</label><input type="number" id="ao-vol"
+              value="1.0" min="0" step="0.1" class="input tabular" style="width:100%;" /></div>
+          <div><label class="field-label" for="ao-pallets">Pallets</label><input type="number" id="ao-pallets" value="1"
+              min="0" step="1" class="input tabular" style="width:100%;" /></div>
+        </div>
+        <div id="add-order-feedback"
+          style="font-size:12px;padding:10px 12px;border-radius:10px;background:var(--bg-subtle);color:var(--text-2);">
+          Enter US addresses (or pick from Location Book), click "Verify Address" or insert immediately.
         </div>
       </div>
-    </div>
-  </section>
-</div>
-
-<!-- ══ MODAL: VEHICLE SPECIFICATION PAGE ((i) Button) ════════════════════ -->
-<div class="modal-backdrop" id="modal-vehicle-info" role="dialog" aria-modal="true" aria-labelledby="vinfo-title">
-  <div class="modal-card" style="max-width:540px;">
-    <div class="modal-head">
-      <div>
-        <div id="vinfo-title" style="font-weight:800;font-size:16px;">Vehicle Specifications</div>
-        <div id="vinfo-sub" style="font-size:12px;color:var(--text-2);">--</div>
+      <div class="modal-foot">
+        <button class="btn sm" id="btn-cancel-urgent" type="button">Cancel</button>
+        <button class="btn sm" id="btn-verify-addr" type="button">Verify Address</button>
+        <button class="btn dark sm" id="btn-add-order" type="button" disabled>Insert Order Now</button>
       </div>
-      <button class="btn sm" id="btn-close-vinfo" type="button">&#10005;</button>
-    </div>
-    <div class="modal-body" id="vinfo-body"></div>
-    <div class="modal-foot">
-      <button class="btn dark sm" id="btn-ok-vinfo" type="button">Close</button>
     </div>
   </div>
-</div>
 
-<!-- ══ POPUP MODAL: FLEET ROUTE MAP (Opens ONLY on vehicle click) ═════════ -->
-<div class="modal-backdrop" id="modal-fleet-map" role="dialog" aria-modal="true" aria-labelledby="map-modal-title">
-  <div class="modal-card map-modal">
-    <div class="modal-head">
-      <div>
-        <div id="map-modal-title" style="font-weight:800;font-size:15px;">Vehicle Route Map</div>
-        <div class="tabular" id="map-modal-sub" style="font-size:12px;color:var(--text-2);">--</div>
+  <!-- ══ MODAL: END OF DAY CONFIRMATION ═════════════════════════════════════ -->
+  <div class="modal-backdrop" id="modal-eod" role="dialog" aria-modal="true" aria-labelledby="modal-eod-title">
+    <div class="modal-card" style="max-width:460px;">
+      <div class="modal-head">
+        <div id="modal-eod-title" style="font-weight:700;font-size:15px;">Confirm End of Day</div>
+        <button class="btn sm" id="btn-close-eod" type="button">&#10005;</button>
       </div>
-      <div class="ribbon-group">
-        <button class="btn sm" id="btn-map-mode-all" type="button">All Fleet</button>
-        <button class="btn sm" id="btn-map-fit" type="button">Fit Bounds</button>
-        <button class="btn sm" id="btn-close-map-modal" type="button">&#10005; Close Map</button>
+      <div class="modal-body">
+        <p style="color:var(--text-2);line-height:1.55;">
+          This will move all remaining <strong style="color:var(--warn);">DEFERRED</strong> orders into the
+          <strong>Next-Day Backlog</strong> and persist them for tomorrow's XLSX export.
+        </p>
+        <p class="tabular" id="eod-summary-text" style="font-size:12px;font-weight:700;color:var(--text-1);"></p>
       </div>
-    </div>
-    <div class="map-popup-grid">
-      <div id="fleet-map"></div>
-      <div class="popup-timeline" id="popup-timeline"></div>
+      <div class="modal-foot">
+        <button class="btn sm" id="btn-cancel-eod" type="button">Cancel</button>
+        <button class="btn danger sm" id="btn-confirm-eod" type="button">Confirm End of Day</button>
+      </div>
     </div>
   </div>
-</div>
 
-<!-- ══ MODAL: URGENT ORDER INSERTION ══════════════════════════════════════ -->
-<div class="modal-backdrop" id="modal-urgent-order" role="dialog" aria-modal="true" aria-labelledby="modal-ao-title">
-  <div class="modal-card">
-    <div class="modal-head">
-      <div>
-        <div id="modal-ao-title" style="font-weight:700;font-size:15px;">Insert Urgent Order (PDPTW Fast Insertion)</div>
-        <div style="font-size:12px;color:var(--text-2);">2-Stage WA Verify &rarr; Expand CCH Matrix &rarr; Preserve 30m Freeze</div>
-      </div>
-      <button class="btn sm" id="btn-close-urgent-modal" type="button">&#10005;</button>
-    </div>
-    <div class="modal-body">
-      <div class="form-grid-2">
-        <div>
-          <label class="field-label" for="ao-id">Order ID</label>
-          <input type="text" id="ao-id" class="input tabular" placeholder="e.g. ORD_URG_01" style="width:100%;" />
-        </div>
-        <div>
-          <label class="field-label" for="ao-features">Required Vehicle Features (optional)</label>
-          <input type="text" id="ao-features" class="input" placeholder="e.g. reefer, liftgate, hazmat" style="width:100%;" />
-        </div>
-      </div>
-      <div class="form-grid-2">
-        <div class="form-group-box">
-          <div style="font-size:12.5px;font-weight:700;color:var(--pickup);">Pickup</div>
-          <div class="search-group">
-            <label class="field-label" for="ao-pickup">Address / Location Book</label>
-            <input type="text" id="ao-pickup" class="input" placeholder="Search Location Book or type US address..." autocomplete="off" style="width:100%;" />
-            <div class="suggestion-list" id="ao-pickup-sug"></div>
-          </div>
-          <div>
-            <label class="field-label" for="ao-tw-p">Pickup Time Window (HH:MM-HH:MM)</label>
-            <input type="text" id="ao-tw-p" value="08:00-18:00" class="input tabular" style="width:100%;" />
-          </div>
-        </div>
-        <div class="form-group-box">
-          <div style="font-size:12.5px;font-weight:700;color:var(--delivery);">Delivery</div>
-          <div class="search-group">
-            <label class="field-label" for="ao-delivery">Address / Location Book</label>
-            <input type="text" id="ao-delivery" class="input" placeholder="Search Location Book or type US address..." autocomplete="off" style="width:100%;" />
-            <div class="suggestion-list" id="ao-delivery-sug"></div>
-          </div>
-          <div>
-            <label class="field-label" for="ao-tw-d">Delivery Time Window (HH:MM-HH:MM)</label>
-            <input type="text" id="ao-tw-d" value="08:00-20:00" class="input tabular" style="width:100%;" />
-          </div>
-        </div>
-      </div>
-      <div class="form-grid-3">
-        <div><label class="field-label" for="ao-weight">Weight (kg)</label><input type="number" id="ao-weight" value="120" min="0" step="10" class="input tabular" style="width:100%;" /></div>
-        <div><label class="field-label" for="ao-vol">Volume (m&sup3;)</label><input type="number" id="ao-vol" value="1.0" min="0" step="0.1" class="input tabular" style="width:100%;" /></div>
-        <div><label class="field-label" for="ao-pallets">Pallets</label><input type="number" id="ao-pallets" value="1" min="0" step="1" class="input tabular" style="width:100%;" /></div>
-      </div>
-      <div id="add-order-feedback" style="font-size:12px;padding:10px 12px;border-radius:10px;background:var(--bg-subtle);color:var(--text-2);">
-        Enter US addresses (or pick from Location Book), click "Verify Address" or insert immediately.
-      </div>
-    </div>
-    <div class="modal-foot">
-      <button class="btn sm" id="btn-cancel-urgent" type="button">Cancel</button>
-      <button class="btn sm" id="btn-verify-addr" type="button">Verify Address</button>
-      <button class="btn dark sm" id="btn-add-order" type="button" disabled>Insert Order Now</button>
-    </div>
-  </div>
-</div>
+  <div id="toast"></div>
 
-<!-- ══ MODAL: END OF DAY CONFIRMATION ═════════════════════════════════════ -->
-<div class="modal-backdrop" id="modal-eod" role="dialog" aria-modal="true" aria-labelledby="modal-eod-title">
-  <div class="modal-card" style="max-width:460px;">
-    <div class="modal-head">
-      <div id="modal-eod-title" style="font-weight:700;font-size:15px;">Confirm End of Day</div>
-      <button class="btn sm" id="btn-close-eod" type="button">&#10005;</button>
-    </div>
-    <div class="modal-body">
-      <p style="color:var(--text-2);line-height:1.55;">
-        This will move all remaining <strong style="color:var(--warn);">DEFERRED</strong> orders into the
-        <strong>Next-Day Backlog</strong> and persist them for tomorrow's XLSX export.
-      </p>
-      <p class="tabular" id="eod-summary-text" style="font-size:12px;font-weight:700;color:var(--text-1);"></p>
-    </div>
-    <div class="modal-foot">
-      <button class="btn sm" id="btn-cancel-eod" type="button">Cancel</button>
-      <button class="btn danger sm" id="btn-confirm-eod" type="button">Confirm End of Day</button>
-    </div>
-  </div>
-</div>
-
-<div id="toast"></div>
-
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="/pdptw_helpers.js?v=en1"></script>
-<script src="/app.js?v=en1"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="/pdptw_helpers.js?v=en1"></script>
+  <script src="/app.js?v=en1"></script>
 </body>
+
 </html>

@@ -201,12 +201,107 @@
       .catch(function (err) { showToast('Import failed: ' + err.message, true); });
   });
 
+  // ── Planning Overlay ────────────────────────────────────────────────────
+  var _planOverlayTimer = null;
+  var _planOverlayStart = 0;
+  var _planOverlayEstMs = 5000; // default estimate
+
+  // Phase definitions: [label, startPct, endPct, durationRatio]
+  var PLAN_PHASES = [
+    { label: 'Parsing XLSX & validating orders…',      pct: 0  },
+    { label: 'Geocoding & verifying locations…',       pct: 10 },
+    { label: 'Building CCH distance matrix…',          pct: 25 },
+    { label: 'Running ALNS heuristic solver…',         pct: 42 },
+    { label: 'Optimizing routes (PDPTW)…',             pct: 65 },
+    { label: 'Applying 30-minute freeze window…',      pct: 84 },
+    { label: 'Finalizing & packaging results…',        pct: 93 }
+  ];
+
+  function showPlanningOverlay(estimatedMs) {
+    _planOverlayStart = performance.now();
+    _planOverlayEstMs = estimatedMs || 5000;
+
+    var overlay = document.getElementById('planning-overlay');
+    var fill    = document.getElementById('planning-bar-fill');
+    var pctEl   = document.getElementById('planning-pct');
+    var phaseEl = document.getElementById('planning-phase-label');
+    var etaEl   = document.getElementById('planning-eta');
+
+    overlay.classList.add('active');
+    fill.style.width = '0%';
+    pctEl.textContent = '0%';
+    etaEl.textContent = 'Estimating\u2026';
+    phaseEl.textContent = PLAN_PHASES[0].label;
+
+    // Animate progress based on elapsed / estimated time
+    // We use a smooth eased curve that never actually reaches 100% (capped at 96%)
+    // so the bar only completes when the response arrives.
+    _planOverlayTimer = setInterval(function () {
+      var elapsed = performance.now() - _planOverlayStart;
+      var ratio   = Math.min(elapsed / _planOverlayEstMs, 1.0);
+      // ease-out: fast start, slow end
+      var eased   = 1 - Math.pow(1 - ratio, 2.6);
+      var displayPct = Math.min(Math.round(eased * 96), 96);
+
+      // Pick the current phase label
+      var phase = PLAN_PHASES[0];
+      for (var i = PLAN_PHASES.length - 1; i >= 0; i--) {
+        if (displayPct >= PLAN_PHASES[i].pct) { phase = PLAN_PHASES[i]; break; }
+      }
+
+      fill.style.width = displayPct + '%';
+      pctEl.textContent = displayPct + '%';
+      phaseEl.textContent = phase.label;
+
+      var remainMs = Math.max(0, _planOverlayEstMs - elapsed);
+      if (remainMs < 1000) {
+        etaEl.textContent = 'Almost done\u2026';
+      } else {
+        etaEl.textContent = 'Est. ' + Math.ceil(remainMs / 1000) + 's remaining';
+      }
+    }, 120);
+  }
+
+  function completePlanningOverlay(callback) {
+    clearInterval(_planOverlayTimer);
+    var fill  = document.getElementById('planning-bar-fill');
+    var pctEl = document.getElementById('planning-pct');
+    var phaseEl = document.getElementById('planning-phase-label');
+    var etaEl = document.getElementById('planning-eta');
+
+    // Snap to 100%
+    fill.style.width = '100%';
+    pctEl.textContent = '100%';
+    phaseEl.textContent = 'Complete!';
+    etaEl.textContent = '';
+
+    setTimeout(function () {
+      document.getElementById('planning-overlay').classList.remove('active');
+      if (callback) callback();
+    }, 420);
+  }
+
+  function hidePlanningOverlay() {
+    clearInterval(_planOverlayTimer);
+    document.getElementById('planning-overlay').classList.remove('active');
+  }
+
+  // Estimate based on file size (rough heuristic: ~25ms per KB, min 2s, max 25s)
+  function estimatePlanMs(fileBytes) {
+    var kb = fileBytes / 1024;
+    return Math.min(Math.max(kb * 25, 2000), 25000);
+  }
+
   // ── Planning Execution ──────────────────────────────────────────────────
   document.getElementById('btn-run-plan').addEventListener('click', function () {
     var f = document.getElementById('orders-xlsx-file').files[0];
     if (!f) { showToast('Please select an Orders List (.xlsx) file first.', true); return; }
     var btn = this;
-    btn.disabled = true; btn.textContent = 'Solving...';
+    btn.disabled = true; btn.textContent = 'Solving…';
+
+    var estMs = estimatePlanMs(f.size);
+    showPlanningOverlay(estMs);
+
     var fd = new FormData();
     fd.append('file', f);
     fd.append('use_catalog_fleet', document.getElementById('chk-use-catalog').checked ? 'true' : 'false');
@@ -220,18 +315,23 @@
         if (data.ok === false) {
           throw new Error((data.issues && data.issues[0]) ? data.issues[0].message : 'Invalid XLSX');
         }
-        state.sessionId = data.session_id;
-        state.geoCache = {};
-        state.selectedVehicleId = (data.routes && data.routes[0]) ? data.routes[0].vehicle_id : null;
-        state.selectedOrderId = null;
+        completePlanningOverlay(function () {
+          state.sessionId = data.session_id;
+          state.geoCache = {};
+          state.selectedVehicleId = (data.routes && data.routes[0]) ? data.routes[0].vehicle_id : null;
+          state.selectedOrderId = null;
 
-        ['btn-retry-deferred', 'btn-reoptimize', 'btn-end-of-day', 'btn-open-urgent-modal', 'btn-add-order', 'btn-export-backlog', 'btn-open-map-popup'].forEach(function (id) {
-          document.getElementById(id).disabled = false;
+          ['btn-retry-deferred', 'btn-reoptimize', 'btn-end-of-day', 'btn-open-urgent-modal', 'btn-add-order', 'btn-export-backlog', 'btn-open-map-popup'].forEach(function (id) {
+            document.getElementById(id).disabled = false;
+          });
+          applyPlanUpdate(data);
+          showToast('Planned ' + data.summary.served_orders + '/' + data.summary.total_orders + ' orders in ' + data.solve_ms + ' ms.');
         });
-        applyPlanUpdate(data);
-        showToast('Planned ' + data.summary.served_orders + '/' + data.summary.total_orders + ' orders in ' + data.solve_ms + ' ms.');
       })
-      .catch(function (err) { showToast('Planning error: ' + err.message, true); })
+      .catch(function (err) {
+        hidePlanningOverlay();
+        showToast('Planning error: ' + err.message, true);
+      })
       .finally(function () { btn.disabled = false; btn.textContent = 'Run Planning'; });
   });
 
@@ -425,7 +525,10 @@
             '<button type="button" class="gantt-collapse-btn" data-vid="' + H.escapeHtml(rt.vehicle_id) + '" title="' + (isCollapsed ? 'Expand swimlanes' : 'Collapse swimlanes') + '">' + (isCollapsed ? '&#9656;' : '&#9662;') + '</button>' +
             '<span class="tabular gantt-veh-open" data-vid="' + H.escapeHtml(rt.vehicle_id) + '" style="cursor:pointer;overflow:hidden;text-overflow:ellipsis;">' + H.escapeHtml(rt.vehicle_id) + '</span>' +
             '</div>' +
-            '<span class="badge badge-neutral tabular">' + H.countRouteOrders(rt) + (packed.lane_count > 1 ? ' · ' + packed.lane_count + 'L' : '') + '</span>' +
+            '<span class="badge badge-neutral tabular gantt-badge">' +
+            '<span>' + H.countRouteOrders(rt) + ' orders</span>' +
+            (packed.lane_count > 1 ? '<span>' + packed.lane_count + ' lanes</span>' : '') +
+            '</span>' +
             '</div>' +
             '<div class="gantt-track" style="height:' + trackH + 'px;">' +
             '<div class="gantt-freeze-zone" style="left:' + nowPct + '%;width:' + Math.max(0, frzPct - nowPct) + '%;"></div>' +

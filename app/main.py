@@ -934,17 +934,17 @@ def download_orders_template():
     )
 
 
-@app.get("/vrp/templates/orders-stress.xlsx", summary="Tải file XLSX mẫu Phức tạp 120 đơn (Multi-Vehicle Stress Test)")
+@app.get("/vrp/templates/orders-stress.xlsx", summary="Tải file XLSX mẫu Phức tạp 200 đơn (Multi-Vehicle Stress Test)")
 def download_orders_stress_template():
-    sample_path = os.path.join(os.path.dirname(__file__), "vrp", "fixtures", "wa_stress_120_orders.xlsx")
+    sample_path = os.path.join(os.path.dirname(__file__), "vrp", "fixtures", "wa_stress_200_orders.xlsx")
     if not os.path.isfile(sample_path):
-        raise HTTPException(status_code=404, detail="Không tìm thấy file mẫu wa_stress_120_orders.xlsx.")
+        raise HTTPException(status_code=404, detail="Không tìm thấy file mẫu wa_stress_200_orders.xlsx.")
     with open(sample_path, "rb") as f:
         data = f.read()
     return Response(
         content=data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="Orders_120_stress_test.xlsx"'},
+        headers={"Content-Disposition": 'attachment; filename="Orders_200_stress_test.xlsx"'},
     )
 
 
