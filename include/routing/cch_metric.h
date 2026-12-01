@@ -51,6 +51,9 @@ void loadRespectingMetric(
 // - level[x] >= level_threshold: giao N_d(x) ∩ N_d(y) on-the-fly
 void customizeBasic(const CCHTopology& topo, CCHMetric& metric);
 
+// Tạo trước (và cache) lịch trình theo DAG level trên CCHTopology bất biến.
+void ensureCCHLevelSchedule(const CCHTopology& topo);
+
 // Phiên bản song song theo từng DAG level (Section 7.4, 1402.0402v5):
 // Các cung cùng level[x] hoàn toàn độc lập, không cần lock hay atomic.
 // num_threads = 0 -> tự động dùng hardware_concurrency().

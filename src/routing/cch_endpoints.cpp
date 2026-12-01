@@ -331,6 +331,7 @@ bool loadCCHContext(CCHEngineContext& ctx,
     ctx.store.publish(std::move(snap));
 
     clearCCHSnapCache();
+    ensureCCHLevelSchedule(*topo);
 
     // Nạp hoặc tính Iterative Tarjan Largest SCC cho MODE_CAR rồi cache ra scc_mask.bin
     std::string mask_path = "scc_mask.bin";
