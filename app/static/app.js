@@ -360,10 +360,15 @@
 
   function setRouteSidebarOpen(open) {
     var sb = document.getElementById('load-planning-sidebar');
+    var bd = document.getElementById('route-overlay-backdrop');
     var btn = document.getElementById('btn-toggle-route-sidebar');
     if (!sb) return;
     sb.classList.toggle('open', !!open);
     sb.setAttribute('aria-hidden', open ? 'false' : 'true');
+    if (bd) {
+      bd.classList.toggle('open', !!open);
+      bd.setAttribute('aria-hidden', open ? 'false' : 'true');
+    }
     if (btn) btn.textContent = open ? 'Hide Route' : 'Show Route';
   }
   document.getElementById('btn-toggle-route-sidebar').addEventListener('click', function () {
@@ -372,6 +377,16 @@
   });
   document.getElementById('btn-close-route-sidebar').addEventListener('click', function () {
     setRouteSidebarOpen(false);
+  });
+  var routeBackdrop = document.getElementById('route-overlay-backdrop');
+  if (routeBackdrop) {
+    routeBackdrop.addEventListener('click', function () { setRouteSidebarOpen(false); });
+  }
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      var sb = document.getElementById('load-planning-sidebar');
+      if (sb && sb.classList.contains('open')) setRouteSidebarOpen(false);
+    }
   });
 
   // Estimate based on file size (rough heuristic: ~25ms per KB, min 2s, max 25s)

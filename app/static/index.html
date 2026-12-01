@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Urbanist:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/app.css?v=en13" />
+  <link rel="stylesheet" href="/app.css?v=en14" />
 </head>
 
 <body>
@@ -199,7 +199,7 @@
                   <div class="big-kpi-val tabular"><span id="kpi-veh-alerts">0</span><span class="delta-pill amber"
                       id="kpi-veh-late">0m late</span></div>
                 </div>
-                <button class="btn dark sm" id="btn-toggle-route-sidebar" type="button" disabled>Show Route</button>
+                <button class="btn dark sm btn-route-toggle" id="btn-toggle-route-sidebar" type="button" disabled>Show Route</button>
               </div>
             </div>
 
@@ -215,28 +215,6 @@
               </div>
             </div>
           </div>
-
-          <!-- Glassmorphic Slide-out Load Planning Sidebar -->
-          <aside class="load-planning-card load-planning-sidebar" id="load-planning-sidebar" aria-hidden="true">
-            <div class="lp-head">
-              <div>
-                <div style="font-size:11px;color:var(--text-3);font-weight:600;" id="lp-sub">Route Inspector</div>
-                <div style="font-size:16px;font-weight:700;letter-spacing:-0.01em;" id="lp-title">Load Planning</div>
-              </div>
-              <div style="display:flex;align-items:center;gap:6px;">
-                <button class="btn dark sm" id="btn-open-map-popup" type="button" disabled>View Map</button>
-                <button class="btn sm" id="btn-close-route-sidebar" type="button" title="Hide route sidebar" style="padding:5px 9px;">&#10005;</button>
-              </div>
-            </div>
-            <div class="lp-list" id="lp-stop-list">
-              <div style="padding:26px 12px;text-align:center;color:var(--text-3);font-size:12px;">
-                Pickup &amp; delivery sequence for the selected vehicle will appear here.
-              </div>
-            </div>
-            <div id="lp-order-detail"
-              style="display:none;padding:8px 10px;border-radius:10px;background:var(--accent-soft);font-size:11.5px;">
-            </div>
-          </aside>
         </div>
 
         <!-- Horizontal Vehicle Selector Strip -->
@@ -410,12 +388,35 @@
     </div>
   </div>
 
+  <!-- ══ OVERLAY DRAWER: LOAD PLANNING ROUTE INSPECTOR ═════════════════════ -->
+  <div class="route-overlay-backdrop" id="route-overlay-backdrop" aria-hidden="true"></div>
+  <aside class="load-planning-card load-planning-sidebar" id="load-planning-sidebar" aria-hidden="true">
+    <div class="lp-head">
+      <div>
+        <div style="font-size:11px;color:var(--text-3);font-weight:600;" id="lp-sub">Route Inspector</div>
+        <div style="font-size:16px;font-weight:700;letter-spacing:-0.01em;" id="lp-title">Load Planning</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button class="btn dark sm" id="btn-open-map-popup" type="button" disabled>View Map</button>
+        <button class="btn sm" id="btn-close-route-sidebar" type="button" title="Hide route overlay" style="padding:5px 9px;">&#10005;</button>
+      </div>
+    </div>
+    <div class="lp-list" id="lp-stop-list">
+      <div style="padding:26px 12px;text-align:center;color:var(--text-3);font-size:12px;">
+        Pickup &amp; delivery sequence for the selected vehicle will appear here.
+      </div>
+    </div>
+    <div id="lp-order-detail"
+      style="display:none;padding:8px 10px;border-radius:10px;background:var(--accent-soft);font-size:11.5px;">
+    </div>
+  </aside>
+
   <div id="toast"></div>
   <div id="info-popover" class="info-popover" role="tooltip"></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="/pdptw_helpers.js?v=en2"></script>
-  <script src="/app.js?v=en17"></script>
+  <script src="/app.js?v=en18"></script>
 </body>
 
 </html>

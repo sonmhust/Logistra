@@ -245,6 +245,7 @@ html, body {
   max-width: 100%; min-width: 0;
 }
 .truck-kpi-row { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
+.btn-route-toggle { min-width: 102px; justify-content: center; }
 .big-kpi-lbl { font-size: 12px; color: var(--text-2); font-weight: 500; }
 .big-kpi-val { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; display: inline-flex; align-items: center; gap: 8px; }
 .delta-pill { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
@@ -287,24 +288,33 @@ html, body {
 .slot-top { display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; }
 .slot-sub { font-size: 10.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* Glassmorphic Slide-out Load Planning Sidebar */
+/* Glassmorphic Overlay Load Planning Drawer (0 layout reflow on Hero KPIs) */
+.route-overlay-backdrop {
+  position: fixed; inset: 0; z-index: 2190;
+  background: rgba(15, 23, 42, 0.14);
+  backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px);
+  opacity: 0; pointer-events: none; visibility: hidden;
+  transition: opacity 0.22s ease, visibility 0.22s ease;
+}
+.route-overlay-backdrop.open { opacity: 1; pointer-events: auto; visibility: visible; }
+
 .load-planning-card.load-planning-sidebar {
-  position: absolute; top: 8px; right: 8px; bottom: 8px; z-index: 40;
-  width: min(400px, calc(100% - 16px));
-  background: rgba(255, 255, 255, 0.70);
+  position: fixed; top: calc(var(--header-h) + 12px); right: 16px; bottom: 16px; z-index: 2200;
+  width: min(410px, calc(100vw - 32px));
+  background: rgba(255, 255, 255, 0.84);
   backdrop-filter: blur(24px) saturate(180%);
   -webkit-backdrop-filter: blur(24px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.92);
   border-radius: 22px;
-  box-shadow: 0 16px 40px -8px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.80);
+  box-shadow: 0 24px 56px -12px rgba(15, 23, 42, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.85);
   padding: 16px 18px;
   display: flex; flex-direction: column; gap: 10px;
-  opacity: 0; pointer-events: none;
-  transform: translateX(100%);
-  transition: opacity 0.28s ease, transform 0.30s cubic-bezier(0.16, 1, 0.3, 1);
+  opacity: 0; pointer-events: none; visibility: hidden;
+  transform: translateX(24px);
+  transition: opacity 0.24s ease, transform 0.26s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.24s ease;
 }
 .load-planning-card.load-planning-sidebar.open {
-  opacity: 1; pointer-events: auto; transform: translateX(0);
+  opacity: 1; pointer-events: auto; visibility: visible; transform: translateX(0);
 }
 .lp-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .lp-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 2px; }
