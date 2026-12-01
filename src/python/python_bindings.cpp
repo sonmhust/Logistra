@@ -245,6 +245,26 @@ PYBIND11_MODULE(routing_engine, m) {
         .def("get_cell_id", &WeatherGrid::getCellId)
         .def("get_cell_bbox", &WeatherGrid::getCellBBox);
 
+    m.def("apply_weather_grid_overrides",
+          [](CCHEngineContext& ctx, const WeatherGrid& grid,
+             const py::dict& py_cell_mult, const std::string& source,
+             uint32_t num_threads) {
+              uint32_t n_cells = grid.numCells();
+              std::vector<double> cell_mult(n_cells, 1.0);
+              for (auto item : py_cell_mult) {
+                  long cid = py::cast<long>(item.first);
+                  double val = py::cast<double>(item.second);
+                  if (cid >= 0 && static_cast<uint32_t>(cid) < n_cells) {
+                      cell_mult[static_cast<uint32_t>(cid)] = val;
+                  }
+              }
+              py::gil_scoped_release release;
+              return applyWeatherGridOverrides(ctx, grid, cell_mult, source, num_threads);
+          },
+          "Apply WeatherGrid cell speed multipliers to CCH road weights and publish atomic MetricSnapshot",
+          py::arg("ctx"), py::arg("grid"), py::arg("cell_speed_mult"),
+          py::arg("source") = "weather", py::arg("num_threads") = 0);
+
     // ─── Phase 6.1-A: Dual-Channel CCH Matrix & Incremental Expansion ─────────
     py::class_<MatrixStopInput>(m, "MatrixStopInput")
         .def(py::init<>())

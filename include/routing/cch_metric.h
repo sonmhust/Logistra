@@ -21,14 +21,19 @@ struct CCHMetric {
     std::vector<uint8_t> keep_d;
     bool pruned = false;
 
-    void initEmpty(uint32_t m) {
+    void initEmpty(uint32_t m, bool alloc_keep = true) {
         num_arcs = m;
         mu.assign(m, W_INF);
         md.assign(m, W_INF);
         mid_u.assign(m, CCH_NO_NODE);
         mid_d.assign(m, CCH_NO_NODE);
-        keep_u.assign(m, 1);
-        keep_d.assign(m, 1);
+        if (alloc_keep) {
+            keep_u.assign(m, 1);
+            keep_d.assign(m, 1);
+        } else {
+            keep_u.clear();
+            keep_d.clear();
+        }
         pruned = false;
     }
 };

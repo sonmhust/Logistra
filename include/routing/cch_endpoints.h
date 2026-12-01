@@ -2,6 +2,7 @@
 #include "routing/cch_topology.h"
 #include "routing/cch_metric.h"
 #include "routing/metric_store.h"
+#include "routing/weather_grid.h"
 #include "snap_tree.h"
 #include "routing.h"
 #include <memory>
@@ -71,3 +72,11 @@ CCHRouteResult findShortestPathCCHEndpoints(const CCHEngineContext& ctx,
                                             const SnapResult& snap_from,
                                             const SnapResult& snap_to,
                                             bool use_base_metric = false);
+
+// Cập nhật trọng số cạnh đường thực tế theo từng ô WeatherGrid và customize lại CCHMetric nguyên tử (RCU).
+// Giá trị <= 0.0 -> đóng đường (W_INF); còn lại clamp [0.2, 1.5]. Nếu mọi ô đều 1.0 -> khôi phục nhanh từ base_snapshot.
+uint64_t applyWeatherGridOverrides(CCHEngineContext& ctx,
+                                   const WeatherGrid& grid,
+                                   const std::vector<double>& cell_speed_mult,
+                                   const std::string& source = "weather",
+                                   uint32_t num_threads = 4);
