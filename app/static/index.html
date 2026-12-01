@@ -130,12 +130,12 @@
               <button type="button" class="info-btn info-tip-btn" data-tip="How many minutes to wait before a deferred order is eligible for another dispatch attempt." aria-label="Wait info">i</button>
             </label>
             <label style="font-size:12px;color:var(--text-2);display:inline-flex;align-items:center;gap:4px;">Budget:
-              <select id="inp-opt-budget" class="input tabular" style="width:128px;padding:4px 6px;" title="Day-Start Economy Optimization Budget">
-                <option value="60" selected>Economy (60s)</option>
+              <select id="inp-opt-budget" class="input tabular" style="width:128px;padding:4px 6px;" title="Day-Start Optimization Budget">
+                <option value="15" selected>Quick (15s)</option>
+                <option value="60">Economy (60s)</option>
                 <option value="180">Deep (180s)</option>
                 <option value="300">Max (300s)</option>
                 <option value="600">Oracle (600s)</option>
-                <option value="15">Quick (15s)</option>
               </select>
               <button type="button" class="info-btn info-tip-btn" data-tip="Maximum time spent searching for the most cost-effective routes. Longer budgets can reduce the number of trucks and total mileage." aria-label="Budget info">i</button>
             </label>
@@ -148,7 +148,7 @@
               <button type="button" class="info-btn info-tip-btn" data-tip="Re-check deferred orders that have finished waiting and fit them into open truck capacity, prioritizing orders closest to their deadline." aria-label="Retry Deferred info">i</button>
             </span>
             <span class="btn-with-info">
-              <button class="btn sm" id="btn-reoptimize" type="button" disabled>Re-optimize (30m)</button>
+              <button class="btn sm" id="btn-reoptimize" type="button" disabled>Re-optimize</button>
               <button type="button" class="info-btn info-tip-btn" data-tip="Re-balance remaining unstarted stops around current time while keeping the next 30 minutes locked for drivers." aria-label="Re-optimize info">i</button>
             </span>
             <span class="btn-with-info">
