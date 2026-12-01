@@ -276,13 +276,24 @@ def plan_day_start_from_workbook(
             off_overrides=off_overrides,
             fallback_depot_id=default_depot_id,
         )
-    else:
+    elif imp.vehicles:
         vehicles_used = list(imp.vehicles)
         fleet_summary = {
             "total_owned": len(vehicles_used),
             "total_off": 0,
             "total_active": len(vehicles_used),
             "source": "xlsx_vehicles_sheet",
+        }
+    else:
+        return {
+            "ok": False,
+            "stage": "fleet_catalog",
+            "issues": [{
+                "sheet": "FleetCatalog",
+                "error_code": "NO_VEHICLES_AVAILABLE",
+                "message": "Chưa có danh mục loại xe nào. Vui lòng Import Trucks trước khi Run Planning.",
+            }],
+            "summary": imp.summary,
         }
 
     active_loc_ids: List[str] = []

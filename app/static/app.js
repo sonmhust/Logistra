@@ -380,6 +380,10 @@
   document.getElementById('btn-run-plan').addEventListener('click', function () {
     var f = document.getElementById('orders-xlsx-file').files[0];
     if (!f) { showToast('Please select an Orders List (.xlsx) file first.', true); return; }
+    if (!state.catalogTypes || state.catalogTypes.length === 0) {
+      showToast('No trucks in Fleet Catalog. Please Import Trucks (.xlsx) first.', true);
+      return;
+    }
     var btn = this;
     btn.disabled = true; btn.textContent = 'Solving\u2026';
 
@@ -395,7 +399,7 @@
 
     var fd = new FormData();
     fd.append('file', f);
-    fd.append('use_catalog_fleet', document.getElementById('chk-use-catalog').checked ? 'true' : 'false');
+    fd.append('use_catalog_fleet', 'true');
     fd.append('off_overrides_json', JSON.stringify(H.buildOffOverrides(state.catalogTypes, state.selectedCounts)));
     fd.append('current_time', document.getElementById('inp-current-time').value.trim() || '07:00');
     fd.append('time_to_wait_min', document.getElementById('inp-wait-min').value || '15');

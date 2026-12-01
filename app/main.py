@@ -688,7 +688,7 @@ def _ensure_vrp_geocoder() -> WA5TierGeocoder:
     return vrp_geocoder
 
 
-@app.post("/vrp/import-xlsx", summary="Đọc & kiểm định XLSX 6 sheet + Geocoding 5 tầng Washington (Phase 6.1-A)")
+@app.post("/vrp/import-xlsx", summary="Đọc & kiểm định XLSX 5 sheet + Geocoding 5 tầng Washington (Phase 6.1-A)")
 async def vrp_import_xlsx(
     file: UploadFile = File(...),
     require_order_items: bool = Query(default=True),
@@ -928,7 +928,7 @@ def download_vehicle_types_template():
     )
 
 
-@app.get("/vrp/templates/orders.xlsx", summary="Tải file XLSX mẫu Đơn hàng 6 sheet")
+@app.get("/vrp/templates/orders.xlsx", summary="Tải file XLSX mẫu Đơn hàng 5 sheet")
 def download_orders_template():
     sample_path = os.path.join(os.path.dirname(__file__), "vrp", "fixtures", "wa_sample_day.xlsx")
     if not os.path.isfile(sample_path):
@@ -938,7 +938,7 @@ def download_orders_template():
     return Response(
         content=data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="Orders_6sheet_template.xlsx"'},
+        headers={"Content-Disposition": 'attachment; filename="Orders_5sheet_template.xlsx"'},
     )
 
 
@@ -1327,7 +1327,7 @@ def vrp_end_of_day(session_id: str):
     return end_of_day_rollover(session=sess, session_manager=sm)
 
 
-@app.get("/vrp/plan/{session_id}/backlog/export-xlsx", summary="Xuất file XLSX 6 sheet cho Công việc ngày mai (Backlog + DEFERRED)")
+@app.get("/vrp/plan/{session_id}/backlog/export-xlsx", summary="Xuất file XLSX 5 sheet cho Công việc ngày mai (Backlog + DEFERRED)")
 def vrp_export_backlog_xlsx(session_id: str):
     sm = _ensure_session_manager()
     sess = sm.get_session(session_id)

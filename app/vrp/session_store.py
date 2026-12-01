@@ -312,16 +312,6 @@ def export_next_day_backlog_xlsx(session: DispatchSession) -> bytes:
     for d in session.depots:
         ws_dep.append([d.depot_id, d.location_id, d.name, d.open_time, d.close_time])
 
-    ws_veh = wb.create_sheet("Vehicles")
-    ws_veh.append(["vehicle_id", "license_plate", "depot_id", "cap_weight_kg", "cap_volume_m3", "cap_pallets", "cap_units", "features", "shift_start", "shift_end", "fixed_cost", "cost_per_km", "cost_per_hour", "max_distance_km"])
-    _style_header(ws_veh)
-    for v in session.vehicles:
-        ws_veh.append([
-            v.vehicle_id, v.license_plate, v.depot_id, v.cap_weight_kg, v.cap_volume_m3,
-            v.cap_pallets, v.cap_units, ",".join(v.features), v.shift_start, v.shift_end,
-            v.fixed_cost, v.cost_per_km, v.cost_per_hour, v.max_distance_km,
-        ])
-
     ws_ord = wb.create_sheet("Orders")
     ws_ord.append(["order_id", "pickup_location_id", "delivery_location_id", "weight_kg", "volume_m3", "pallets", "units", "pickup_tw_start", "pickup_tw_end", "delivery_tw_start", "delivery_tw_end", "service_pickup_min", "service_delivery_min", "required_features", "priority", "penalty_unserved"])
     _style_header(ws_ord)

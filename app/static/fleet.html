@@ -51,11 +51,11 @@
   <div class="card" style="margin-bottom: 16px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
     <div>
       <strong style="font-size:14px;">File XLSX mẫu để điền dữ liệu</strong>
-      <div style="color:var(--muted); font-size:12px;">Tải mẫu chuẩn cột để nhập Danh mục Loại xe (1 lần) và Đơn hàng 6 sheet (hằng ngày), giữ nguyên 1 dòng tiêu đề và không gộp ô.</div>
+      <div style="color:var(--muted); font-size:12px;">Tải mẫu chuẩn cột để nhập Danh mục Loại xe (1 lần) và Đơn hàng 5 sheet (hằng ngày), giữ nguyên 1 dòng tiêu đề và không gộp ô.</div>
     </div>
     <div class="row" style="margin:0;">
       <a href="/vrp/templates/vehicle-types.xlsx" download="VehicleTypes_template.xlsx" style="background:#262b36; color:var(--accent); padding:8px 12px; border-radius:6px; text-decoration:none; font-size:13px; border:1px solid var(--border); font-weight:600;">⬇ Mẫu XLSX Loại xe</a>
-      <a href="/vrp/templates/orders.xlsx" download="Orders_6sheet_template.xlsx" style="background:#262b36; color:var(--ok); padding:8px 12px; border-radius:6px; text-decoration:none; font-size:13px; border:1px solid var(--border); font-weight:600;">⬇ Mẫu XLSX Đơn hàng (6 sheet)</a>
+      <a href="/vrp/templates/orders.xlsx" download="Orders_5sheet_template.xlsx" style="background:#262b36; color:var(--ok); padding:8px 12px; border-radius:6px; text-decoration:none; font-size:13px; border:1px solid var(--border); font-weight:600;">⬇ Mẫu XLSX Đơn hàng (5 sheet)</a>
     </div>
   </div>
 
@@ -86,9 +86,6 @@
       <h2>2. Chia đơn hàng ngày từ XLSX (Giai đoạn A → B)</h2>
       <div class="row">
         <input type="file" id="ordersXlsx" accept=".xlsx" />
-        <label style="font-size:12px; color:var(--muted);">
-          <input type="checkbox" id="useCatalog" checked /> Dùng Danh mục Loại xe (mặc định ra quân trừ xe nghỉ)
-        </label>
         <button id="solveBtn" onclick="runDayStartPlan()">Chia lộ trình đội xe</button>
       </div>
       <div id="planSummary" style="font-size:13px; color:var(--muted);">Chưa chạy lập lịch.</div>
@@ -226,7 +223,7 @@ async function runDayStartPlan() {
   const fd = new FormData();
   fd.append('file', f);
   fd.append('off_overrides_json', JSON.stringify(overrides));
-  fd.append('use_catalog_fleet', document.getElementById('useCatalog').checked ? 'true' : 'false');
+  fd.append('use_catalog_fleet', 'true');
 
   try {
     const resp = await fetch('/vrp/plan/day-start', { method: 'POST', body: fd });

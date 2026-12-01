@@ -24,15 +24,6 @@ from app.vrp.schemas import (
 REQUIRED_SHEETS: Dict[str, Tuple[str, ...]] = {
     "Locations": ("location_id", "street", "city", "state", "zip_code"),
     "Depots": ("depot_id", "location_id", "open_time", "close_time"),
-    "Vehicles": (
-        "vehicle_id",
-        "license_plate",
-        "depot_id",
-        "cap_weight_kg",
-        "cap_volume_m3",
-        "shift_start",
-        "shift_end",
-    ),
     "Orders": (
         "order_id",
         "pickup_location_id",
@@ -53,6 +44,16 @@ REQUIRED_SHEETS: Dict[str, Tuple[str, ...]] = {
     ),
     "Rules": ("key", "value"),
 }
+
+OPTIONAL_VEHICLE_COLS: Tuple[str, ...] = (
+    "vehicle_id",
+    "license_plate",
+    "depot_id",
+    "cap_weight_kg",
+    "cap_volume_m3",
+    "shift_start",
+    "shift_end",
+)
 
 _TIME_RE = re.compile(r"^\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$")
 
@@ -264,6 +265,12 @@ def import_vrp_workbook(
         col_map, data_rows = _read_sheet_rows(wb, sheet_name, req_cols, issues)
         if col_map is not None:
             parsed_sheets[sheet_name] = (col_map, data_rows)
+
+    # Vehicles đã được tách riêng sang Import Trucks (Fleet Catalog); chỉ đọc nếu file cũ còn đính kèm
+    if "Vehicles" in wb.sheetnames:
+        v_cmap, v_rows = _read_sheet_rows(wb, "Vehicles", OPTIONAL_VEHICLE_COLS, issues)
+        if v_cmap is not None:
+            parsed_sheets["Vehicles"] = (v_cmap, v_rows)
 
     locations: List[LocationRow] = []
     loc_ids = set()
