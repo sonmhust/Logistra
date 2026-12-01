@@ -40,8 +40,25 @@
   // ── Topbar Dropdown ──────────────────────────────────────────────────────
   var xlsxBtn = document.getElementById('btn-xlsx-menu');
   var xlsxMenu = document.getElementById('xlsx-menu');
-  xlsxBtn.addEventListener('click', function (e) { e.stopPropagation(); xlsxMenu.classList.toggle('open'); });
-  document.addEventListener('click', function () { xlsxMenu.classList.remove('open'); });
+  var optsBtn = document.getElementById('btn-solver-opts');
+  var optsMenu = document.getElementById('solver-opts-menu');
+  xlsxBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    if (optsMenu) optsMenu.classList.remove('open');
+    xlsxMenu.classList.toggle('open');
+  });
+  if (optsBtn && optsMenu) {
+    optsBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      xlsxMenu.classList.remove('open');
+      optsMenu.classList.toggle('open');
+    });
+    optsMenu.addEventListener('click', function (e) { e.stopPropagation(); });
+  }
+  document.addEventListener('click', function () {
+    xlsxMenu.classList.remove('open');
+    if (optsMenu) optsMenu.classList.remove('open');
+  });
   document.getElementById('btn-export-backlog').addEventListener('click', function () {
     if (!state.sessionId) { showToast('No active session to export.', true); return; }
     window.location.href = API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/backlog/export-xlsx';
@@ -1183,7 +1200,7 @@
     var mins = prevMins + 2;
     if (mins > 20 * 60) {
       clearInterval(_simTimer); _simTimer = null;
-      document.getElementById('btn-sim-toggle').innerHTML = '&#9654; Simulation';
+      document.getElementById('btn-sim-toggle').innerHTML = '&#9654; Sim';
       showToast('Simulation reached 20:00 shift end.');
       return Promise.resolve();
     }
@@ -1259,10 +1276,10 @@
     if (!state.sessionId || !state.plan) return;
     if (_simTimer) {
       clearInterval(_simTimer); _simTimer = null;
-      this.innerHTML = '&#9654; Simulation';
+      this.innerHTML = '&#9654; Sim';
       showToast('Simulation paused.');
     } else {
-      this.innerHTML = '&#9208; Pause Sim';
+      this.innerHTML = '&#9208; Pause';
       _simStepsSinceBackend = 0;
       _simInFlight = false;
       var curT = H.hhmmToMinutes(document.getElementById('inp-current-time').value.trim() || state.plan.current_time || '07:00');

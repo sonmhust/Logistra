@@ -72,8 +72,11 @@ html, body {
   position: relative; z-index: 1200;
 }
 .topbar-left { display: flex; align-items: center; gap: 14px; min-width: 0; }
-.brand-mini { display: flex; align-items: center; gap: 9px; font-weight: 800; font-size: 16px; letter-spacing: -0.03em; white-space: nowrap; }
-.brand-logo-img { height: 34px; width: auto; display: block; object-fit: contain; user-select: none; }
+.brand-mini { display: flex; align-items: center; gap: 9px; white-space: nowrap; }
+.brand-emblem { width: 28px; height: 28px; display: block; object-fit: contain; user-select: none; }
+.brand-wordmark { display: flex; flex-direction: column; line-height: 1.05; }
+.brand-name { font-family: Georgia, 'Times New Roman', serif; font-size: 19px; font-weight: 700; color: #334155; letter-spacing: -0.02em; }
+.brand-sub { font-size: 8px; font-weight: 700; letter-spacing: 0.14em; color: var(--text-3); margin-top: 2px; }
 .brand-badge {
   width: 30px; height: 30px; border-radius: 10px;
   background: var(--pill-dark); color: #FFFFFF;
@@ -103,7 +106,7 @@ html, body {
 .kpi-inline:last-child { border-right: none; }
 .kpi-inline strong { color: var(--text-1); font-weight: 700; font-variant-numeric: tabular-nums; }
 .kpi-inline.freeze strong { color: var(--accent); }
-@media (max-width: 1320px) { .topbar-center { display: none; } }
+@media (max-width: 1060px) { .topbar-center { display: none; } }
 
 .topbar-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
@@ -188,6 +191,18 @@ html, body {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
 }
 .ribbon-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ribbon-sep { width: 1px; height: 20px; background: var(--border-hair); margin: 0 2px; }
+.btn.ghost-pill { background: var(--bg-canvas); border-color: var(--border-hair); color: var(--text-2); box-shadow: none; }
+.btn.ghost-pill:hover:not(:disabled) { background: var(--bg-subtle); color: var(--text-1); }
+.opts-popover { min-width: 265px; padding: 12px 14px; gap: 10px; cursor: default; }
+.opts-title { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-3); }
+.opts-field { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.opts-meta {
+  display: flex; justify-content: space-between; gap: 10px;
+  padding-top: 8px; border-top: 1px solid var(--border-hair);
+  font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums;
+}
+.opts-meta strong { color: var(--text-2); font-weight: 700; }
 
 /* Fleet Catalog Popover Strip (compact chips with (i) button) */
 .fleet-chips-bar {
