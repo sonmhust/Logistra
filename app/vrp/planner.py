@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import time
 import uuid
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -1212,29 +1214,13 @@ def end_of_day_rollover(
     }
 
 
-def build_vehicle_route_geometry(
-    *,
-    session: DispatchSession,
-    vehicle_id: str,
-    routing_engine_mod: Any,
-    cch_ctx: Any,
-    snap_tree: Any,
-) -> Dict[str, Any]:
-    """Tính Polyline5 từng chặng thực tế trên đường cho 1 xe được chọn trong bảng."""
-    target_idx = None
-    for i, v in enumerate(session.vehicles):
-        if v.vehicle_id == vehicle_id:
-            target_idx = i
-            break
-    if target_idx is None:
-        return {"ok": False, "detail": f"Không tìm thấy xe '{vehicle_id}' trong phiên."}
-
+def _build_vehicle_waypoints(session: DispatchSession, target_idx: int) -> Tuple[Optional[Any], Optional[Any], List[Dict[str, Any]], Optional[str]]:
     veh = session.vehicles[target_idx]
     route = session.cpp_routes[target_idx]
     depot_lid = session.depot_loc_by_id.get(veh.depot_id)
     depot_gl = session.loc_by_id.get(depot_lid) if depot_lid else None
     if depot_gl is None or depot_gl.snapped_lat is None or depot_gl.snapped_lon is None:
-        return {"ok": False, "detail": "Không có tọa độ kho xuất phát."}
+        return None, None, [], "Không có tọa độ kho xuất phát."
 
     waypoints: List[Dict[str, Any]] = [{
         "seq": 0,
@@ -1278,34 +1264,186 @@ def build_vehicle_route_geometry(
             "departure": _sec_to_hhmm(end_s),
             "frozen": False,
         })
+    return veh, route, waypoints, None
 
-    legs = []
-    for k in range(len(waypoints) - 1):
-        a = waypoints[k]
-        b = waypoints[k + 1]
-        sa = routing_engine_mod.snap_nearest_cch_cached(snap_tree, cch_ctx, float(a["lat"]), float(a["lon"]))
-        sb = routing_engine_mod.snap_nearest_cch_cached(snap_tree, cch_ctx, float(b["lat"]), float(b["lon"]))
-        res = routing_engine_mod.find_shortest_path_cch_endpoints(cch_ctx, sa, sb, False)
-        poly = routing_engine_mod.encode_polyline(res.path_coords) if res.valid else ""
-        legs.append({
-            "from_seq": a["seq"],
-            "to_seq": b["seq"],
-            "polyline": poly,
-            "distance_m": round(res.distance_m, 1) if res.valid else 0.0,
-            "time_s": round(res.time_s, 1) if res.valid else 0.0,
-        })
+
+def build_vehicles_route_geometry_batch(
+    *,
+    session: DispatchSession,
+    vehicle_ids: Optional[List[str]],
+    routing_engine_mod: Any,
+    cch_ctx: Any,
+    snap_tree: Any,
+    redis_client: Any = None,
+    matrix_threads: int = 4,
+    max_snap_dist_m: float = 1e9,
+) -> Dict[str, Any]:
+    """Tính song song Polyline5 cho nhiều xe cùng lúc qua C++ route_batch_cch + Redis MGET/pipeline."""
+    t0 = time.perf_counter()
+    veh_idx_map = {v.vehicle_id: i for i, v in enumerate(session.vehicles)}
+    if vehicle_ids:
+        target_vids = []
+        seen = set()
+        for vid in vehicle_ids:
+            if vid not in seen:
+                seen.add(vid)
+                target_vids.append(vid)
+    else:
+        target_vids = [v.vehicle_id for v in session.vehicles]
 
     ep = int(getattr(session, "route_epoch", 1))
-    seq = int(session.vehicle_route_seq.get(vehicle_id, 1))
+    geometries: Dict[str, Dict[str, Any]] = {}
+    valid_vids: List[str] = []
+    for vid in target_vids:
+        if vid not in veh_idx_map:
+            geometries[vid] = {"ok": False, "detail": f"Không tìm thấy xe '{vid}' trong phiên."}
+        else:
+            valid_vids.append(vid)
+
+    cache_keys = [
+        f"vrp_geo:{session.session_id}:{vid}:{ep}:{int(session.vehicle_route_seq.get(vid, 1))}"
+        for vid in valid_vids
+    ]
+
+    cache_hits = 0
+    miss_vids: List[str] = []
+    if redis_client is not None and valid_vids:
+        try:
+            raw_vals = redis_client.mget(cache_keys)
+        except Exception:
+            raw_vals = [None] * len(valid_vids)
+        for vid, raw_val in zip(valid_vids, raw_vals):
+            if raw_val:
+                try:
+                    data = json.loads(raw_val)
+                    data["cache_hit"] = True
+                    geometries[vid] = data
+                    cache_hits += 1
+                    continue
+                except Exception:
+                    pass
+            miss_vids.append(vid)
+    else:
+        miss_vids = list(valid_vids)
+
+    use_batch = hasattr(routing_engine_mod, "route_batch_cch") and hasattr(routing_engine_mod, "BatchRouteReq")
+    miss_meta: List[Tuple[str, Any, List[Dict[str, Any]], int, int]] = []
+    flat_reqs: List[Any] = []
+
+    for vid in miss_vids:
+        t_idx = veh_idx_map[vid]
+        _, route, waypoints, err = _build_vehicle_waypoints(session, t_idx)
+        if err is not None:
+            geometries[vid] = {"ok": False, "detail": err}
+            continue
+        start_req = len(flat_reqs)
+        for k in range(len(waypoints) - 1):
+            a = waypoints[k]
+            b = waypoints[k + 1]
+            if use_batch:
+                req = routing_engine_mod.BatchRouteReq()
+                req.lat_a = float(a["lat"])
+                req.lon_a = float(a["lon"])
+                req.lat_b = float(b["lat"])
+                req.lon_b = float(b["lon"])
+                req.mode = 1
+                req.include_polyline = True
+                req.include_coords = False
+                req.use_base_metric = False
+                flat_reqs.append(req)
+        n_legs = max(0, len(waypoints) - 1)
+        miss_meta.append((vid, route, waypoints, start_req, n_legs))
+
+    batch_results = []
+    if flat_reqs and use_batch:
+        batch_results = routing_engine_mod.route_batch_cch(
+            cch_ctx, snap_tree, flat_reqs, max(1, int(matrix_threads)), float(max_snap_dist_m)
+        )
+
+    live_mver = int(cch_ctx.metric_version()) if cch_ctx is not None else int(session.mat_res.metric_version)
+    redis_to_store: List[Tuple[str, str]] = []
+
+    for vid, route, waypoints, start_req, n_legs in miss_meta:
+        legs: List[Dict[str, Any]] = []
+        for k in range(n_legs):
+            a = waypoints[k]
+            b = waypoints[k + 1]
+            if use_batch:
+                r = batch_results[start_req + k]
+                poly = r.polyline if r.valid else ""
+                dist_m = round(float(r.distance_m), 1) if r.valid else 0.0
+                time_s = round(float(r.time_s), 1) if r.valid else 0.0
+            else:
+                sa = routing_engine_mod.snap_nearest_cch_cached(snap_tree, cch_ctx, float(a["lat"]), float(a["lon"]))
+                sb = routing_engine_mod.snap_nearest_cch_cached(snap_tree, cch_ctx, float(b["lat"]), float(b["lon"]))
+                r = routing_engine_mod.find_shortest_path_cch_endpoints(cch_ctx, sa, sb, False)
+                poly = routing_engine_mod.encode_polyline(r.path_coords) if r.valid else ""
+                dist_m = round(float(r.distance_m), 1) if r.valid else 0.0
+                time_s = round(float(r.time_s), 1) if r.valid else 0.0
+            legs.append({
+                "from_seq": a["seq"],
+                "to_seq": b["seq"],
+                "polyline": poly,
+                "distance_m": dist_m,
+                "time_s": time_s,
+            })
+
+        seq = int(session.vehicle_route_seq.get(vid, 1))
+        geo_obj = {
+            "ok": True,
+            "vehicle_id": vid,
+            "route_epoch": ep,
+            "route_seq": seq,
+            "route_version": f"{ep}.{seq}",
+            "metric_version": live_mver,
+            "total_dist_km": round(route.total_dist_m / 1000.0, 2),
+            "total_time_min": round(route.total_time_s / 60.0, 1),
+            "waypoints": waypoints,
+            "legs": legs,
+            "cache_hit": False,
+        }
+        geometries[vid] = geo_obj
+        if redis_client is not None:
+            ck = f"vrp_geo:{session.session_id}:{vid}:{ep}:{seq}"
+            redis_to_store.append((ck, json.dumps(geo_obj)))
+
+    if redis_client is not None and redis_to_store:
+        try:
+            pipe = redis_client.pipeline()
+            for ck, payload in redis_to_store:
+                pipe.setex(ck, 7200, payload)
+            pipe.execute()
+        except Exception:
+            pass
+
     return {
         "ok": True,
-        "vehicle_id": vehicle_id,
-        "route_epoch": ep,
-        "route_seq": seq,
-        "route_version": f"{ep}.{seq}",
-        "metric_version": int(cch_ctx.metric_version()) if cch_ctx is not None else int(session.mat_res.metric_version),
-        "total_dist_km": round(route.total_dist_m / 1000.0, 2),
-        "total_time_min": round(route.total_time_s / 60.0, 1),
-        "waypoints": waypoints,
-        "legs": legs,
+        "session_id": session.session_id,
+        "count": len(geometries),
+        "cache_hits": cache_hits,
+        "computed": len(miss_meta),
+        "batch_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "geometries": geometries,
     }
+
+
+def build_vehicle_route_geometry(
+    *,
+    session: DispatchSession,
+    vehicle_id: str,
+    routing_engine_mod: Any,
+    cch_ctx: Any,
+    snap_tree: Any,
+    matrix_threads: int = 4,
+) -> Dict[str, Any]:
+    """Tính Polyline5 từng chặng thực tế trên đường cho 1 xe được chọn trong bảng."""
+    res = build_vehicles_route_geometry_batch(
+        session=session,
+        vehicle_ids=[vehicle_id],
+        routing_engine_mod=routing_engine_mod,
+        cch_ctx=cch_ctx,
+        snap_tree=snap_tree,
+        redis_client=None,
+        matrix_threads=matrix_threads,
+    )
+    return res["geometries"][vehicle_id]

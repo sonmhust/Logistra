@@ -816,17 +816,42 @@
 
     var routes = state.plan.routes || [];
     var targetRoutes = state.mapMode === 'focus' ? routes.filter(function (r) { return r.vehicle_id === vehicleId; }) : routes;
-    return Promise.all(targetRoutes.map(function (r) {
+    var uncachedVids = [];
+    targetRoutes.forEach(function (r) {
       var cached = state.geoCache[r.vehicle_id];
-      if (cached && cached.route_epoch === r.route_epoch && cached.route_seq === r.route_seq) {
-        return Promise.resolve(cached);
+      if (!cached || cached.route_epoch !== r.route_epoch || cached.route_seq !== r.route_seq) {
+        uncachedVids.push(r.vehicle_id);
       }
-      var vq = r.route_version ? ('?v=' + encodeURIComponent(r.route_version)) : '';
-      return fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/vehicles/' + encodeURIComponent(r.vehicle_id) + '/geometry' + vq)
+    });
+
+    var fetchGeoPromise;
+    if (uncachedVids.length === 0) {
+      fetchGeoPromise = Promise.resolve();
+    } else if (uncachedVids.length === 1) {
+      var singleR = targetRoutes.find(function (r) { return r.vehicle_id === uncachedVids[0]; });
+      var vq = singleR && singleR.route_version ? ('?v=' + encodeURIComponent(singleR.route_version)) : '';
+      fetchGeoPromise = fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/vehicles/' + encodeURIComponent(uncachedVids[0]) + '/geometry' + vq)
         .then(function (resp) { return resp.json(); })
-        .then(function (geo) { state.geoCache[r.vehicle_id] = geo; return geo; })
+        .then(function (geo) { if (geo && geo.ok) state.geoCache[uncachedVids[0]] = geo; })
         .catch(function () { return null; });
-    })).then(function () {
+    } else {
+      fetchGeoPromise = fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/geometry-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ vehicle_ids: uncachedVids })
+      })
+        .then(function (resp) { return resp.json(); })
+        .then(function (res) {
+          if (res && res.ok && res.geometries) {
+            Object.keys(res.geometries).forEach(function (vid) {
+              state.geoCache[vid] = res.geometries[vid];
+            });
+          }
+        })
+        .catch(function () { return null; });
+    }
+
+    return fetchGeoPromise.then(function () {
       if (fleetMap) fleetMap.invalidateSize({ animate: false });
       drawMapPopupRoutes(skipFit);
       renderPopupTimeline(rt);
@@ -1190,7 +1215,7 @@
   // ── Phase 6.1-D: Unified Simulation (All-Fleet Map + 4-Wave Weather Scenario) ─
   var _simTimer = null;
   var _simStepsSinceBackend = 0;
-  var _simInFlight = false;
+  var _simNetworkBusy = false;
   var _simFiredWaves = {};
 
   var SIM_WEATHER_WAVES = [
@@ -1206,8 +1231,23 @@
     return hh + ':' + mm + ':00';
   }
 
+  function _applySimPlanPreservingClock(planObj, fallbackSid) {
+    if (!planObj || (planObj.session_id && state.sessionId && planObj.session_id !== state.sessionId)) return;
+    var curInp = document.getElementById('inp-current-time');
+    var curLiveTime = curInp ? curInp.value.trim() : '';
+    var prevClock = state.plan && state.plan.current_time ? state.plan.current_time : '';
+    applyPlanUpdate(planObj);
+    // Bảo toàn đồng hồ UI tiến liên tục trong lúc backend chạy wave/tick nền (tránh giật lùi xe)
+    var bestClock = prevClock || (curLiveTime ? (curLiveTime.length === 5 ? curLiveTime + ':00' : curLiveTime) : '');
+    if (bestClock && H.hhmmToMinutes(bestClock) > H.hhmmToMinutes(state.plan.current_time)) {
+      state.plan.current_time = bestClock;
+      document.getElementById('hdr-time').textContent = bestClock;
+      if (curInp) curInp.value = bestClock.slice(0, 5);
+    }
+  }
+
   function stepRollingTick(forceReopt) {
-    if (!state.sessionId || !state.plan || _simInFlight) return Promise.resolve();
+    if (!state.sessionId || !state.plan) return Promise.resolve();
     var inpT = document.getElementById('inp-current-time');
     var prevMins = H.hhmmToMinutes(inpT.value.trim() || state.plan.current_time || '07:00');
     var mins = prevMins + 2;
@@ -1222,12 +1262,16 @@
     state.plan.current_time = formatMinToHHMMSS(mins);
     document.getElementById('hdr-time').textContent = state.plan.current_time;
 
-    // Cập nhật vị trí tất cả xe & polyline mượt mỗi tick UI
+    // Cập nhật vị trí tất cả xe & polyline mượt mỗi tick UI — KHÔNG bị khóa khi backend đang tính wave
     if (mapModal.classList.contains('open') && state.selectedVehicleId) {
       drawMapPopupRoutes(true);
     }
     if (state.activeDockTab === 'gantt') {
       renderDockBody();
+    }
+
+    if (_simNetworkBusy) {
+      return Promise.resolve();
     }
 
     // Kiểm tra xem có chạm mốc Weather Wave tiếp theo không
@@ -1242,17 +1286,19 @@
     }
 
     if (dueWave) {
-      _simInFlight = true;
+      var reqSid = state.sessionId;
+      _simNetworkBusy = true;
       _simStepsSinceBackend = 0;
       showToast(dueWave.label + ' at ' + dueWave.hhmm + '...');
-      return fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/weather-wave', {
+      return fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(reqSid) + '/weather-wave', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ wave: dueWave.wave, current_time: dueWave.hhmm, customize_cch: true })
       })
         .then(function (r) { return r.json(); })
         .then(function (res) {
-          if (res && res.plan) applyPlanUpdate(res.plan);
+          if (state.sessionId !== reqSid) return res;
+          if (res && res.plan) _applySimPlanPreservingClock(res.plan, reqSid);
           if (res && res.metric_sync) {
             var ms = res.metric_sync;
             showToast(dueWave.label + ': ETA drift ' + ms.max_eta_drift_min + 'm' + (res.reoptimized ? ' -> Re-optimized (30m freeze)!' : ' -> Skipped re-opt'));
@@ -1263,7 +1309,7 @@
           return res;
         })
         .catch(function () { showToast(dueWave.label + ' failed.', true); })
-        .finally(function () { _simInFlight = false; });
+        .finally(function () { _simNetworkBusy = false; });
     }
 
     _simStepsSinceBackend += 2;
@@ -1271,18 +1317,20 @@
       return Promise.resolve();
     }
     _simStepsSinceBackend = 0;
-    _simInFlight = true;
+    var tickSid = state.sessionId;
+    _simNetworkBusy = true;
 
-    return fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/tick?current_time=' + encodeURIComponent(hhmm) + '&force_reopt=' + (forceReopt ? 'true' : 'false'), { method: 'POST' })
+    return fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(tickSid) + '/tick?current_time=' + encodeURIComponent(hhmm) + '&force_reopt=' + (forceReopt ? 'true' : 'false'), { method: 'POST' })
       .then(function (r) { return r.json(); })
       .then(function (res) {
-        if (res && res.plan) applyPlanUpdate(res.plan);
+        if (state.sessionId !== tickSid) return res;
+        if (res && res.plan) _applySimPlanPreservingClock(res.plan, tickSid);
         if (mapModal.classList.contains('open') && state.selectedVehicleId) {
           return openMapPopup(state.selectedVehicleId, true).then(function () { return res; });
         }
         return res;
       })
-      .finally(function () { _simInFlight = false; });
+      .finally(function () { _simNetworkBusy = false; });
   }
 
   document.getElementById('btn-sim-toggle').addEventListener('click', function () {
@@ -1294,7 +1342,7 @@
     } else {
       this.innerHTML = '&#9208; Pause';
       _simStepsSinceBackend = 0;
-      _simInFlight = false;
+      _simNetworkBusy = false;
       var curT = H.hhmmToMinutes(document.getElementById('inp-current-time').value.trim() || state.plan.current_time || '07:00');
       SIM_WEATHER_WAVES.forEach(function (w) {
         if (curT > w.mins) _simFiredWaves[w.hhmm] = true;

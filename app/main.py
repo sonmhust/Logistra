@@ -37,6 +37,7 @@ from app.vrp.geocoder import WA5TierGeocoder, export_locations_resolved_xlsx
 from app.vrp.planner import (
     add_order_to_session,
     build_vehicle_route_geometry,
+    build_vehicles_route_geometry_batch,
     end_of_day_rollover,
     plan_day_start_from_workbook,
     reoptimize_session,
@@ -1371,6 +1372,7 @@ def vrp_vehicle_geometry(session_id: str, vehicle_id: str, v: Optional[str] = Qu
             routing_engine_mod=routing_engine,
             cch_ctx=cch_ctx,
             snap_tree=snap,
+            matrix_threads=MATRIX_THREADS,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -1382,6 +1384,29 @@ def vrp_vehicle_geometry(session_id: str, vehicle_id: str, v: Optional[str] = Qu
         except Exception:
             pass
     return geo
+
+
+class GeometryBatchReq(BaseModel):
+    vehicle_ids: List[str] = []
+
+
+@app.post("/vrp/plan/{session_id}/geometry-batch", summary="Lấy song song Polyline5 nhiều xe cùng lúc qua C++ route_batch_cch + Redis MGET")
+def vrp_vehicle_geometry_batch(session_id: str, req: GeometryBatchReq):
+    if not cch_ctx or not snap:
+        raise HTTPException(status_code=503, detail="CCH Engine chưa sẵn sàng.")
+    sm = _ensure_session_manager()
+    sess = sm.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
+    return build_vehicles_route_geometry_batch(
+        session=sess,
+        vehicle_ids=req.vehicle_ids or None,
+        routing_engine_mod=routing_engine,
+        cch_ctx=cch_ctx,
+        snap_tree=snap,
+        redis_client=cache,
+        matrix_threads=MATRIX_THREADS,
+    )
 
 
 def _current_vehicle_event_snapshot(sess: Any, vehicle_id: str) -> dict:

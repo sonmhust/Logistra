@@ -131,46 +131,42 @@ void customizeBasicParallel(const CCHTopology& topo, CCHMetric& metric, uint32_t
     const auto& level_offsets = topo.cached_level_offsets;
     const auto& level_arcs = topo.cached_level_arcs;
 
-    // Duy trì đúng 1 nhóm luồng suốt vòng đời customize + dynamic batch=32 (cân bằng tải đều ở cả level >= 16)
-    uint32_t pool_size = num_threads;
-    std::mutex mtx;
-    std::condition_variable cv_work;
-    std::condition_variable cv_done;
-    bool stop_pool = false;
-    uint64_t work_gen = 0;
-    uint32_t active_workers = 0;
-    uint32_t cur_begin = 0;
-    uint32_t cur_end = 0;
+    // Giới hạn tối đa 12 worker + main thread hỗ trợ, dùng atomic spin-yield barrier tránh 2700+ futex syscalls
+    uint32_t pool_size = std::min<uint32_t>(num_threads, 12u);
+    std::atomic<uint64_t> work_seq{0};
+    std::atomic<bool> stop_pool{false};
     std::atomic<uint32_t> cur_idx{0};
+    std::atomic<uint32_t> workers_done{0};
+    uint32_t cur_end = 0;
+    uint32_t cur_batch = 64;
+
+    auto runChunks = [&]() {
+        const uint32_t end_v = cur_end;
+        const uint32_t bsz = cur_batch;
+        while (true) {
+            uint32_t s = cur_idx.fetch_add(bsz, std::memory_order_relaxed);
+            if (s >= end_v) break;
+            uint32_t e = std::min(end_v, s + bsz);
+            for (uint32_t i = s; i < e; ++i) {
+                customizeSingleArc(topo, metric, level_arcs[i]);
+            }
+        }
+    };
 
     std::vector<std::thread> pool;
     pool.reserve(pool_size);
     for (uint32_t w = 0; w < pool_size; ++w) {
         pool.emplace_back([&]() {
-            uint64_t local_gen = 0;
+            uint64_t next_seq = 1;
             while (true) {
-                uint32_t end_v = 0;
-                {
-                    std::unique_lock<std::mutex> lk(mtx);
-                    cv_work.wait(lk, [&]() { return stop_pool || work_gen > local_gen; });
-                    if (stop_pool) return;
-                    local_gen = work_gen;
-                    end_v = cur_end;
+                uint32_t spins = 0;
+                while (work_seq.load(std::memory_order_acquire) < next_seq) {
+                    if (++spins > 256) std::this_thread::yield();
                 }
-                while (true) {
-                    uint32_t s = cur_idx.fetch_add(64, std::memory_order_relaxed);
-                    if (s >= end_v) break;
-                    uint32_t e = std::min(end_v, s + 64);
-                    for (uint32_t i = s; i < e; ++i) {
-                        customizeSingleArc(topo, metric, level_arcs[i]);
-                    }
-                }
-                {
-                    std::lock_guard<std::mutex> lk(mtx);
-                    if (--active_workers == 0) {
-                        cv_done.notify_one();
-                    }
-                }
+                if (stop_pool.load(std::memory_order_relaxed)) return;
+                runChunks();
+                workers_done.fetch_add(1, std::memory_order_release);
+                ++next_seq;
             }
         });
     }
@@ -181,30 +177,26 @@ void customizeBasicParallel(const CCHTopology& topo, CCHMetric& metric, uint32_t
         uint32_t count = end - begin;
         if (count == 0) continue;
 
-        if (count < 64) {
+        if (count < 256) {
             for (uint32_t i = begin; i < end; ++i) {
                 customizeSingleArc(topo, metric, level_arcs[i]);
             }
         } else {
-            {
-                std::lock_guard<std::mutex> lk(mtx);
-                cur_begin = begin;
-                cur_end = end;
-                cur_idx.store(cur_begin, std::memory_order_relaxed);
-                active_workers = pool_size;
-                ++work_gen;
+            cur_end = end;
+            cur_batch = (lv >= topo.level_threshold && count < 4096) ? 16u : 64u;
+            cur_idx.store(begin, std::memory_order_relaxed);
+            workers_done.store(0, std::memory_order_relaxed);
+            work_seq.fetch_add(1, std::memory_order_release);
+            runChunks();
+            uint32_t spins = 0;
+            while (workers_done.load(std::memory_order_acquire) < pool_size) {
+                if (++spins > 256) std::this_thread::yield();
             }
-            cv_work.notify_all();
-            std::unique_lock<std::mutex> lk(mtx);
-            cv_done.wait(lk, [&]() { return active_workers == 0; });
         }
     }
 
-    {
-        std::lock_guard<std::mutex> lk(mtx);
-        stop_pool = true;
-    }
-    cv_work.notify_all();
+    stop_pool.store(true, std::memory_order_relaxed);
+    work_seq.fetch_add(1, std::memory_order_release);
     for (auto& th : pool) th.join();
 }
 

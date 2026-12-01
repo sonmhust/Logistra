@@ -4,13 +4,34 @@
 #include "haversine.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+
+struct OrigWeatherArc {
+    uint32_t arc_id;
+    uint32_t cell_id;
+    uint32_t base_mu;
+    uint32_t base_md;
+};
+
+struct WeatherCacheState {
+    std::mutex mtx;
+    uint64_t topology_id = 0;
+    uint32_t grid_cells = 0;
+    double grid_cell_deg = 0.0;
+    double grid_min_lat = 0.0;
+    double grid_min_lon = 0.0;
+    std::vector<OrigWeatherArc> orig_arcs;
+    std::vector<std::shared_ptr<CCHMetric>> metric_pool;
+};
 
 namespace {
 
@@ -536,63 +557,149 @@ uint64_t applyWeatherGridOverrides(CCHEngineContext& ctx,
     const CCHMetric& base_met = *ctx.base_snapshot->metric;
     uint32_t m = topo.num_arcs;
 
-    auto new_metric = std::make_shared<CCHMetric>();
-    new_metric->initEmpty(m, false);
-    new_metric->version = next_ver;
-
     uint32_t threads = num_threads == 0 ? std::max(1u, std::thread::hardware_concurrency()) : num_threads;
     threads = std::min<uint32_t>(threads, std::max<uint32_t>(1u, m / 4096u + 1u));
 
-    auto worker = [&](uint32_t beg, uint32_t end) {
-        for (uint32_t a = beg; a < end; ++a) {
-            bool orig_u = (base_met.mid_u[a] == CCH_NO_NODE && base_met.mu[a] < W_INF);
-            bool orig_d = (base_met.mid_d[a] == CCH_NO_NODE && base_met.md[a] < W_INF);
-            if (!orig_u && !orig_d) continue;
+    if (!ctx.weather_cache) {
+        ctx.weather_cache = std::make_shared<WeatherCacheState>();
+    }
+    WeatherCacheState& wc = *ctx.weather_cache;
 
-            uint32_t u_old = topo.order[topo.up_tail[a]];
-            uint32_t v_old = topo.order[topo.up_head[a]];
-            double mid_lat = 0.5 * (ctx.lat[u_old] + ctx.lat[v_old]);
-            double mid_lon = 0.5 * (ctx.lon[u_old] + ctx.lon[v_old]);
-            if (mid_lat < chg_min_lat || mid_lat > chg_max_lat ||
-                mid_lon < chg_min_lon || mid_lon > chg_max_lon) {
-                if (orig_u) new_metric->mu[a] = base_met.mu[a];
-                if (orig_d) new_metric->md[a] = base_met.md[a];
-                continue;
+    std::shared_ptr<CCHMetric> new_metric;
+    bool need_build_orig = false;
+    {
+        std::lock_guard<std::mutex> lk(wc.mtx);
+        need_build_orig = (
+            wc.topology_id != ctx.topology_id ||
+            wc.grid_cells != n_cells ||
+            std::abs(wc.grid_cell_deg - grid.cell_size_deg) > 1e-9 ||
+            std::abs(wc.grid_min_lat - grid.min_lat) > 1e-9 ||
+            std::abs(wc.grid_min_lon - grid.min_lon) > 1e-9 ||
+            wc.orig_arcs.empty()
+        );
+        if (need_build_orig) {
+            std::vector<OrigWeatherArc> rebuilt;
+            rebuilt.reserve(m / 3 + 1);
+            for (uint32_t a = 0; a < m; ++a) {
+                bool orig_u = (base_met.mid_u[a] == CCH_NO_NODE && base_met.mu[a] < W_INF);
+                bool orig_d = (base_met.mid_d[a] == CCH_NO_NODE && base_met.md[a] < W_INF);
+                if (!orig_u && !orig_d) continue;
+                uint32_t u_old = topo.order[topo.up_tail[a]];
+                uint32_t v_old = topo.order[topo.up_head[a]];
+                double mid_lat = 0.5 * (ctx.lat[u_old] + ctx.lat[v_old]);
+                double mid_lon = 0.5 * (ctx.lon[u_old] + ctx.lon[v_old]);
+                rebuilt.push_back(OrigWeatherArc{
+                    a,
+                    grid.getCellId(mid_lat, mid_lon),
+                    orig_u ? base_met.mu[a] : W_INF,
+                    orig_d ? base_met.md[a] : W_INF,
+                });
             }
-            uint32_t cid = grid.getCellId(mid_lat, mid_lon);
-            double sp = (cid < cell_speed_mult.size()) ? cell_speed_mult[cid] : 1.0;
+            wc.orig_arcs = std::move(rebuilt);
+            wc.topology_id = ctx.topology_id;
+            wc.grid_cells = n_cells;
+            wc.grid_cell_deg = grid.cell_size_deg;
+            wc.grid_min_lat = grid.min_lat;
+            wc.grid_min_lon = grid.min_lon;
+        }
+        for (auto& candidate : wc.metric_pool) {
+            if (candidate && candidate.use_count() == 1 && candidate->num_arcs == m) {
+                new_metric = candidate;
+                break;
+            }
+        }
+        if (!new_metric) {
+            new_metric = std::make_shared<CCHMetric>();
+            if (wc.metric_pool.size() < 3) {
+                wc.metric_pool.push_back(new_metric);
+            }
+        }
+    }
 
-            if (sp <= 0.0) {
-                continue; // W_INF (đóng đường)
-            }
-            if (std::abs(sp - 1.0) <= 1e-4) {
-                if (orig_u) new_metric->mu[a] = base_met.mu[a];
-                if (orig_d) new_metric->md[a] = base_met.md[a];
-                continue;
-            }
-            double clamped_sp = std::max(0.2, std::min(1.5, sp));
-            auto scaleW = [&](uint32_t w) -> uint32_t {
-                double nw = std::round(static_cast<double>(w) / clamped_sp);
-                if (nw < 1.0) nw = 1.0;
-                if (nw >= static_cast<double>(W_INF)) nw = static_cast<double>(W_INF - 1);
-                return static_cast<uint32_t>(nw);
-            };
-            if (orig_u) new_metric->mu[a] = scaleW(base_met.mu[a]);
-            if (orig_d) new_metric->md[a] = scaleW(base_met.md[a]);
+    if (new_metric->mu.size() != m) {
+        new_metric->num_arcs = m;
+        new_metric->mu.resize(m);
+        new_metric->md.resize(m);
+        new_metric->mid_u.resize(m);
+        new_metric->mid_d.resize(m);
+        new_metric->keep_u.clear();
+        new_metric->keep_d.clear();
+    }
+    new_metric->pruned = false;
+    new_metric->version = next_ver;
+
+    // Bảng scale nhanh cho từng cell (tính sẵn clamp để không gọi std::abs/min/max trên từng cạnh)
+    std::vector<double> cell_mult_fast(n_cells, 1.0);
+    std::vector<uint8_t> cell_is_closed(n_cells, 0);
+    std::vector<uint8_t> cell_is_scaled(n_cells, 0);
+    for (uint32_t cid = 0; cid < n_cells; ++cid) {
+        double sp = (cid < cell_speed_mult.size()) ? cell_speed_mult[cid] : 1.0;
+        if (sp <= 0.0) {
+            cell_is_closed[cid] = 1;
+        } else if (std::abs(sp - 1.0) > 1e-4) {
+            cell_is_scaled[cid] = 1;
+            cell_mult_fast[cid] = std::max(0.2, std::min(1.5, sp));
+        }
+    }
+
+    const std::vector<OrigWeatherArc>& orig_arcs = wc.orig_arcs;
+    uint32_t n_orig = static_cast<uint32_t>(orig_arcs.size());
+
+    auto reset_worker = [&](uint32_t t_idx) {
+        uint32_t chunk_m = (m + threads - 1) / threads;
+        uint32_t mb = t_idx * chunk_m;
+        if (mb < m) {
+            uint32_t me = std::min<uint32_t>(m, mb + chunk_m);
+            std::fill(new_metric->mu.begin() + mb, new_metric->mu.begin() + me, W_INF);
+            std::fill(new_metric->md.begin() + mb, new_metric->md.begin() + me, W_INF);
+            std::fill(new_metric->mid_u.begin() + mb, new_metric->mid_u.begin() + me, CCH_NO_NODE);
+            std::fill(new_metric->mid_d.begin() + mb, new_metric->mid_d.begin() + me, CCH_NO_NODE);
         }
     };
 
     if (threads <= 1) {
-        worker(0, m);
+        reset_worker(0);
     } else {
         std::vector<std::thread> pool;
         pool.reserve(threads);
-        uint32_t chunk = (m + threads - 1) / threads;
+        for (uint32_t t = 0; t < threads; ++t) pool.emplace_back(reset_worker, t);
+        for (auto& th : pool) th.join();
+    }
+
+    auto scale_worker = [&](uint32_t beg, uint32_t end) {
+        for (uint32_t i = beg; i < end; ++i) {
+            const OrigWeatherArc& oa = orig_arcs[i];
+            uint32_t cid = oa.cell_id;
+            if (cid < n_cells && cell_is_closed[cid]) continue;
+
+            if (cid < n_cells && cell_is_scaled[cid]) {
+                double inv_sp = 1.0 / cell_mult_fast[cid];
+                auto scaleW = [&](uint32_t w) -> uint32_t {
+                    double nw = std::round(static_cast<double>(w) * inv_sp);
+                    if (nw < 1.0) nw = 1.0;
+                    if (nw >= static_cast<double>(W_INF)) nw = static_cast<double>(W_INF - 1);
+                    return static_cast<uint32_t>(nw);
+                };
+                if (oa.base_mu < W_INF) new_metric->mu[oa.arc_id] = scaleW(oa.base_mu);
+                if (oa.base_md < W_INF) new_metric->md[oa.arc_id] = scaleW(oa.base_md);
+            } else {
+                if (oa.base_mu < W_INF) new_metric->mu[oa.arc_id] = oa.base_mu;
+                if (oa.base_md < W_INF) new_metric->md[oa.arc_id] = oa.base_md;
+            }
+        }
+    };
+
+    if (threads <= 1) {
+        scale_worker(0, n_orig);
+    } else {
+        std::vector<std::thread> pool;
+        pool.reserve(threads);
+        uint32_t chunk = (n_orig + threads - 1) / threads;
         for (uint32_t t = 0; t < threads; ++t) {
             uint32_t beg = t * chunk;
-            if (beg >= m) break;
-            uint32_t end = std::min<uint32_t>(m, beg + chunk);
-            pool.emplace_back(worker, beg, end);
+            if (beg >= n_orig) break;
+            uint32_t end = std::min<uint32_t>(n_orig, beg + chunk);
+            pool.emplace_back(scale_worker, beg, end);
         }
         for (auto& th : pool) th.join();
     }

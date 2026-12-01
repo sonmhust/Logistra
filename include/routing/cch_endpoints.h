@@ -9,6 +9,9 @@
 #include <string>
 #include <vector>
 
+// Trạng thái cache cho WeatherGrid (định nghĩa trong cch_endpoints.cpp)
+struct WeatherCacheState;
+
 // Ngữ cảnh đầy đủ của CCH Engine phục vụ API & MetricStore động
 struct CCHEngineContext {
     std::shared_ptr<CCHTopology> topo;
@@ -23,6 +26,7 @@ struct CCHEngineContext {
     std::vector<uint8_t> in_largest_scc; // Bitmask theo old_id: 1 nếu đỉnh thuộc Largest SCC của MODE_CAR
     uint32_t largest_scc_nodes = 0;
     uint64_t topology_id = 1;
+    mutable std::shared_ptr<WeatherCacheState> weather_cache;
 
     // Lớp 1 kiểm tra vùng bản đồ phục vụ (Dynamic Bounding Box)
     bool isWithinBounds(double q_lat, double q_lon, double margin_deg = 0.05) const {
