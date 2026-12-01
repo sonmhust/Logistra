@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Urbanist:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/app.css?v=en12" />
+  <link rel="stylesheet" href="/app.css?v=en13" />
 </head>
 
 <body>
@@ -130,7 +130,7 @@
             <span class="ribbon-sep" aria-hidden="true"></span>
 
             <div class="dropdown" id="solver-opts-dropdown">
-              <button class="btn sm ghost-pill" id="btn-solver-opts" type="button" title="Solver &amp; Diagnostics Settings">
+              <button class="btn sm ghost-pill" id="btn-solver-opts" type="button" title="Planning Options">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                   <circle cx="12" cy="12" r="3"></circle>
                   <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
@@ -138,25 +138,24 @@
                 <span>Options</span>
               </button>
               <div class="dropdown-menu opts-popover" id="solver-opts-menu">
-                <div class="opts-title">Dispatch Solver Settings</div>
+                <div class="opts-title">Planning Options</div>
                 <label class="opts-field">
-                  <span>Deferred Wait (min)</span>
-                  <input type="number" id="inp-wait-min" value="15" min="1" max="180" class="input tabular" style="width:72px;" />
+                  <span>Retry Delay</span>
+                  <span class="opts-unit-wrap">
+                    <input type="number" id="inp-wait-min" value="15" min="1" max="180" class="input tabular" style="width:64px;" />
+                    <span class="opts-unit">min</span>
+                  </span>
                 </label>
                 <label class="opts-field">
-                  <span>Solver Budget</span>
-                  <select id="inp-opt-budget" class="input tabular" style="width:136px;padding:5px 8px;">
-                    <option value="15" selected>Quick (15s)</option>
-                    <option value="60">Economy (60s)</option>
-                    <option value="180">Deep (180s)</option>
-                    <option value="300">Max (300s)</option>
-                    <option value="600">Oracle (600s)</option>
+                  <span>Optimization</span>
+                  <select id="inp-opt-budget" class="input tabular" style="width:134px;padding:5px 8px;">
+                    <option value="15" selected>Fast &middot; 15s</option>
+                    <option value="60">Balanced &middot; 1m</option>
+                    <option value="180">Thorough &middot; 3m</option>
+                    <option value="300">Deep &middot; 5m</option>
+                    <option value="600">Maximum &middot; 10m</option>
                   </select>
                 </label>
-                <div class="opts-meta">
-                  <span>Session: <strong id="hdr-session">--</strong></span>
-                  <span>Last solve: <strong id="hdr-solve">--</strong></span>
-                </div>
               </div>
             </div>
 
@@ -416,7 +415,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="/pdptw_helpers.js?v=en2"></script>
-  <script src="/app.js?v=en16"></script>
+  <script src="/app.js?v=en17"></script>
 </body>
 
 </html>

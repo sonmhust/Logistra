@@ -470,14 +470,12 @@
 
   function updateHeaderStrip(data) {
     var s = data.summary || {};
-    document.getElementById('hdr-session').textContent = data.session_id || '--';
     document.getElementById('hdr-time').textContent = data.current_time || '--';
     document.getElementById('hdr-freeze').textContent = data.freeze_until || '--';
     document.getElementById('hdr-served').textContent = s.served_orders !== undefined ? s.served_orders : 0;
     document.getElementById('hdr-total').textContent = s.total_orders !== undefined ? s.total_orders : 0;
     document.getElementById('hdr-def').textContent = (data.deferred_queue || []).length;
     document.getElementById('hdr-rej').textContent = (data.unassigned || []).length;
-    document.getElementById('hdr-solve').textContent = (data.solve_ms !== undefined ? data.solve_ms + ' ms' : '--');
     document.getElementById('cnt-routes').textContent = (data.routes || []).length;
     document.getElementById('cnt-deferred').textContent = (data.deferred_queue || []).length;
     document.getElementById('cnt-backlog').textContent = (data.next_day_backlog || []).length;
