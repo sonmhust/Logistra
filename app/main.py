@@ -13,7 +13,7 @@ except Exception:
 from fastapi.middleware.cors import CORSMiddleware
 # pyrefly: ignore [missing-import]
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import Any, Optional, List, Set
 import asyncio
 import base64
 import sys
@@ -1003,6 +1003,7 @@ async def vrp_plan_day_start(
         session_manager=sm,
         current_time_str=current_time,
         time_to_wait_min=time_to_wait_min,
+        redis_client=cache,
     )
 
 
@@ -1119,26 +1120,83 @@ def vrp_simulate_storm(
 
     currently_storm = bool(getattr(weather_engine, "storm_active", False))
     want_storm = (not currently_storm) if action == "toggle" else (action == "storm")
+    return _apply_weather_wave_to_session(
+        sess=sess,
+        wave="storm" if want_storm else "clear",
+        current_time=current_time,
+        target_cells=None,
+        customize_cch=True,
+    )
 
+
+class WeatherWaveReq(BaseModel):
+    wave: str = "light"  # light | storm | minor_shift | clear
+    current_time: Optional[str] = None
+    target_cells: Optional[List[int]] = None
+    target_vehicle_id: Optional[str] = None
+    customize_cch: bool = True
+
+
+def _apply_weather_wave_to_session(
+    *,
+    sess: Any,
+    wave: str,
+    current_time: Optional[str] = None,
+    target_cells: Optional[List[int]] = None,
+    target_vehicle_id: Optional[str] = None,
+    customize_cch: bool = True,
+) -> dict:
+    wave = wave.strip().lower()
     if weather_grid is not None:
-        if want_storm:
-            # Áp dụng mưa lớn trực tiếp lên các ô lưới có xe/đơn hàng đang hoạt động
-            storm_mm = {}
+        chosen_cells: Set[int] = set(int(c) for c in (target_cells or []))
+        if not chosen_cells and target_vehicle_id:
+            for v_idx, r in enumerate(sess.cpp_routes):
+                if sess.vehicles[v_idx].vehicle_id == target_vehicle_id:
+                    for st in r.stops:
+                        ord_obj = sess.orders[st.order_idx]
+                        lid = ord_obj.pickup_location_id if st.is_pickup else ord_obj.delivery_location_id
+                        gl = sess.loc_by_id[lid]
+                        chosen_cells.add(int(weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon))))
+        if not chosen_cells:
             for lid in sess.active_loc_ids:
                 gl = sess.loc_by_id[lid]
-                cid = weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon))
-                storm_mm[cid] = 35.0
+                chosen_cells.add(int(weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon))))
+
+        if wave == "light":
+            clear_mm = {cid: 0.0 for cid in list(weather_engine.cell_level.keys())}
+            light_mm = {**clear_mm, **{cid: 1.8 for cid in chosen_cells}}
+            weather_engine.update(light_mm)
+            weather_engine.update(light_mm)
+            weather_engine.ml_cell_multipliers = {}
+            weather_engine.ml_location_multipliers = {}
+            weather_engine.ml_global_multiplier = 0.96
+            weather_engine.storm_active = False
+        elif wave == "storm":
+            clear_mm = {cid: 0.0 for cid in list(weather_engine.cell_level.keys())}
+            storm_mm = {**clear_mm, **{cid: 38.0 for cid in chosen_cells}}
             weather_engine.update(storm_mm)
             weather_engine.update(storm_mm)
+            weather_engine.ml_cell_multipliers = {cid: 0.45 for cid in chosen_cells}
+            weather_engine.ml_location_multipliers = {}
+            weather_engine.ml_global_multiplier = 1.0
             weather_engine.storm_active = True
-        else:
+        elif wave == "minor_shift":
+            # Dao động nhỏ ngay sau wave trước để kiểm chứng không re-optimize liên tục
+            if getattr(weather_engine, "storm_active", False):
+                weather_engine.ml_global_multiplier = 0.97
+            else:
+                weather_engine.ml_global_multiplier = 0.98
+        else:  # clear
             clear_mm = {cid: 0.0 for cid in list(weather_engine.cell_level.keys())}
             weather_engine.update(clear_mm)
             weather_engine.update(clear_mm)
+            weather_engine.ml_cell_multipliers = {}
+            weather_engine.ml_location_multipliers = {}
+            weather_engine.ml_global_multiplier = 1.0
             weather_engine.storm_active = False
 
     weather_engine.metric_bump = getattr(weather_engine, "metric_bump", 0) + 1
-    tick_res = rolling_tick_session(
+    res = rolling_tick_session(
         session=sess,
         routing_engine_mod=routing_engine,
         cch_ctx=cch_ctx,
@@ -1149,9 +1207,31 @@ def vrp_simulate_storm(
         force_reopt=False,
         max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
         matrix_threads=MATRIX_THREADS,
+        allow_cch_customize=customize_cch,
     )
-    tick_res["storm_active"] = bool(getattr(weather_engine, "storm_active", False))
-    return tick_res
+    res["wave"] = wave
+    res["storm_active"] = bool(getattr(weather_engine, "storm_active", False))
+    return res
+
+
+@app.post("/vrp/plan/{session_id}/weather-wave", summary="Kích hoạt wave thời tiết (light / storm / minor_shift / clear) trong Simulation")
+def vrp_weather_wave(session_id: str, req: WeatherWaveReq):
+    if not hasattr(routing_engine, "solve_pdptw_hybrid"):
+        raise HTTPException(status_code=503, detail="C++ Hybrid Solver chưa sẵn sàng.")
+    sm = _ensure_session_manager()
+    sess = sm.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
+    if req.wave.strip().lower() not in ("light", "storm", "minor_shift", "clear"):
+        raise HTTPException(status_code=400, detail="wave phải là một trong: light, storm, minor_shift, clear")
+    return _apply_weather_wave_to_session(
+        sess=sess,
+        wave=req.wave,
+        current_time=req.current_time,
+        target_cells=req.target_cells,
+        target_vehicle_id=req.target_vehicle_id,
+        customize_cch=req.customize_cch,
+    )
 
 
 class Phase7SpeedMultipliersReq(BaseModel):
