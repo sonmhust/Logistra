@@ -1,9 +1,9 @@
 # pyrefly: ignore [missing-import]
-from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Response, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 # pyrefly: ignore [missing-import]
 from fastapi.staticfiles import StaticFiles
 # pyrefly: ignore [missing-import]
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 try:
     # pyrefly: ignore [missing-import]
     from fastapi.responses import ORJSONResponse as DefaultFastResponse
@@ -13,7 +13,7 @@ except Exception:
 from fastapi.middleware.cors import CORSMiddleware
 # pyrefly: ignore [missing-import]
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import Any, Optional, List, Set
 import asyncio
 import base64
 import sys
@@ -25,6 +25,7 @@ from app.batcher import SelfClockingBatcher, QueueFullError
 from app.coverage import build_or_load_coverage_mask, point_in_coverage
 from app.vrp.address_verifier import suggest_locations, verify_and_resolve_address
 from app.vrp.confirmation_store import DriverConfirmationStore
+from app.vrp.event_hub import VehicleEventHub
 from app.vrp.fleet_store import (
     FleetTypeCatalogStore,
     VehicleOffOverride,
@@ -687,7 +688,7 @@ def _ensure_vrp_geocoder() -> WA5TierGeocoder:
     return vrp_geocoder
 
 
-@app.post("/vrp/import-xlsx", summary="Đọc & kiểm định XLSX 6 sheet + Geocoding 5 tầng Washington (Phase 6.1-A)")
+@app.post("/vrp/import-xlsx", summary="Đọc & kiểm định XLSX 5 sheet + Geocoding 5 tầng Washington (Phase 6.1-A)")
 async def vrp_import_xlsx(
     file: UploadFile = File(...),
     require_order_items: bool = Query(default=True),
@@ -927,7 +928,7 @@ def download_vehicle_types_template():
     )
 
 
-@app.get("/vrp/templates/orders.xlsx", summary="Tải file XLSX mẫu Đơn hàng 6 sheet")
+@app.get("/vrp/templates/orders.xlsx", summary="Tải file XLSX mẫu Đơn hàng 5 sheet")
 def download_orders_template():
     sample_path = os.path.join(os.path.dirname(__file__), "vrp", "fixtures", "wa_sample_day.xlsx")
     if not os.path.isfile(sample_path):
@@ -937,7 +938,7 @@ def download_orders_template():
     return Response(
         content=data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="Orders_6sheet_template.xlsx"'},
+        headers={"Content-Disposition": 'attachment; filename="Orders_5sheet_template.xlsx"'},
     )
 
 
@@ -953,6 +954,19 @@ def download_orders_stress_template():
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="Orders_200_stress_test.xlsx"'},
     )
+
+
+vrp_event_hub = VehicleEventHub()
+
+
+def _publish_changed_vehicles(session_id: str, res: Any, reason: str) -> None:
+    if not isinstance(res, dict):
+        return
+    changed = res.get("changed_vehicles")
+    if changed is None and isinstance(res.get("plan"), dict):
+        changed = res["plan"].get("changed_vehicles")
+    if changed:
+        vrp_event_hub.publish_batch(session_id, changed, reason)
 
 
 def _ensure_session_manager() -> DispatchSessionManager:
@@ -986,7 +1000,7 @@ async def vrp_plan_day_start(
     geo = _ensure_vrp_geocoder()
     fstore = _ensure_fleet_store()
     sm = _ensure_session_manager()
-    return plan_day_start_from_workbook(
+    res = plan_day_start_from_workbook(
         raw_xlsx=raw,
         geocoder=geo,
         fleet_store=fstore,
@@ -1003,7 +1017,11 @@ async def vrp_plan_day_start(
         session_manager=sm,
         current_time_str=current_time,
         time_to_wait_min=time_to_wait_min,
+        redis_client=cache,
     )
+    if isinstance(res, dict) and res.get("ok") and res.get("session_id"):
+        _publish_changed_vehicles(res["session_id"], res, "DAY_START")
+    return res
 
 
 @app.post("/vrp/plan/{session_id}/orders/add", summary="Thêm đơn hàng động tức thì (Fast Path + ACCEPT/DEFER/REJECT)")
@@ -1015,7 +1033,7 @@ def vrp_add_order(session_id: str, payload: dict):
     if sess is None:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
     geo = _ensure_vrp_geocoder()
-    return add_order_to_session(
+    res = add_order_to_session(
         session=sess,
         geocoder=geo,
         routing_engine_mod=routing_engine,
@@ -1026,6 +1044,8 @@ def vrp_add_order(session_id: str, payload: dict):
         matrix_threads=MATRIX_THREADS,
         max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
     )
+    _publish_changed_vehicles(session_id, res, "ORDER_ADDED")
+    return res
 
 
 @app.post("/vrp/plan/{session_id}/deferred/retry-due", summary="Thử lại các đơn DEFERRED đã tới hạn (FIFO Round-Robin)")
@@ -1040,12 +1060,14 @@ def vrp_retry_deferred(
     sess = sm.get_session(session_id)
     if sess is None:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
-    return retry_due_deferred(
+    res = retry_due_deferred(
         session=sess,
         routing_engine_mod=routing_engine,
         current_time_str=current_time,
         force_all=force_all,
     )
+    _publish_changed_vehicles(session_id, res, "RETRY_DEFERRED")
+    return res
 
 
 @app.post("/vrp/plan/{session_id}/reoptimize", summary="Tái tối ưu đội xe (bảo toàn 30 phút cam kết) & gom đơn DEFERRED")
@@ -1061,7 +1083,7 @@ def vrp_reoptimize_session(
     sess = sm.get_session(session_id)
     if sess is None:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
-    return reoptimize_session(
+    res = reoptimize_session(
         session=sess,
         routing_engine_mod=routing_engine,
         current_time_str=current_time,
@@ -1072,6 +1094,8 @@ def vrp_reoptimize_session(
         max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
         matrix_threads=MATRIX_THREADS,
     )
+    _publish_changed_vehicles(session_id, res, "MANUAL_REOPTIMIZE")
+    return res
 
 
 @app.post("/vrp/plan/{session_id}/tick", summary="Chu kỳ Rolling-Horizon: đồng bộ metric thời tiết, retry Deferred & re-optimize khi lệch ETA")
@@ -1088,7 +1112,7 @@ def vrp_rolling_tick_session(
     sess = sm.get_session(session_id)
     if sess is None:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
-    return rolling_tick_session(
+    res = rolling_tick_session(
         session=sess,
         routing_engine_mod=routing_engine,
         cch_ctx=cch_ctx,
@@ -1102,6 +1126,8 @@ def vrp_rolling_tick_session(
         max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
         matrix_threads=MATRIX_THREADS,
     )
+    _publish_changed_vehicles(session_id, res, "ROLLING_TICK")
+    return res
 
 
 @app.post("/vrp/plan/{session_id}/simulate-storm", summary="Bật/tắt bão mưa (Fixture P5) trên vùng hoạt động + đồng bộ CCH metric & Rolling Tick")
@@ -1119,26 +1145,83 @@ def vrp_simulate_storm(
 
     currently_storm = bool(getattr(weather_engine, "storm_active", False))
     want_storm = (not currently_storm) if action == "toggle" else (action == "storm")
+    return _apply_weather_wave_to_session(
+        sess=sess,
+        wave="storm" if want_storm else "clear",
+        current_time=current_time,
+        target_cells=None,
+        customize_cch=True,
+    )
 
+
+class WeatherWaveReq(BaseModel):
+    wave: str = "light"  # light | storm | minor_shift | clear
+    current_time: Optional[str] = None
+    target_cells: Optional[List[int]] = None
+    target_vehicle_id: Optional[str] = None
+    customize_cch: bool = True
+
+
+def _apply_weather_wave_to_session(
+    *,
+    sess: Any,
+    wave: str,
+    current_time: Optional[str] = None,
+    target_cells: Optional[List[int]] = None,
+    target_vehicle_id: Optional[str] = None,
+    customize_cch: bool = True,
+) -> dict:
+    wave = wave.strip().lower()
     if weather_grid is not None:
-        if want_storm:
-            # Áp dụng mưa lớn trực tiếp lên các ô lưới có xe/đơn hàng đang hoạt động
-            storm_mm = {}
+        chosen_cells: Set[int] = set(int(c) for c in (target_cells or []))
+        if not chosen_cells and target_vehicle_id:
+            for v_idx, r in enumerate(sess.cpp_routes):
+                if sess.vehicles[v_idx].vehicle_id == target_vehicle_id:
+                    for st in r.stops:
+                        ord_obj = sess.orders[st.order_idx]
+                        lid = ord_obj.pickup_location_id if st.is_pickup else ord_obj.delivery_location_id
+                        gl = sess.loc_by_id[lid]
+                        chosen_cells.add(int(weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon))))
+        if not chosen_cells:
             for lid in sess.active_loc_ids:
                 gl = sess.loc_by_id[lid]
-                cid = weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon))
-                storm_mm[cid] = 35.0
+                chosen_cells.add(int(weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon))))
+
+        if wave == "light":
+            clear_mm = {cid: 0.0 for cid in list(weather_engine.cell_level.keys())}
+            light_mm = {**clear_mm, **{cid: 1.8 for cid in chosen_cells}}
+            weather_engine.update(light_mm)
+            weather_engine.update(light_mm)
+            weather_engine.ml_cell_multipliers = {}
+            weather_engine.ml_location_multipliers = {}
+            weather_engine.ml_global_multiplier = 0.96
+            weather_engine.storm_active = False
+        elif wave == "storm":
+            clear_mm = {cid: 0.0 for cid in list(weather_engine.cell_level.keys())}
+            storm_mm = {**clear_mm, **{cid: 38.0 for cid in chosen_cells}}
             weather_engine.update(storm_mm)
             weather_engine.update(storm_mm)
+            weather_engine.ml_cell_multipliers = {cid: 0.45 for cid in chosen_cells}
+            weather_engine.ml_location_multipliers = {}
+            weather_engine.ml_global_multiplier = 1.0
             weather_engine.storm_active = True
-        else:
+        elif wave == "minor_shift":
+            # Dao động nhỏ ngay sau wave trước để kiểm chứng không re-optimize liên tục
+            if getattr(weather_engine, "storm_active", False):
+                weather_engine.ml_global_multiplier = 0.97
+            else:
+                weather_engine.ml_global_multiplier = 0.98
+        else:  # clear
             clear_mm = {cid: 0.0 for cid in list(weather_engine.cell_level.keys())}
             weather_engine.update(clear_mm)
             weather_engine.update(clear_mm)
+            weather_engine.ml_cell_multipliers = {}
+            weather_engine.ml_location_multipliers = {}
+            weather_engine.ml_global_multiplier = 1.0
             weather_engine.storm_active = False
 
     weather_engine.metric_bump = getattr(weather_engine, "metric_bump", 0) + 1
-    tick_res = rolling_tick_session(
+    res = rolling_tick_session(
         session=sess,
         routing_engine_mod=routing_engine,
         cch_ctx=cch_ctx,
@@ -1149,9 +1232,32 @@ def vrp_simulate_storm(
         force_reopt=False,
         max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
         matrix_threads=MATRIX_THREADS,
+        allow_cch_customize=customize_cch,
     )
-    tick_res["storm_active"] = bool(getattr(weather_engine, "storm_active", False))
-    return tick_res
+    res["wave"] = wave
+    res["storm_active"] = bool(getattr(weather_engine, "storm_active", False))
+    _publish_changed_vehicles(sess.session_id, res, f"WEATHER_WAVE_{wave.upper()}")
+    return res
+
+
+@app.post("/vrp/plan/{session_id}/weather-wave", summary="Kích hoạt wave thời tiết (light / storm / minor_shift / clear) trong Simulation")
+def vrp_weather_wave(session_id: str, req: WeatherWaveReq):
+    if not hasattr(routing_engine, "solve_pdptw_hybrid"):
+        raise HTTPException(status_code=503, detail="C++ Hybrid Solver chưa sẵn sàng.")
+    sm = _ensure_session_manager()
+    sess = sm.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
+    if req.wave.strip().lower() not in ("light", "storm", "minor_shift", "clear"):
+        raise HTTPException(status_code=400, detail="wave phải là một trong: light, storm, minor_shift, clear")
+    return _apply_weather_wave_to_session(
+        sess=sess,
+        wave=req.wave,
+        current_time=req.current_time,
+        target_cells=req.target_cells,
+        target_vehicle_id=req.target_vehicle_id,
+        customize_cch=req.customize_cch,
+    )
 
 
 class Phase7SpeedMultipliersReq(BaseModel):
@@ -1208,6 +1314,7 @@ def vrp_apply_phase7_speed_multipliers(session_id: str, req: Phase7SpeedMultipli
         res = {"ok": True, "metric_sync": sync_info, "reoptimized": False}
 
     res["model_version"] = req.model_version
+    _publish_changed_vehicles(session_id, res, f"ML_MODEL_{req.model_version}")
     return res
 
 
@@ -1220,7 +1327,7 @@ def vrp_end_of_day(session_id: str):
     return end_of_day_rollover(session=sess, session_manager=sm)
 
 
-@app.get("/vrp/plan/{session_id}/backlog/export-xlsx", summary="Xuất file XLSX 6 sheet cho Công việc ngày mai (Backlog + DEFERRED)")
+@app.get("/vrp/plan/{session_id}/backlog/export-xlsx", summary="Xuất file XLSX 5 sheet cho Công việc ngày mai (Backlog + DEFERRED)")
 def vrp_export_backlog_xlsx(session_id: str):
     sm = _ensure_session_manager()
     sess = sm.get_session(session_id)
@@ -1234,16 +1341,31 @@ def vrp_export_backlog_xlsx(session_id: str):
     )
 
 
-@app.get("/vrp/plan/{session_id}/vehicles/{vehicle_id}/geometry", summary="Lấy Polyline5 & danh sách điểm dừng của 1 xe để vẽ Map Drawer")
-def vrp_vehicle_geometry(session_id: str, vehicle_id: str):
+@app.get("/vrp/plan/{session_id}/vehicles/{vehicle_id}/geometry", summary="Lấy Polyline5 & danh sách điểm dừng của 1 xe (hỗ trợ Redis cache theo route_epoch/route_seq)")
+def vrp_vehicle_geometry(session_id: str, vehicle_id: str, v: Optional[str] = Query(default=None)):
     if not cch_ctx or not snap:
         raise HTTPException(status_code=503, detail="CCH Engine chưa sẵn sàng.")
     sm = _ensure_session_manager()
     sess = sm.get_session(session_id)
     if sess is None:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
+
+    ep = int(getattr(sess, "route_epoch", 1))
+    seq = int(sess.vehicle_route_seq.get(vehicle_id, 1))
+    cache_key = f"vrp_geo:{session_id}:{vehicle_id}:{ep}:{seq}"
+
+    if cache is not None:
+        try:
+            cached_raw = cache.get(cache_key)
+            if cached_raw:
+                data = json.loads(cached_raw)
+                data["cache_hit"] = True
+                return data
+        except Exception:
+            pass
+
     try:
-        return build_vehicle_route_geometry(
+        geo = build_vehicle_route_geometry(
             session=sess,
             vehicle_id=vehicle_id,
             routing_engine_mod=routing_engine,
@@ -1252,6 +1374,107 @@ def vrp_vehicle_geometry(session_id: str, vehicle_id: str):
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+
+    geo["cache_hit"] = False
+    if cache is not None and geo.get("ok"):
+        try:
+            cache.setex(cache_key, 7200, json.dumps(geo))
+        except Exception:
+            pass
+    return geo
+
+
+def _current_vehicle_event_snapshot(sess: Any, vehicle_id: str) -> dict:
+    ep = int(getattr(sess, "route_epoch", 1))
+    seq = int(sess.vehicle_route_seq.get(vehicle_id, 1))
+    return {
+        "event": "ROUTE_STATE",
+        "session_id": sess.session_id,
+        "vehicle_id": vehicle_id,
+        "route_epoch": ep,
+        "route_seq": seq,
+        "route_version": f"{ep}.{seq}",
+        "reason": "INITIAL_SNAPSHOT",
+    }
+
+
+@app.get("/vrp/plan/{session_id}/vehicles/{vehicle_id}/events", summary="SSE stream đẩy thông báo nhẹ khi lộ trình xe thay đổi (Admin / Driver App)")
+async def vrp_vehicle_sse_events(session_id: str, vehicle_id: str, request: Request):
+    sm = _ensure_session_manager()
+    sess = sm.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
+
+    loop = asyncio.get_running_loop()
+    q = vrp_event_hub.subscribe(session_id, vehicle_id, loop)
+
+    async def event_stream():
+        try:
+            init_ev = _current_vehicle_event_snapshot(sess, vehicle_id)
+            yield f"event: route_state\ndata: {json.dumps(init_ev)}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    ev = await asyncio.wait_for(q.get(), timeout=15.0)
+                    yield f"event: route_updated\ndata: {json.dumps(ev)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            vrp_event_hub.unsubscribe(session_id, vehicle_id, q)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.websocket("/vrp/ws/{session_id}/{vehicle_id}")
+async def vrp_vehicle_websocket(websocket: WebSocket, session_id: str, vehicle_id: str):
+    """WebSocket 2 chiều cho Driver App: nhận ROUTE_UPDATED push & nhận GPS/PING từ tài xế."""
+    sm = _ensure_session_manager()
+    sess = sm.get_session(session_id)
+    if sess is None:
+        await websocket.close(code=4404, reason="Session not found")
+        return
+
+    await websocket.accept()
+    loop = asyncio.get_running_loop()
+    q = vrp_event_hub.subscribe(session_id, vehicle_id, loop)
+    try:
+        await websocket.send_json(_current_vehicle_event_snapshot(sess, vehicle_id))
+
+        async def _sender():
+            while True:
+                ev = await q.get()
+                await websocket.send_json(ev)
+
+        async def _receiver():
+            while True:
+                txt = await websocket.receive_text()
+                if txt.strip().upper() == "PING":
+                    await websocket.send_json({"event": "PONG", "vehicle_id": vehicle_id})
+
+        t_send = asyncio.create_task(_sender())
+        t_recv = asyncio.create_task(_receiver())
+        done, pending = await asyncio.wait(
+            {t_send, t_recv}, return_when=asyncio.FIRST_COMPLETED
+        )
+        for task in pending:
+            task.cancel()
+        for task in done:
+            exc = task.exception()
+            if exc and not isinstance(exc, WebSocketDisconnect):
+                raise exc
+    except WebSocketDisconnect:
+        pass
+    finally:
+        vrp_event_hub.unsubscribe(session_id, vehicle_id, q)
 
 
 @app.get("/health")

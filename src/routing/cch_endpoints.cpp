@@ -9,6 +9,7 @@
 #include <fstream>
 #include <list>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 
 namespace {
@@ -330,6 +331,7 @@ bool loadCCHContext(CCHEngineContext& ctx,
     ctx.store.publish(std::move(snap));
 
     clearCCHSnapCache();
+    ensureCCHLevelSchedule(*topo);
 
     // Nạp hoặc tính Iterative Tarjan Largest SCC cho MODE_CAR rồi cache ra scc_mask.bin
     std::string mask_path = "scc_mask.bin";
@@ -482,4 +484,130 @@ CCHRouteResult findShortestPathCCHEndpoints(const CCHEngineContext& ctx,
     }
     result.distance_m = dist_m;
     return result;
+}
+
+uint64_t applyWeatherGridOverrides(CCHEngineContext& ctx,
+                                   const WeatherGrid& grid,
+                                   const std::vector<double>& cell_speed_mult,
+                                   const std::string& source,
+                                   uint32_t num_threads)
+{
+    if (!ctx.topo || !ctx.base_snapshot || !ctx.base_snapshot->metric) {
+        return 0;
+    }
+    auto cur_snap = ctx.store.acquire();
+    uint64_t cur_ver = cur_snap ? cur_snap->version : ctx.base_snapshot->version;
+    uint64_t next_ver = cur_ver + 1;
+    int64_t unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
+    bool any_modified = false;
+    uint32_t n_cells = grid.numCells();
+    double chg_min_lat = 90.0, chg_max_lat = -90.0;
+    double chg_min_lon = 180.0, chg_max_lon = -180.0;
+    if (cell_speed_mult.size() >= n_cells) {
+        for (uint32_t cid = 0; cid < n_cells; ++cid) {
+            if (std::abs(cell_speed_mult[cid] - 1.0) > 1e-4) {
+                any_modified = true;
+                WeatherCellBBox b = grid.getCellBBox(cid);
+                chg_min_lat = std::min(chg_min_lat, b.min_lat);
+                chg_max_lat = std::max(chg_max_lat, b.max_lat);
+                chg_min_lon = std::min(chg_min_lon, b.min_lon);
+                chg_max_lon = std::max(chg_max_lon, b.max_lon);
+            }
+        }
+    }
+
+    // Nếu mọi ô đều bình thường (1.0) -> khôi phục nhanh từ base_snapshot mà không cần chạy customize
+    if (!any_modified) {
+        auto dry_snap = std::make_shared<MetricSnapshot>();
+        dry_snap->version = next_ver;
+        dry_snap->created_unix_ms = unix_ms;
+        dry_snap->source = source.empty() ? std::string("base") : source;
+        dry_snap->metric = ctx.base_snapshot->metric;
+        dry_snap->topology_id = ctx.topology_id;
+        dry_snap->customize_ms = 0.0;
+        ctx.store.publish(std::move(dry_snap));
+        return next_ver;
+    }
+
+    auto t0 = std::chrono::steady_clock::now();
+    const CCHTopology& topo = *ctx.topo;
+    const CCHMetric& base_met = *ctx.base_snapshot->metric;
+    uint32_t m = topo.num_arcs;
+
+    auto new_metric = std::make_shared<CCHMetric>();
+    new_metric->initEmpty(m, false);
+    new_metric->version = next_ver;
+
+    uint32_t threads = num_threads == 0 ? std::max(1u, std::thread::hardware_concurrency()) : num_threads;
+    threads = std::min<uint32_t>(threads, std::max<uint32_t>(1u, m / 4096u + 1u));
+
+    auto worker = [&](uint32_t beg, uint32_t end) {
+        for (uint32_t a = beg; a < end; ++a) {
+            bool orig_u = (base_met.mid_u[a] == CCH_NO_NODE && base_met.mu[a] < W_INF);
+            bool orig_d = (base_met.mid_d[a] == CCH_NO_NODE && base_met.md[a] < W_INF);
+            if (!orig_u && !orig_d) continue;
+
+            uint32_t u_old = topo.order[topo.up_tail[a]];
+            uint32_t v_old = topo.order[topo.up_head[a]];
+            double mid_lat = 0.5 * (ctx.lat[u_old] + ctx.lat[v_old]);
+            double mid_lon = 0.5 * (ctx.lon[u_old] + ctx.lon[v_old]);
+            if (mid_lat < chg_min_lat || mid_lat > chg_max_lat ||
+                mid_lon < chg_min_lon || mid_lon > chg_max_lon) {
+                if (orig_u) new_metric->mu[a] = base_met.mu[a];
+                if (orig_d) new_metric->md[a] = base_met.md[a];
+                continue;
+            }
+            uint32_t cid = grid.getCellId(mid_lat, mid_lon);
+            double sp = (cid < cell_speed_mult.size()) ? cell_speed_mult[cid] : 1.0;
+
+            if (sp <= 0.0) {
+                continue; // W_INF (đóng đường)
+            }
+            if (std::abs(sp - 1.0) <= 1e-4) {
+                if (orig_u) new_metric->mu[a] = base_met.mu[a];
+                if (orig_d) new_metric->md[a] = base_met.md[a];
+                continue;
+            }
+            double clamped_sp = std::max(0.2, std::min(1.5, sp));
+            auto scaleW = [&](uint32_t w) -> uint32_t {
+                double nw = std::round(static_cast<double>(w) / clamped_sp);
+                if (nw < 1.0) nw = 1.0;
+                if (nw >= static_cast<double>(W_INF)) nw = static_cast<double>(W_INF - 1);
+                return static_cast<uint32_t>(nw);
+            };
+            if (orig_u) new_metric->mu[a] = scaleW(base_met.mu[a]);
+            if (orig_d) new_metric->md[a] = scaleW(base_met.md[a]);
+        }
+    };
+
+    if (threads <= 1) {
+        worker(0, m);
+    } else {
+        std::vector<std::thread> pool;
+        pool.reserve(threads);
+        uint32_t chunk = (m + threads - 1) / threads;
+        for (uint32_t t = 0; t < threads; ++t) {
+            uint32_t beg = t * chunk;
+            if (beg >= m) break;
+            uint32_t end = std::min<uint32_t>(m, beg + chunk);
+            pool.emplace_back(worker, beg, end);
+        }
+        for (auto& th : pool) th.join();
+    }
+
+    customizeBasicParallel(topo, *new_metric, threads);
+    double cust_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t0).count();
+
+    auto snap = std::make_shared<MetricSnapshot>();
+    snap->version = next_ver;
+    snap->created_unix_ms = unix_ms;
+    snap->source = source.empty() ? std::string("weather") : source;
+    snap->metric = std::move(new_metric);
+    snap->topology_id = ctx.topology_id;
+    snap->customize_ms = cust_ms;
+    ctx.store.publish(std::move(snap));
+    return next_ver;
 }

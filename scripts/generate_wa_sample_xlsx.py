@@ -1,4 +1,4 @@
-"""Generate a clean 6-sheet Phase 6.1 Washington State sample workbook (app/vrp/fixtures/wa_sample_day.xlsx)."""
+"""Generate a clean 5-sheet Phase 6.1 Washington State sample workbook (app/vrp/fixtures/wa_sample_day.xlsx)."""
 from __future__ import annotations
 
 import os
@@ -27,14 +27,7 @@ def build_wa_sample_xlsx(out_path: str) -> str:
     ws_dep.append(["depot_id", "location_id", "name", "open_time", "close_time"])
     ws_dep.append(["D1", "DEP_SEA", "Seattle Hub", "06:00", "22:00"])
 
-    # 3. Vehicles
-    ws_veh = wb.create_sheet("Vehicles")
-    ws_veh.append(["vehicle_id", "license_plate", "depot_id", "cap_weight_kg", "cap_volume_m3", "cap_pallets", "cap_units", "features", "shift_start", "shift_end", "fixed_cost", "cost_per_km", "cost_per_hour", "max_distance_km"])
-    ws_veh.append(["V1", "WA-701A", "D1", 2500, 14.0, 10, 500, "liftgate,reefer", "07:00", "19:00", 120, 1.4, 42, 350])
-    ws_veh.append(["V2", "WA-702B", "D1", 1500, 9.0, 6, 300, "liftgate", "07:30", "18:30", 95, 1.1, 36, 300])
-    ws_veh.append(["V3", "WA-703C", "D1", 4000, 22.0, 16, 800, "liftgate,hazmat,high_roof", "06:30", "20:00", 160, 1.7, 48, 450])
-
-    # 4. Orders
+    # 3. Orders
     ws_ord = wb.create_sheet("Orders")
     ws_ord.append(["order_id", "pickup_location_id", "delivery_location_id", "weight_kg", "volume_m3", "pallets", "units", "pickup_tw_start", "pickup_tw_end", "delivery_tw_start", "delivery_tw_end", "service_pickup_min", "service_delivery_min", "required_features", "priority", "penalty_unserved"])
     ws_ord.append(["ORD_101", "DEP_SEA", "LOC_01", 120.0, 1.2, 1, 10, "07:00", "10:00", "08:00", "12:00", 10, 12, "", 1, 600])

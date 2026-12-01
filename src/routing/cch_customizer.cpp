@@ -1,5 +1,8 @@
 #include "routing/cch_metric.h"
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 #include <utility>
 
@@ -87,6 +90,31 @@ void customizeBasic(const CCHTopology& topo, CCHMetric& metric) {
     }
 }
 
+void ensureCCHLevelSchedule(const CCHTopology& topo) {
+    if (topo.num_arcs == 0) return;
+    static std::mutex g_sched_mtx;
+    if (topo.cached_level_arcs.size() == topo.num_arcs) return;
+    std::lock_guard<std::mutex> lk(g_sched_mtx);
+    if (topo.cached_level_arcs.size() == topo.num_arcs) return;
+
+    uint32_t max_lv = topo.max_level;
+    std::vector<uint32_t> off(max_lv + 2, 0);
+    for (uint32_t a = 0; a < topo.num_arcs; ++a) {
+        off[topo.level[topo.up_tail[a]] + 1]++;
+    }
+    for (uint32_t lv = 1; lv <= max_lv + 1; ++lv) {
+        off[lv] += off[lv - 1];
+    }
+    std::vector<uint32_t> arcs(topo.num_arcs);
+    std::vector<uint32_t> cur = off;
+    for (uint32_t a = 0; a < topo.num_arcs; ++a) {
+        uint32_t lv = topo.level[topo.up_tail[a]];
+        arcs[cur[lv]++] = a;
+    }
+    topo.cached_level_offsets = std::move(off);
+    topo.cached_level_arcs = std::move(arcs);
+}
+
 void customizeBasicParallel(const CCHTopology& topo, CCHMetric& metric, uint32_t num_threads) {
     if (topo.num_arcs == 0) return;
     if (num_threads == 0) {
@@ -97,21 +125,54 @@ void customizeBasicParallel(const CCHTopology& topo, CCHMetric& metric, uint32_t
         return;
     }
 
-    // Gom các cung theo level[x] (Section 7.4: các cung cùng level độc lập nhau hoàn toàn)
+    ensureCCHLevelSchedule(topo);
     uint32_t max_lv = topo.max_level;
-    std::vector<uint32_t> level_offsets(max_lv + 2, 0);
-    for (uint32_t a = 0; a < topo.num_arcs; ++a) {
-        level_offsets[topo.level[topo.up_tail[a]] + 1]++;
-    }
-    for (uint32_t lv = 1; lv <= max_lv + 1; ++lv) {
-        level_offsets[lv] += level_offsets[lv - 1];
-    }
 
-    std::vector<uint32_t> level_arcs(topo.num_arcs);
-    std::vector<uint32_t> cur = level_offsets;
-    for (uint32_t a = 0; a < topo.num_arcs; ++a) {
-        uint32_t lv = topo.level[topo.up_tail[a]];
-        level_arcs[cur[lv]++] = a;
+    const auto& level_offsets = topo.cached_level_offsets;
+    const auto& level_arcs = topo.cached_level_arcs;
+
+    // Duy trì đúng 1 nhóm luồng suốt vòng đời customize + dynamic batch=32 (cân bằng tải đều ở cả level >= 16)
+    uint32_t pool_size = num_threads;
+    std::mutex mtx;
+    std::condition_variable cv_work;
+    std::condition_variable cv_done;
+    bool stop_pool = false;
+    uint64_t work_gen = 0;
+    uint32_t active_workers = 0;
+    uint32_t cur_begin = 0;
+    uint32_t cur_end = 0;
+    std::atomic<uint32_t> cur_idx{0};
+
+    std::vector<std::thread> pool;
+    pool.reserve(pool_size);
+    for (uint32_t w = 0; w < pool_size; ++w) {
+        pool.emplace_back([&]() {
+            uint64_t local_gen = 0;
+            while (true) {
+                uint32_t end_v = 0;
+                {
+                    std::unique_lock<std::mutex> lk(mtx);
+                    cv_work.wait(lk, [&]() { return stop_pool || work_gen > local_gen; });
+                    if (stop_pool) return;
+                    local_gen = work_gen;
+                    end_v = cur_end;
+                }
+                while (true) {
+                    uint32_t s = cur_idx.fetch_add(64, std::memory_order_relaxed);
+                    if (s >= end_v) break;
+                    uint32_t e = std::min(end_v, s + 64);
+                    for (uint32_t i = s; i < e; ++i) {
+                        customizeSingleArc(topo, metric, level_arcs[i]);
+                    }
+                }
+                {
+                    std::lock_guard<std::mutex> lk(mtx);
+                    if (--active_workers == 0) {
+                        cv_done.notify_one();
+                    }
+                }
+            }
+        });
     }
 
     for (uint32_t lv = 0; lv <= max_lv; ++lv) {
@@ -120,28 +181,31 @@ void customizeBasicParallel(const CCHTopology& topo, CCHMetric& metric, uint32_t
         uint32_t count = end - begin;
         if (count == 0) continue;
 
-        if (count < 2048) {
+        if (count < 64) {
             for (uint32_t i = begin; i < end; ++i) {
                 customizeSingleArc(topo, metric, level_arcs[i]);
             }
         } else {
-            uint32_t n_thr = std::min(num_threads, count / 1024);
-            std::vector<std::thread> workers;
-            workers.reserve(n_thr);
-            uint32_t chunk = (count + n_thr - 1) / n_thr;
-            for (uint32_t t = 0; t < n_thr; ++t) {
-                uint32_t s = begin + t * chunk;
-                uint32_t e = std::min(end, s + chunk);
-                if (s >= e) break;
-                workers.emplace_back([&, s, e]() {
-                    for (uint32_t i = s; i < e; ++i) {
-                        customizeSingleArc(topo, metric, level_arcs[i]);
-                    }
-                });
+            {
+                std::lock_guard<std::mutex> lk(mtx);
+                cur_begin = begin;
+                cur_end = end;
+                cur_idx.store(cur_begin, std::memory_order_relaxed);
+                active_workers = pool_size;
+                ++work_gen;
             }
-            for (auto& w : workers) w.join();
+            cv_work.notify_all();
+            std::unique_lock<std::mutex> lk(mtx);
+            cv_done.wait(lk, [&]() { return active_workers == 0; });
         }
     }
+
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        stop_pool = true;
+    }
+    cv_work.notify_all();
+    for (auto& th : pool) th.join();
 }
 
 void customizePerfect(const CCHTopology& topo, CCHMetric& metric, bool prune_redundant_arcs) {

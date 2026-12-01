@@ -7,6 +7,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -126,6 +127,13 @@ class DispatchSession:
     deferred_queue: BucketedDeferredQueue = field(default_factory=BucketedDeferredQueue)
     rejected_orders: List[Dict[str, Any]] = field(default_factory=list)
     next_day_backlog: List[Dict[str, Any]] = field(default_factory=list)
+    route_epoch: int = field(default_factory=lambda: int(time.time() * 1000))
+    vehicle_route_seq: Dict[str, int] = field(default_factory=dict)
+    vehicle_route_sigs: Dict[str, Tuple[Any, ...]] = field(default_factory=dict)
+    last_applied_cell_mults: Dict[int, float] = field(default_factory=dict)
+    last_cch_cell_mults: Dict[int, float] = field(default_factory=dict)
+    last_per_vehicle_impact: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    last_changed_vehicles: List[Dict[str, Any]] = field(default_factory=list)
 
 
 class DispatchSessionManager:
@@ -136,6 +144,7 @@ class DispatchSessionManager:
         self.max_sessions = max_sessions
         self._sessions: "OrderedDict[str, DispatchSession]" = OrderedDict()
         self._lock = threading.Lock()
+        self._last_epoch = int(time.time() * 1000)
 
         parent = os.path.dirname(backlog_db_path)
         if parent:
@@ -171,10 +180,27 @@ class DispatchSessionManager:
                 self._conn.execute("ALTER TABLE next_day_backlog ADD COLUMN carryover_days INTEGER NOT NULL DEFAULT 0;")
             self._conn.commit()
 
-    def create_session(self, session: DispatchSession) -> str:
+    def next_route_epoch(self, redis_client: Any = None) -> int:
+        ts_ms = int(time.time() * 1000)
+        with self._lock:
+            self._last_epoch = max(self._last_epoch + 1, ts_ms)
+            ep = self._last_epoch
+        if redis_client is not None:
+            try:
+                rv = int(redis_client.incr("vrp:global_route_epoch"))
+                ep = max(ep, ts_ms) * 1000 + (rv % 1000)
+                if rv > ep:
+                    ep = rv
+            except Exception:
+                pass
+        return ep
+
+    def create_session(self, session: DispatchSession, redis_client: Any = None) -> str:
+        ep = self.next_route_epoch(redis_client=redis_client)
         with self._lock:
             if not session.session_id:
                 session.session_id = uuid.uuid4().hex[:12]
+            session.route_epoch = ep
             self._sessions[session.session_id] = session
             self._sessions.move_to_end(session.session_id)
             while len(self._sessions) > self.max_sessions:
@@ -285,16 +311,6 @@ def export_next_day_backlog_xlsx(session: DispatchSession) -> bytes:
     _style_header(ws_dep)
     for d in session.depots:
         ws_dep.append([d.depot_id, d.location_id, d.name, d.open_time, d.close_time])
-
-    ws_veh = wb.create_sheet("Vehicles")
-    ws_veh.append(["vehicle_id", "license_plate", "depot_id", "cap_weight_kg", "cap_volume_m3", "cap_pallets", "cap_units", "features", "shift_start", "shift_end", "fixed_cost", "cost_per_km", "cost_per_hour", "max_distance_km"])
-    _style_header(ws_veh)
-    for v in session.vehicles:
-        ws_veh.append([
-            v.vehicle_id, v.license_plate, v.depot_id, v.cap_weight_kg, v.cap_volume_m3,
-            v.cap_pallets, v.cap_units, ",".join(v.features), v.shift_start, v.shift_end,
-            v.fixed_cost, v.cost_per_km, v.cost_per_hour, v.max_distance_km,
-        ])
 
     ws_ord = wb.create_sheet("Orders")
     ws_ord.append(["order_id", "pickup_location_id", "delivery_location_id", "weight_kg", "volume_m3", "pallets", "units", "pickup_tw_start", "pickup_tw_end", "delivery_tw_start", "delivery_tw_end", "service_pickup_min", "service_delivery_min", "required_features", "priority", "penalty_unserved"])

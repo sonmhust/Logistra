@@ -239,21 +239,7 @@ def build_wb():
     header_style(ws2, HDR_FILLS["Depots"])
     ws2.column_dimensions["C"].width = 20
 
-    # 3. Vehicles
-    ws3 = wb.create_sheet("Vehicles")
-    ws3.append(["vehicle_id","vehicle_name","license_plate","depot_id",
-                "cap_weight_kg","cap_volume_m3","cap_pallets","cap_units",
-                "features","shift_start","shift_end",
-                "fixed_cost","cost_per_km","cost_per_hour","max_distance_km"])
-    for v in VEHICLES:
-        ws3.append(list(v))
-    header_style(ws3, HDR_FILLS["Vehicles"])
-    ws3.column_dimensions["A"].width = 12
-    ws3.column_dimensions["B"].width = 30
-    ws3.column_dimensions["C"].width = 14
-    ws3.column_dimensions["I"].width = 24
-
-    # 4. Orders
+    # 3. Orders
     ws4 = wb.create_sheet("Orders")
     ws4.append(["order_id","pickup_location_id","delivery_location_id",
                 "weight_kg","volume_m3","pallets","units",
@@ -294,7 +280,5 @@ if __name__ == "__main__":
     print(f"Sheets: {wb.sheetnames}")
     orders_ws = wb["Orders"]
     print(f"Orders: {orders_ws.max_row - 1}")
-    veh_ws = wb["Vehicles"]
-    print(f"Vehicles: {veh_ws.max_row - 1}")
     loc_ws = wb["Locations"]
     print(f"Locations: {loc_ws.max_row - 1}")

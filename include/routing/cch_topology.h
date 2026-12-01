@@ -50,6 +50,8 @@ struct CCHTopology {
     // Level trong DAG hướng lên (dùng cho Hybrid Triangle & Parallel Customization)
     std::vector<uint32_t> level;
     uint32_t max_level = 0;
+    mutable std::vector<uint32_t> cached_level_offsets;
+    mutable std::vector<uint32_t> cached_level_arcs;
 
     // ─── Cơ chế Hybrid lưu trữ tam giác dưới (Section 6, 1402.0402v5) ────────
     // - Nếu level[x] < level_threshold: precompute sẵn trong pre_triangles[] (tốc độ O(1)).

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.vrp.address_verifier import verify_and_resolve_address
 from app.vrp.fleet_store import FleetTypeCatalogStore, VehicleOffOverride
@@ -34,11 +34,43 @@ def _sec_to_hhmm(sec: float) -> str:
     return f"{hh:02d}:{mm:02d}:{ss:02d}"
 
 
+def _sync_vehicle_route_versions(
+    session: DispatchSession,
+    extra_bump_vids: Optional[Set[str]] = None,
+) -> List[Dict[str, Any]]:
+    """So sánh chữ ký tuyến trong RAM (zero-hash) để tăng route_seq chỉ cho các xe thực sự đổi lộ trình/metric."""
+    changed: List[Dict[str, Any]] = []
+    epoch = int(getattr(session, "route_epoch", 1))
+    bump_set = extra_bump_vids or set()
+    for v_idx, r in enumerate(session.cpp_routes):
+        if not r.stops:
+            continue
+        vid = session.vehicles[v_idx].vehicle_id
+        sig = tuple((int(st.matrix_idx), bool(st.is_pickup)) for st in r.stops)
+        prev_sig = session.vehicle_route_sigs.get(vid)
+        cur_seq = int(session.vehicle_route_seq.get(vid, 0))
+        if cur_seq <= 0 or prev_sig != sig or vid in bump_set:
+            cur_seq += 1
+            session.vehicle_route_seq[vid] = cur_seq
+            session.vehicle_route_sigs[vid] = sig
+            changed.append({
+                "vehicle_id": vid,
+                "route_epoch": epoch,
+                "route_seq": cur_seq,
+                "route_version": f"{epoch}.{cur_seq}",
+            })
+    session.last_changed_vehicles = changed
+    return changed
+
+
 def _serialize_routes_and_summary(
     session: DispatchSession,
     sol: Any,
     pre_rejected: Optional[List[Dict[str, Any]]] = None,
+    extra_bump_vids: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
+    changed_vehicles = _sync_vehicle_route_versions(session, extra_bump_vids=extra_bump_vids)
+    epoch = int(getattr(session, "route_epoch", 1))
     routes_out = []
     used_vehicles = 0
     for v_idx, r in enumerate(sol.routes):
@@ -46,6 +78,7 @@ def _serialize_routes_and_summary(
             continue
         used_vehicles += 1
         veh_meta = session.vehicles[v_idx]
+        r_seq = int(session.vehicle_route_seq.get(veh_meta.vehicle_id, 1))
         stops_out = []
         peak_kg = 0.0
         peak_m3 = 0.0
@@ -79,6 +112,13 @@ def _serialize_routes_and_summary(
             "license_plate": veh_meta.license_plate,
             "depot_id": veh_meta.depot_id,
             "features": veh_meta.features,
+            "route_epoch": epoch,
+            "route_seq": r_seq,
+            "route_version": f"{epoch}.{r_seq}",
+            "impact": session.last_per_vehicle_impact.get(
+                veh_meta.vehicle_id,
+                {"status": "UNAFFECTED", "drift_min": 0.0, "new_tw_violations": 0},
+            ),
             "frozen_prefix_len": int(r.frozen_prefix_len),
             "num_stops": len(stops_out),
             "total_dist_km": round(r.total_dist_m / 1000.0, 2),
@@ -121,6 +161,8 @@ def _serialize_routes_and_summary(
     return {
         "ok": True,
         "session_id": session.session_id,
+        "route_epoch": epoch,
+        "changed_vehicles": changed_vehicles,
         "current_time": _sec_to_hhmm(session.current_time_s),
         "freeze_until": _sec_to_hhmm(session.current_time_s + session.freeze_horizon_s),
         "time_to_wait_min": round(session.time_to_wait_s / 60.0, 1),
@@ -207,6 +249,7 @@ def plan_day_start_from_workbook(
     num_starts: int = 4,
     max_snap_dist_m: float = 30000.0,
     matrix_threads: int = 4,
+    redis_client: Any = None,
 ) -> Dict[str, Any]:
     imp: WorkbookImportResult = import_vrp_workbook(raw_xlsx, require_order_items=True)
     if not imp.ok:
@@ -233,13 +276,24 @@ def plan_day_start_from_workbook(
             off_overrides=off_overrides,
             fallback_depot_id=default_depot_id,
         )
-    else:
+    elif imp.vehicles:
         vehicles_used = list(imp.vehicles)
         fleet_summary = {
             "total_owned": len(vehicles_used),
             "total_off": 0,
             "total_active": len(vehicles_used),
             "source": "xlsx_vehicles_sheet",
+        }
+    else:
+        return {
+            "ok": False,
+            "stage": "fleet_catalog",
+            "issues": [{
+                "sheet": "FleetCatalog",
+                "error_code": "NO_VEHICLES_AVAILABLE",
+                "message": "Chưa có danh mục loại xe nào. Vui lòng Import Trucks trước khi Run Planning.",
+            }],
+            "summary": imp.summary,
         }
 
     active_loc_ids: List[str] = []
@@ -410,7 +464,7 @@ def plan_day_start_from_workbook(
             )
 
     if session_manager is not None:
-        session_manager.create_session(sess)
+        session_manager.create_session(sess, redis_client=redis_client)
 
     return _serialize_routes_and_summary(sess, sol, pre_rejected_orders)
 
@@ -755,17 +809,93 @@ def sync_session_metric_and_check_drift(
     weather_grid: Any = None,
     max_snap_dist_m: float = 30000.0,
     matrix_threads: int = 4,
+    redis_client: Any = None,
+    allow_cch_customize: bool = True,
 ) -> Dict[str, Any]:
-    """Kiểm tra metric_version của CCH / WeatherRuleEngine; nếu thay đổi thì tính lại ma trận và đo độ lệch ETA."""
+    """Kiểm tra metric_version + Cell Delta-Gate -> re-customize C++ CCH khi biến động lớn -> đo Per-Vehicle Impact."""
     if cch_ctx is None or snap_tree is None:
-        return {"metric_changed": False, "metric_version": int(session.mat_res.metric_version), "max_eta_drift_min": 0.0, "tw_violations": 0, "needs_early_reopt": False}
+        return {
+            "metric_changed": False,
+            "metric_version": int(session.mat_res.metric_version),
+            "max_eta_drift_min": 0.0,
+            "tw_violations": 0,
+            "needs_early_reopt": False,
+            "cch_customized": False,
+            "per_vehicle_impact": {},
+            "impacted_vehicle_ids": [],
+        }
 
     live_ver = int(cch_ctx.metric_version())
     if weather_engine is not None:
         live_ver += int(getattr(weather_engine, "metric_bump", 0))
     sess_ver = int(getattr(session, "_applied_metric_ver", session.mat_res.metric_version))
     if live_ver == sess_ver:
-        return {"metric_changed": False, "metric_version": sess_ver, "max_eta_drift_min": 0.0, "tw_violations": 0, "needs_early_reopt": False}
+        return {
+            "metric_changed": False,
+            "metric_version": sess_ver,
+            "max_eta_drift_min": 0.0,
+            "tw_violations": 0,
+            "needs_early_reopt": False,
+            "cch_customized": False,
+            "per_vehicle_impact": dict(getattr(session, "last_per_vehicle_impact", {})),
+            "impacted_vehicle_ids": [],
+        }
+
+    ml_cell = getattr(weather_engine, "ml_cell_multipliers", {}) if weather_engine is not None else {}
+    ml_loc = getattr(weather_engine, "ml_location_multipliers", {}) if weather_engine is not None else {}
+    ml_global = float(getattr(weather_engine, "ml_global_multiplier", 1.0)) if weather_engine is not None else 1.0
+    has_weather_cells = weather_engine is not None and weather_grid is not None and bool(getattr(weather_engine, "cell_level", None))
+
+    # Tổng hợp hệ số tốc độ mong muốn theo từng cell WeatherGrid (P5 rules + Phase 7 ML)
+    target_cell_mults: Dict[int, float] = {}
+    if weather_grid is not None:
+        active_cids: Set[int] = set()
+        for lid in session.active_loc_ids:
+            gl = session.loc_by_id[lid]
+            active_cids.add(int(weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon))))
+        if has_weather_cells:
+            active_cids.update(int(c) for c in weather_engine.cell_level.keys())
+        active_cids.update(int(c) for c in ml_cell.keys())
+
+        for cid in active_cids:
+            sp = ml_global
+            if cid in ml_cell:
+                sp = min(sp, float(ml_cell[cid]))
+            if has_weather_cells:
+                lvl = weather_engine.cell_level.get(cid, "none")
+                w_sp, is_closed = weather_engine.get_speed_multiplier("primary_secondary", lvl)
+                sp = min(sp, 0.4 if is_closed else w_sp)
+            sp = max(0.2, min(1.5, sp))
+            if abs(sp - 1.0) > 1e-4:
+                target_cell_mults[cid] = sp
+
+    # Cell Delta-Gate: chỉ re-customize C++ CCH khi biến động cell lớn (>= 0.15) hoặc khôi phục từ trạng thái CCH đã override
+    prev_cch = getattr(session, "last_cch_cell_mults", {})
+    all_cch_cids = set(target_cell_mults.keys()) | set(prev_cch.keys())
+    max_cch_delta = max(
+        (abs(target_cell_mults.get(c, 1.0) - prev_cch.get(c, 1.0)) for c in all_cch_cids),
+        default=0.0,
+    )
+    cch_customized = False
+    if (
+        allow_cch_customize
+        and weather_grid is not None
+        and hasattr(routing_engine_mod, "apply_weather_grid_overrides")
+        and (max_cch_delta >= 0.15 or (bool(prev_cch) and not target_cell_mults))
+    ):
+        routing_engine_mod.apply_weather_grid_overrides(
+            cch_ctx,
+            weather_grid,
+            target_cell_mults,
+            "weather-p61d",
+            0,
+        )
+        session.last_cch_cell_mults = dict(target_cell_mults)
+        cch_customized = True
+
+    live_ver = int(cch_ctx.metric_version())
+    if weather_engine is not None:
+        live_ver += int(getattr(weather_engine, "metric_bump", 0))
 
     stops_in = [
         routing_engine_mod.MatrixStopInput(
@@ -778,53 +908,63 @@ def sync_session_metric_and_check_drift(
         cch_ctx, snap_tree, stops_in, matrix_threads, max_snap_dist_m, False
     )
 
-    # Áp dụng hệ số thời tiết (P5 WeatherRuleEngine) + Phase 7 ML speed multipliers lên ma trận time_s
+    # Scale phần chênh lệch mịn (< 0.15) hoặc location_multipliers vào new_mat.time_s
+    applied_cch = getattr(session, "last_cch_cell_mults", {})
     n = int(new_mat.n)
-    ml_cell = getattr(weather_engine, "ml_cell_multipliers", {}) if weather_engine is not None else {}
-    ml_loc = getattr(weather_engine, "ml_location_multipliers", {}) if weather_engine is not None else {}
-    ml_global = float(getattr(weather_engine, "ml_global_multiplier", 1.0)) if weather_engine is not None else 1.0
-    has_weather_cells = weather_engine is not None and weather_grid is not None and bool(getattr(weather_engine, "cell_level", None))
+    residual_mult = []
+    need_residual = False
+    for lid in session.active_loc_ids:
+        gl = session.loc_by_id[lid]
+        target_sp = ml_global
+        if lid in ml_loc:
+            target_sp = min(target_sp, float(ml_loc[lid]))
+        applied_sp = 1.0
+        if weather_grid is not None:
+            cid = int(weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon)))
+            if cid in target_cell_mults:
+                target_sp = min(target_sp, target_cell_mults[cid])
+            applied_sp = float(applied_cch.get(cid, 1.0))
+        target_sp = max(0.2, min(1.5, target_sp))
+        ratio = max(0.2, min(5.0, applied_sp / target_sp))
+        if abs(ratio - 1.0) > 1e-4:
+            need_residual = True
+        residual_mult.append(ratio)
 
-    if has_weather_cells or ml_cell or ml_loc or abs(ml_global - 1.0) > 1e-4:
-        node_time_mult = []
-        for lid in session.active_loc_ids:
-            gl = session.loc_by_id[lid]
-            sp_mult = ml_global
-            if lid in ml_loc:
-                sp_mult = min(sp_mult, float(ml_loc[lid]))
-            if weather_grid is not None:
-                cid = weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon))
-                if cid in ml_cell:
-                    sp_mult = min(sp_mult, float(ml_cell[cid]))
-                if has_weather_cells:
-                    lvl = weather_engine.cell_level.get(cid, "none")
-                    w_sp, is_closed = weather_engine.get_speed_multiplier("primary_secondary", lvl)
-                    if is_closed:
-                        sp_mult = min(sp_mult, 0.4)
-                    else:
-                        sp_mult = min(sp_mult, w_sp)
-            sp_mult = max(0.2, min(1.5, sp_mult))
-            node_time_mult.append(1.0 / sp_mult)
-
+    if need_residual:
         scaled_times = list(new_mat.time_s)
         for i in range(n):
-            mi = node_time_mult[i]
+            mi = residual_mult[i]
             for j in range(n):
-                m_avg = 0.5 * (mi + node_time_mult[j])
+                m_avg = 0.5 * (mi + residual_mult[j])
                 if abs(m_avg - 1.0) > 1e-4:
                     scaled_times[i * n + j] = scaled_times[i * n + j] * m_avg
         new_mat.time_s = scaled_times
 
-    # Ước lượng độ lệch ETA và vi phạm TW trên các điểm dừng chưa đóng băng
+    # Đo Per-Vehicle Impact trực tiếp từ new_mat.time_s (không cần lưu mảng cell/xe)
+    old_mat = session.mat_res
+    n_old = int(old_mat.n) if old_mat is not None else 0
     max_drift_s = 0.0
     tw_violations = 0
+    per_vehicle_impact: Dict[str, Dict[str, Any]] = {}
+    impacted_vids: List[str] = []
+
     for v_idx, rt in enumerate(session.cpp_routes):
         if not rt.stops:
             continue
         veh = session.vehicles[v_idx]
+        vid = veh.vehicle_id
         dep_mat = session.cpp_vehicles[v_idx].depot_matrix_idx
-        t_cur = float(veh.shift_start_s)
+        first_mat = int(rt.stops[0].matrix_idx)
+        old_tt_0 = (
+            float(old_mat.time_s[dep_mat * n_old + first_mat])
+            if (old_mat is not None and 0 <= dep_mat < n_old and 0 <= first_mat < n_old)
+            else 0.0
+        )
+        # Bảo toàn ADW start push của C++ khi xuất phát từ kho để không tính nhầm thành drift
+        t_cur = max(float(veh.shift_start_s), float(rt.stops[0].arrival_s) - old_tt_0)
         prev_mat = dep_mat
+        v_max_drift_s = 0.0
+        v_tw_viol = 0
         for st_i, st in enumerate(rt.stops):
             cur_mat = int(st.matrix_idx)
             tt_new = float(new_mat.time_s[prev_mat * n + cur_mat]) if (0 <= prev_mat < n and 0 <= cur_mat < n) else 0.0
@@ -833,27 +973,54 @@ def sync_session_metric_and_check_drift(
             tw_s = float(ord_obj.pickup_tw_start_s if st.is_pickup else ord_obj.delivery_tw_start_s)
             tw_e = float(ord_obj.pickup_tw_end_s if st.is_pickup else ord_obj.delivery_tw_end_s)
             srv_s = float(ord_obj.service_pickup_min if st.is_pickup else ord_obj.service_delivery_min) * 60.0
-            if st_i >= rt.frozen_prefix_len:
+            if st_i < rt.frozen_prefix_len:
+                # Điểm đã đóng băng giữ nguyên departure thực tế làm mốc truyền cho chặng tiếp theo
+                t_cur = max(float(st.departure_s), max(arr_new, tw_s) + srv_s) if st_i < rt.frozen_prefix_len else max(arr_new, tw_s) + srv_s
+            else:
                 drift = abs(arr_new - float(st.arrival_s))
+                if drift > v_max_drift_s:
+                    v_max_drift_s = drift
                 if drift > max_drift_s:
                     max_drift_s = drift
-                if arr_new > tw_e + 60.0:
+                was_late = float(st.arrival_s) > (tw_e + 60.0)
+                if arr_new > (tw_e + 60.0) and not was_late and arr_new > float(st.arrival_s) + 1.0:
+                    v_tw_viol += 1
                     tw_violations += 1
-            t_cur = max(arr_new, tw_s) + srv_s
+                t_cur = max(arr_new, tw_s) + srv_s
             prev_mat = cur_mat
+
+        v_drift_min = round(v_max_drift_s / 60.0, 2)
+        if v_tw_viol > 0 or v_drift_min >= 10.0:
+            v_status = "IMPACTED"
+            impacted_vids.append(vid)
+        elif v_drift_min >= 3.0:
+            v_status = "SOFT_DRIFT"
+        else:
+            v_status = "UNAFFECTED"
+        per_vehicle_impact[vid] = {
+            "status": v_status,
+            "drift_min": v_drift_min,
+            "new_tw_violations": v_tw_viol,
+        }
 
     session.mat_res = new_mat
     session._applied_metric_ver = live_ver
+    session.last_applied_cell_mults = dict(target_cell_mults)
+    session.last_per_vehicle_impact = per_vehicle_impact
+
     max_drift_min = round(max_drift_s / 60.0, 2)
-    needs_early = bool(tw_violations > 0 or max_drift_min >= 10.0)
+    needs_early = bool(impacted_vids or tw_violations > 0 or max_drift_min >= 10.0)
     return {
         "metric_changed": True,
         "old_metric_version": sess_ver,
         "metric_version": live_ver,
+        "cch_customized": cch_customized,
         "matrix_compute_ms": round(float(new_mat.compute_ms), 2),
         "max_eta_drift_min": max_drift_min,
         "tw_violations": tw_violations,
         "needs_early_reopt": needs_early,
+        "per_vehicle_impact": per_vehicle_impact,
+        "impacted_vehicle_ids": impacted_vids,
     }
 
 
@@ -868,8 +1035,11 @@ def reoptimize_session(
     snap_tree: Any = None,
     max_snap_dist_m: float = 30000.0,
     matrix_threads: int = 4,
+    redis_client: Any = None,
+    scoped_vehicle_ids: Optional[List[str]] = None,
+    extra_bump_vids: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
-    """Tái tối ưu toàn cục phần lộ trình chưa đóng băng, BẢO TOÀN cam kết 30 phút & hàng đã bốc."""
+    """Tái tối ưu phần lộ trình chưa đóng băng (hỗ trợ Scoped Re-opt), BẢO TOÀN cam kết 30 phút & hàng đã bốc."""
     if current_time_str:
         cur_s, _, ok_t = parse_time_to_seconds(current_time_str)
         if ok_t:
@@ -886,13 +1056,39 @@ def reoptimize_session(
     compute_frozen_prefixes(session, session.current_time_s)
     cfg = _build_solver_cfg(routing_engine_mod, session, alns_iters=alns_max_iterations, time_limit_s=time_limit_s)
 
-    # solve_pdptw_hybrid với initial_routes sẽ giữ nguyên [0 .. frozen_prefix_len) trên từng xe
-    # đồng thời thử chèn lại cả các đơn đang nằm trong deferred_queue!
+    # Scoped Re-optimization: khóa tạm toàn bộ stops của xe UNAFFECTED để không xáo trộn vùng không bị ảnh hưởng
+    saved_frozen_lens: Dict[int, int] = {}
+    saved_order_pins: Dict[int, Tuple[int, bool]] = {}
+    if scoped_vehicle_ids:
+        scope_set = set(scoped_vehicle_ids)
+        for v_idx, r in enumerate(session.cpp_routes):
+            vid = session.vehicles[v_idx].vehicle_id
+            if r.stops and vid not in scope_set:
+                saved_frozen_lens[v_idx] = int(r.frozen_prefix_len)
+                r.frozen_prefix_len = len(r.stops)
+                for st in r.stops:
+                    oidx = int(st.order_idx)
+                    if oidx not in saved_order_pins:
+                        co = session.cpp_orders[oidx]
+                        saved_order_pins[oidx] = (int(co.pinned_vehicle_idx), bool(co.must_go))
+                        co.pinned_vehicle_idx = v_idx
+                        co.must_go = True
+
     sol = routing_engine_mod.solve_pdptw_hybrid(
         session.cpp_vehicles, session.cpp_orders, session.mat_res, cfg, session.cpp_routes
     )
     session.cpp_routes = list(sol.routes)
     session.last_solution = sol
+
+    # Khôi phục lại freeze theo đồng hồ 30 phút & pin thật cho các tick tiếp theo
+    if saved_frozen_lens or saved_order_pins:
+        for oidx, (old_pin, old_mg) in saved_order_pins.items():
+            session.cpp_orders[oidx].pinned_vehicle_idx = old_pin
+            session.cpp_orders[oidx].must_go = old_mg
+        for v_idx, old_f in saved_frozen_lens.items():
+            if v_idx < len(session.cpp_routes):
+                session.cpp_routes[v_idx].frozen_prefix_len = old_f
+        compute_frozen_prefixes(session, session.current_time_s)
 
     # Cập nhật lại BucketedDeferredQueue: xóa đơn đã được phục vụ, đẩy đơn mới rớt vào bucket TTL
     served_oids = {
@@ -930,7 +1126,7 @@ def reoptimize_session(
                 )
             )
 
-    return _serialize_routes_and_summary(session, sol)
+    return _serialize_routes_and_summary(session, sol, extra_bump_vids=extra_bump_vids)
 
 
 def rolling_tick_session(
@@ -947,8 +1143,10 @@ def rolling_tick_session(
     time_limit_s: float = 3.0,
     max_snap_dist_m: float = 30000.0,
     matrix_threads: int = 4,
+    redis_client: Any = None,
+    allow_cch_customize: bool = True,
 ) -> Dict[str, Any]:
-    """Chu kỳ Rolling-Horizon: đồng bộ metric thời tiết -> khóa 30m freeze -> retry Deferred -> re-opt khi cần."""
+    """Chu kỳ Rolling-Horizon: đồng bộ metric thời tiết -> khóa 30m freeze -> retry Deferred -> Scoped re-opt khi cần."""
     if current_time_str:
         cur_s, _, ok_t = parse_time_to_seconds(current_time_str)
         if ok_t:
@@ -963,6 +1161,7 @@ def rolling_tick_session(
         weather_grid=weather_grid,
         max_snap_dist_m=max_snap_dist_m,
         matrix_threads=matrix_threads,
+        allow_cch_customize=allow_cch_customize,
     )
     compute_frozen_prefixes(session, session.current_time_s)
     retry_res = retry_due_deferred(
@@ -971,12 +1170,16 @@ def rolling_tick_session(
     )
 
     did_reopt = False
+    cch_bump_vids = set(metric_sync.get("impacted_vehicle_ids", [])) if metric_sync.get("cch_customized") else None
     if force_reopt or metric_sync.get("needs_early_reopt"):
+        scoped = None if force_reopt else (metric_sync.get("impacted_vehicle_ids") or None)
         plan_out = reoptimize_session(
             session=session,
             routing_engine_mod=routing_engine_mod,
             alns_max_iterations=alns_max_iterations,
             time_limit_s=time_limit_s,
+            scoped_vehicle_ids=scoped,
+            extra_bump_vids=cch_bump_vids,
         )
         did_reopt = True
     else:
@@ -989,6 +1192,7 @@ def rolling_tick_session(
         "retried_count": retry_res["retried_count"],
         "accepted_deferred_ids": retry_res["accepted_ids"],
         "reoptimized": did_reopt,
+        "changed_vehicles": plan_out.get("changed_vehicles", []),
         "plan": plan_out,
     }
 
@@ -1091,9 +1295,15 @@ def build_vehicle_route_geometry(
             "time_s": round(res.time_s, 1) if res.valid else 0.0,
         })
 
+    ep = int(getattr(session, "route_epoch", 1))
+    seq = int(session.vehicle_route_seq.get(vehicle_id, 1))
     return {
         "ok": True,
         "vehicle_id": vehicle_id,
+        "route_epoch": ep,
+        "route_seq": seq,
+        "route_version": f"{ep}.{seq}",
+        "metric_version": int(cch_ctx.metric_version()) if cch_ctx is not None else int(session.mat_res.metric_version),
         "total_dist_km": round(route.total_dist_m / 1000.0, 2),
         "total_time_min": round(route.total_time_s / 60.0, 1),
         "waypoints": waypoints,

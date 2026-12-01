@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Urbanist:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/app.css?v=en7" />
+  <link rel="stylesheet" href="/app.css?v=en9" />
 </head>
 
 <body>
@@ -48,6 +48,9 @@
         <div class="dropdown-menu" id="xlsx-menu">
           <a class="dropdown-item" href="/vrp/templates/vehicle-types.xlsx" download="VehicleTypes_template.xlsx">
             <span>Vehicle Types Template</span><span class="dropdown-tag">XLSX</span>
+          </a>
+          <a class="dropdown-item" href="/vrp/templates/orders.xlsx" download="Orders_5sheet_template.xlsx">
+            <span>Orders Sample Template (5 sheets)</span><span class="dropdown-tag">XLSX</span>
           </a>
           <a class="dropdown-item" href="/vrp/templates/orders-stress.xlsx" download="Orders_200_stress_test.xlsx">
             <span>Orders Stress Test (200 orders)</span><span class="dropdown-tag">STRESS</span>
@@ -109,14 +112,6 @@
               </svg>
               <span class="fname" id="orders-file-name">Orders List</span>
             </label>
-
-            <label class="toggle-row" for="chk-use-catalog">
-              <span>Use Fleet Catalog</span>
-              <span class="toggle-switch">
-                <input type="checkbox" id="chk-use-catalog" checked />
-                <span class="toggle-track"><span class="toggle-thumb"></span></span>
-              </span>
-            </label>
           </div>
 
           <div class="ribbon-group">
@@ -130,12 +125,12 @@
               <button type="button" class="info-btn info-tip-btn" data-tip="How many minutes to wait before a deferred order is eligible for another dispatch attempt." aria-label="Wait info">i</button>
             </label>
             <label style="font-size:12px;color:var(--text-2);display:inline-flex;align-items:center;gap:4px;">Budget:
-              <select id="inp-opt-budget" class="input tabular" style="width:128px;padding:4px 6px;" title="Day-Start Economy Optimization Budget">
-                <option value="60" selected>Economy (60s)</option>
+              <select id="inp-opt-budget" class="input tabular" style="width:128px;padding:4px 6px;" title="Day-Start Optimization Budget">
+                <option value="15" selected>Quick (15s)</option>
+                <option value="60">Economy (60s)</option>
                 <option value="180">Deep (180s)</option>
                 <option value="300">Max (300s)</option>
                 <option value="600">Oracle (600s)</option>
-                <option value="15">Quick (15s)</option>
               </select>
               <button type="button" class="info-btn info-tip-btn" data-tip="Maximum time spent searching for the most cost-effective routes. Longer budgets can reduce the number of trucks and total mileage." aria-label="Budget info">i</button>
             </label>
@@ -148,7 +143,7 @@
               <button type="button" class="info-btn info-tip-btn" data-tip="Re-check deferred orders that have finished waiting and fit them into open truck capacity, prioritizing orders closest to their deadline." aria-label="Retry Deferred info">i</button>
             </span>
             <span class="btn-with-info">
-              <button class="btn sm" id="btn-reoptimize" type="button" disabled>Re-optimize (30m)</button>
+              <button class="btn sm" id="btn-reoptimize" type="button" disabled>Re-optimize</button>
               <button type="button" class="info-btn info-tip-btn" data-tip="Re-balance remaining unstarted stops around current time while keeping the next 30 minutes locked for drivers." aria-label="Re-optimize info">i</button>
             </span>
             <span class="btn-with-info">
@@ -156,8 +151,8 @@
               <button type="button" class="info-btn info-tip-btn" data-tip="Close today's shift and roll over any remaining unserved orders so they are prioritized for tomorrow's schedule." aria-label="End of Day info">i</button>
             </span>
             <span class="btn-with-info">
-              <button class="btn sm" id="btn-sim-toggle" type="button" disabled>&#9654; Sim (60x)</button>
-              <button class="btn sm" id="btn-sim-rain" type="button" disabled title="Simulate storm weather &amp; sync ETAs">Simulate Rain</button>
+              <button class="btn sm" id="btn-sim-toggle" type="button" disabled>&#9654; Simulation</button>
+              <button type="button" class="info-btn info-tip-btn" data-tip="Opens All-Fleet map and simulates a day timeline with 4 weather waves (light drizzle, heavy storm, minor shift, clear) showing live rerouting." aria-label="Simulation info">i</button>
             </span>
           </div>
 
@@ -489,7 +484,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="/pdptw_helpers.js?v=en2"></script>
-  <script src="/app.js?v=en8"></script>
+  <script src="/app.js?v=en13"></script>
 </body>
 
 </html>
