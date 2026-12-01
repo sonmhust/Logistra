@@ -1,4 +1,4 @@
-/* FleetDispatch — Truck&Co TMS Inspired Frontend Controller (English UI) */
+/* Logistra — Fleet Orchestration Frontend Controller (English UI) */
 (function () {
   'use strict';
 
@@ -1149,12 +1149,12 @@
     fetch(API_BASE + '/health').then(function (r) { return r.json(); }).then(function (d) {
       if (!brandEl) return;
       if (d.cch_loaded && d.snap_loaded) {
-        brandEl.title = 'FleetDispatch · CCH OK · Snap OK · DB OK · v' + (d.metric_version || 1);
+        brandEl.title = 'Logistra · CCH OK · Snap OK · DB OK · v' + (d.metric_version || 1);
       } else {
-        brandEl.title = 'FleetDispatch · Loading CCH data...';
+        brandEl.title = 'Logistra · Loading CCH data...';
       }
     }).catch(function () {
-      if (brandEl) brandEl.title = 'FleetDispatch · API disconnected';
+      if (brandEl) brandEl.title = 'Logistra · API disconnected';
     });
   }
   // ── Phase 6.1-D: Unified Simulation (All-Fleet Map + 4-Wave Weather Scenario) ─
