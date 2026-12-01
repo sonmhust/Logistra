@@ -795,7 +795,7 @@
 
     var routes = state.plan.routes || [];
     var targetRoutes = state.mapMode === 'focus' ? routes.filter(function (r) { return r.vehicle_id === vehicleId; }) : routes;
-    Promise.all(targetRoutes.map(function (r) {
+    return Promise.all(targetRoutes.map(function (r) {
       var cached = state.geoCache[r.vehicle_id];
       if (cached && cached.route_epoch === r.route_epoch && cached.route_seq === r.route_seq) {
         return Promise.resolve(cached);
@@ -865,7 +865,10 @@
     var curMin = H.hhmmToMinutes(state.plan.current_time);
     var visSig = (state.plan.routes || [])
       .filter(function (r) { return state.mapMode === 'all' || r.vehicle_id === state.selectedVehicleId; })
-      .map(function (r) { return r.vehicle_id + ':' + (r.route_epoch || 1) + '.' + (r.route_seq || 1); })
+      .map(function (r) {
+        var g = state.geoCache[r.vehicle_id];
+        return r.vehicle_id + ':' + (g && g.ok ? ((g.route_epoch || 1) + '.' + (g.route_seq || 1)) : 'PENDING');
+      })
       .join(',');
     var fleetSig = String(state.sessionId || '') + '|' + String(state.selectedVehicleId || '') + '|' + String(state.mapMode || '') + '|' + visSig;
     var rebuildStatic = (_renderedFleetSig !== fleetSig);
@@ -876,6 +879,7 @@
       _renderedFleetSig = fleetSig;
     }
 
+    var activeOtherIds = {};
     (state.plan.routes || []).forEach(function (rt, idx) {
       var isSel = rt.vehicle_id === state.selectedVehicleId;
       if (state.mapMode === 'focus' && !isSel) return;
@@ -887,12 +891,13 @@
       var liveLatLon = null;
 
       if (!isSel) {
+        activeOtherIds[rt.vehicle_id] = true;
         var allPts = [];
         legs.forEach(function (leg) {
           _getDecodedPts(leg).forEach(function (p) { allPts.push(p); });
         });
         if (allPts.length >= 2) {
-          if (rebuildStatic) L.polyline(allPts, { color: col, weight: 3.2, opacity: 0.52 }).addTo(fleetStaticGroup);
+          if (rebuildStatic) L.polyline(allPts, { color: col, weight: 3.4, opacity: 0.65 }).addTo(fleetStaticGroup);
           if (!skipFit) allPts.forEach(function (p) { boundsPts.push(p); });
         }
         var otherPos = _interpolateVehicleLatLon(wps, legs, curMin);
@@ -1000,6 +1005,12 @@
           fleetTruckMarker = L.marker(liveLatLon, { icon: truckIc, zIndexOffset: 900 }).addTo(fleetMap)
             .bindPopup(truckPopHtml);
         }
+      }
+    });
+    Object.keys(fleetOtherTruckMarkers).forEach(function (k) {
+      if (!activeOtherIds[k] && fleetOtherTruckMarkers[k]) {
+        fleetMap.removeLayer(fleetOtherTruckMarkers[k]);
+        delete fleetOtherTruckMarkers[k];
       }
     });
     if (!skipFit && boundsPts.length >= 2) {
@@ -1368,10 +1379,12 @@
         .then(function (r) { return r.json(); })
         .then(function (res) {
           if (res && res.plan) applyPlanUpdate(res.plan);
-          if (mapModal.classList.contains('open') && state.selectedVehicleId) openMapPopup(state.selectedVehicleId, true);
           if (res && res.metric_sync) {
             var ms = res.metric_sync;
             showToast(dueWave.label + ': ETA drift ' + ms.max_eta_drift_min + 'm' + (res.reoptimized ? ' -> Re-optimized (30m freeze)!' : ' -> Skipped re-opt'));
+          }
+          if (mapModal.classList.contains('open') && state.selectedVehicleId) {
+            return openMapPopup(state.selectedVehicleId, true).then(function () { return res; });
           }
           return res;
         })
@@ -1390,7 +1403,9 @@
       .then(function (r) { return r.json(); })
       .then(function (res) {
         if (res && res.plan) applyPlanUpdate(res.plan);
-        if (mapModal.classList.contains('open') && state.selectedVehicleId) openMapPopup(state.selectedVehicleId, true);
+        if (mapModal.classList.contains('open') && state.selectedVehicleId) {
+          return openMapPopup(state.selectedVehicleId, true).then(function () { return res; });
+        }
         return res;
       })
       .finally(function () { _simInFlight = false; });
