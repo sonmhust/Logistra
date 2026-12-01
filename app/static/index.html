@@ -4,30 +4,26 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MyPDPTW — Fleet Dispatch &amp; Route Control Tower</title>
+  <title>FleetDispatch — Fleet Control Tower</title>
   <meta name="description"
-    content="MyPDPTW: Modern Logistics TMS for PDPTW Fleet Dispatch, Cargo Planning &amp; Route Optimization." />
+    content="FleetDispatch: Logistics TMS for Fleet Dispatch, Cargo Planning &amp; Route Optimization." />
 
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Urbanist:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/app.css?v=en9" />
+  <link rel="stylesheet" href="/app.css?v=en10" />
 </head>
 
 <body>
 
   <header id="topbar">
     <div class="topbar-left">
-      <div class="brand-mini">
-        <div class="brand-badge">PD</div>
-        <span>MyPDPTW</span>
+      <div class="brand-mini" id="brand-logo" title="FleetDispatch">
+        <div class="brand-badge">FD</div>
+        <span>FleetDispatch</span>
       </div>
-      <nav class="nav-pills" aria-label="Workspace">
-        <button class="nav-tab active" data-tab="fleet" id="tab-btn-fleet" type="button">Fleet Dispatch</button>
-        <button class="nav-tab" data-tab="routing" id="tab-btn-routing" type="button">Route Finder</button>
-      </nav>
     </div>
 
     <div class="topbar-center" id="topbar-session-strip">
@@ -269,82 +265,6 @@
         </div>
       </div>
     </section>
-
-    <!-- ══ TAB 2: ROUTE FINDER (Phase 1-5 preserved) ════════════════════════ -->
-    <section id="view-routing" class="view-pane">
-      <div id="app">
-        <div id="panel">
-          <div class="panel-header">
-            <div class="logo">
-              <div class="logo-icon">CH</div>
-              <div>
-                <div class="logo-text">MyPDPTW &mdash; Route Finder</div>
-                <div class="logo-sub">47.61N 122.33W &middot; C++ CCH Engine</div>
-              </div>
-            </div>
-          </div>
-          <div class="panel-body">
-            <div>
-              <div class="section-label">Search Location (Washington)</div>
-              <div class="search-group">
-                <input id="poi-search" class="search-input" type="text" placeholder="Seattle, Pike Place, Bellevue..."
-                  autocomplete="off" />
-                <span class="search-icon">&#9906;</span>
-                <div class="suggestion-list" id="suggestion-list"></div>
-              </div>
-            </div>
-            <div>
-              <div class="section-label">Origin &amp; Destination</div>
-              <div style="display:flex;flex-direction:column;gap:8px;">
-                <div class="waypoint-row">
-                  <div class="waypoint-dot dot-a"></div>
-                  <div class="waypoint-info empty" id="wp-a-info">Click map to select Point A</div>
-                  <button class="clear-btn" id="btn-clear-a" title="Clear Point A">&#10005;</button>
-                </div>
-                <div class="waypoint-row">
-                  <div class="waypoint-dot dot-b"></div>
-                  <div class="waypoint-info empty" id="wp-b-info">Click map to select Point B</div>
-                  <button class="clear-btn" id="btn-clear-b" title="Clear Point B">&#10005;</button>
-                </div>
-              </div>
-            </div>
-            <div>
-              <div class="section-label">Vehicle</div>
-              <div class="mode-grid"><button class="mode-btn active" data-mode="1" id="mode-car" type="button">Car (CCH
-                  Network)</button></div>
-            </div>
-            <button id="btn-route" disabled type="button">Find Route</button>
-            <div style="display:flex;gap:8px;align-items:center;">
-              <button id="btn-compare" class="btn" disabled style="flex:1;" type="button">Compare Dry vs Rain</button>
-              <button id="btn-weather-layer" class="btn" type="button">Rain Grid</button>
-            </div>
-            <div id="result-card">
-              <div class="section-label" style="margin-top:6px;">Route Results</div>
-              <div class="result-row"><span class="result-key">Distance</span><span class="result-val green"
-                  id="res-dist">--</span></div>
-              <div class="result-row"><span class="result-key">Duration</span><span class="result-val accent"
-                  id="res-time">--</span></div>
-              <div class="result-row"><span class="result-key">Waypoints</span><span class="result-val"
-                  id="res-pts">--</span></div>
-              <div class="result-row"><span class="result-key">Query time</span><span class="result-val"
-                  id="res-qtime">--</span></div>
-              <div class="result-row"><span class="result-key">Snap A / B</span><span class="result-val" id="res-snap"
-                  style="font-size:11.5px;color:var(--text-2);">--</span></div>
-            </div>
-          </div>
-          <div id="status-bar">
-            <div class="status-dot" id="status-dot"></div><span id="status-text">Connecting to API...</span>
-          </div>
-        </div>
-        <div id="map">
-          <div id="map-hint">Click map &middot; 1st = Point A &middot; 2nd = Point B</div>
-          <div id="mode-indicator">
-            <div class="mode-pill active-a" id="pill-a">Select Point A</div>
-            <div class="mode-pill" id="pill-b">Wait Point B</div>
-          </div>
-        </div>
-      </div>
-    </section>
   </div>
 
   <!-- ══ MODAL: VEHICLE SPECIFICATION PAGE ((i) Button) ════════════════════ -->
@@ -484,7 +404,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="/pdptw_helpers.js?v=en2"></script>
-  <script src="/app.js?v=en13"></script>
+  <script src="/app.js?v=en14"></script>
 </body>
 
 </html>

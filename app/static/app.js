@@ -1,4 +1,4 @@
-/* MyPDPTW — Truck&Co TMS Inspired Frontend Controller (English UI) */
+/* FleetDispatch — Truck&Co TMS Inspired Frontend Controller (English UI) */
 (function () {
   'use strict';
 
@@ -37,20 +37,7 @@
     return tl;
   }
 
-  // ── Topbar Tabs & Dropdown ──────────────────────────────────────────────
-  document.querySelectorAll('#topbar .nav-tab').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      var target = btn.getAttribute('data-tab');
-      document.querySelectorAll('#topbar .nav-tab').forEach(function (b) { b.classList.remove('active'); });
-      btn.classList.add('active');
-      document.querySelectorAll('.view-pane').forEach(function (p) { p.classList.remove('active'); });
-      document.getElementById('view-' + target).classList.add('active');
-      if (target === 'routing') {
-        setTimeout(function () { routingMap.invalidateSize({ animate: false }); }, 80);
-      }
-    });
-  });
-
+  // ── Topbar Dropdown ──────────────────────────────────────────────────────
   var xlsxBtn = document.getElementById('btn-xlsx-menu');
   var xlsxMenu = document.getElementById('xlsx-menu');
   xlsxBtn.addEventListener('click', function (e) { e.stopPropagation(); xlsxMenu.classList.toggle('open'); });
@@ -1157,164 +1144,17 @@
 
   loadFleetCatalog('');
 
-  // ── Tab 2: Route Finder (Phase 1-5 preserved) ───────────────────────────
-  var markerA = null, markerB = null, routePolyline = null, comparePolyline = null, weatherLayer = null;
-  var clickPhase = 'A', transportMode = 1, searchTimeout = null;
-  var routingMap = L.map('map', { center: [47.6062, -122.3321], zoom: 12, zoomControl: true, preferCanvas: true });
-  createOsmLightLayer().addTo(routingMap);
-
-  function makePinIcon(color, label) {
-    return L.divIcon({
-      className: '',
-      html: '<div style="width:28px;height:28px;background:' + color + ';border:2px solid #fff;border-radius:50% 50% 50% 0;transform:rotate(-45deg);box-shadow:0 2px 8px rgba(0,0,0,0.3);display:flex;align-items:center;justify-content:center;font-family:Urbanist,sans-serif;"><span style="transform:rotate(45deg);font-size:11px;font-weight:700;color:#fff;">' + label + '</span></div>',
-      iconSize: [28, 28], iconAnchor: [14, 28]
-    });
-  }
-  var iconA = makePinIcon('#16A34A', 'A'), iconB = makePinIcon('#DC2626', 'B');
-
-  routingMap.on('click', function (e) {
-    if (clickPhase === 'A') setWaypointA(e.latlng.lat, e.latlng.lng, e.latlng.lat.toFixed(5) + ', ' + e.latlng.lng.toFixed(5));
-    else setWaypointB(e.latlng.lat, e.latlng.lng, e.latlng.lat.toFixed(5) + ', ' + e.latlng.lng.toFixed(5));
-  });
-
-  function clearRouteLayers() {
-    if (routePolyline) { routingMap.removeLayer(routePolyline); routePolyline = null; }
-    if (comparePolyline) { routingMap.removeLayer(comparePolyline); comparePolyline = null; }
-    document.getElementById('result-card').classList.remove('visible');
-  }
-  function setWaypointA(lat, lon, label) {
-    clearRouteLayers(); if (markerA) routingMap.removeLayer(markerA);
-    markerA = L.marker([lat, lon], { icon: iconA }).addTo(routingMap).bindPopup('<b>Point A</b><br>' + H.escapeHtml(label));
-    var el = document.getElementById('wp-a-info'); el.textContent = label; el.classList.remove('empty');
-    clickPhase = 'B'; updatePills(); updateRouteButton();
-  }
-  function setWaypointB(lat, lon, label) {
-    clearRouteLayers(); if (markerB) routingMap.removeLayer(markerB);
-    markerB = L.marker([lat, lon], { icon: iconB }).addTo(routingMap).bindPopup('<b>Point B</b><br>' + H.escapeHtml(label));
-    var el = document.getElementById('wp-b-info'); el.textContent = label; el.classList.remove('empty');
-    clickPhase = 'A'; updatePills(); updateRouteButton();
-  }
-  function clearWaypoint(which) {
-    if (which === 'a') {
-      if (markerA) { routingMap.removeLayer(markerA); markerA = null; }
-      var el = document.getElementById('wp-a-info'); el.textContent = 'Click map to select Point A'; el.classList.add('empty'); clickPhase = 'A';
-    } else {
-      if (markerB) { routingMap.removeLayer(markerB); markerB = null; }
-      var el2 = document.getElementById('wp-b-info'); el2.textContent = 'Click map to select Point B'; el2.classList.add('empty'); if (markerA) clickPhase = 'B';
-    }
-    clearRouteLayers(); updatePills(); updateRouteButton();
-  }
-  function updatePills() {
-    var pa = document.getElementById('pill-a'), pb = document.getElementById('pill-b');
-    pa.classList.remove('active-a'); pb.classList.remove('active-b');
-    if (markerA && markerB) { pa.textContent = 'Point A Selected'; pb.textContent = 'Point B Selected'; }
-    else if (clickPhase === 'A') { pa.classList.add('active-a'); pa.textContent = 'Select Point A'; pb.textContent = 'Wait Point B'; }
-    else { pb.classList.add('active-b'); pa.textContent = 'Point A Selected'; pb.textContent = 'Select Point B'; }
-  }
-  function updateRouteButton() {
-    var ready = !!(markerA && markerB);
-    document.getElementById('btn-route').disabled = !ready;
-    document.getElementById('btn-compare').disabled = !ready;
-  }
-  document.getElementById('btn-clear-a').onclick = function () { clearWaypoint('a'); };
-  document.getElementById('btn-clear-b').onclick = function () { clearWaypoint('b'); };
-
-  var poiInput = document.getElementById('poi-search'), suggList = document.getElementById('suggestion-list');
-  poiInput.addEventListener('input', function () {
-    clearTimeout(searchTimeout);
-    var q = poiInput.value.trim();
-    if (q.length < 2) { suggList.classList.remove('open'); return; }
-    searchTimeout = setTimeout(function () {
-      fetch(API_BASE + '/search?q=' + encodeURIComponent(q) + '&limit=8').then(function (r) { return r.json(); }).then(function (data) {
-        var items = data.results || [];
-        if (!items.length) { suggList.classList.remove('open'); return; }
-        suggList.innerHTML = items.map(function (p) {
-          return '<div class="suggestion-item" data-lat="' + p.lat + '" data-lon="' + p.lon + '" data-name="' + H.escapeHtml(p.name) + '"><span class="poi-type-badge">' + H.escapeHtml(p.type || 'POI') + '</span><span>' + H.escapeHtml(p.name) + '</span></div>';
-        }).join('');
-        suggList.classList.add('open');
-        suggList.querySelectorAll('.suggestion-item').forEach(function (el) {
-          el.addEventListener('click', function () {
-            var lat = parseFloat(el.getAttribute('data-lat')), lon = parseFloat(el.getAttribute('data-lon')), name = el.getAttribute('data-name');
-            suggList.classList.remove('open'); poiInput.value = name; routingMap.setView([lat, lon], 14);
-            if (clickPhase === 'A') setWaypointA(lat, lon, name); else setWaypointB(lat, lon, name);
-          });
-        });
-      }).catch(function () { });
-    }, 220);
-  });
-
-  function renderRoutingResult(data, elapsed) {
-    clearRouteLayers();
-    var coords = data.polyline ? H.decodePolyline5(data.polyline) : data.path_coords;
-    if (!coords || coords.length < 2) { showToast('No route found.', true); return; }
-    routePolyline = L.polyline(coords, { color: '#0284C7', weight: 5, opacity: 0.92 }).addTo(routingMap);
-    document.getElementById('res-dist').textContent = (data.distance_m / 1000).toFixed(2) + ' km';
-    document.getElementById('res-time').textContent = H.formatTime(data.time_s);
-    document.getElementById('res-pts').textContent = coords.length + ' pts';
-    document.getElementById('res-qtime').textContent = (data.query_time_ms !== undefined ? Math.round(data.query_time_ms) : elapsed) + ' ms';
-    document.getElementById('res-snap').textContent = (data.snap_a_dist_m !== undefined ? Math.round(data.snap_a_dist_m) + 'm / ' + Math.round(data.snap_b_dist_m) + 'm' : '--');
-    document.getElementById('result-card').classList.add('visible');
-    routingMap.fitBounds(routePolyline.getBounds(), { padding: [45, 45] });
-  }
-
-  document.getElementById('btn-route').onclick = function () {
-    if (!markerA || !markerB) return;
-    var a = markerA.getLatLng(), b = markerB.getLatLng(), btn = this, t0 = performance.now();
-    btn.disabled = true; btn.textContent = 'Routing...';
-    fetch(API_BASE + '/route/coords?format=polyline', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lat_a: a.lat, lon_a: a.lng, lat_b: b.lat, lon_b: b.lng, mode: transportMode })
-    }).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.detail || 'Error'); return j; }); })
-      .then(function (data) { renderRoutingResult(data, Math.round(performance.now() - t0)); })
-      .catch(function (err) { showToast('Routing failed: ' + err.message, true); })
-      .finally(function () { btn.disabled = false; btn.textContent = 'Find Route'; });
-  };
-
-  document.getElementById('btn-weather-layer').onclick = function () {
-    if (weatherLayer) { routingMap.removeLayer(weatherLayer); weatherLayer = null; return; }
-    fetch(API_BASE + '/weather/cells').then(function (r) { return r.json(); }).then(function (gj) {
-      weatherLayer = L.geoJSON(gj, {
-        style: function (f) {
-          var lvl = f.properties.rain_level;
-          var col = lvl === 'extreme' ? '#DC2626' : (lvl === 'heavy' ? '#EA580C' : (lvl === 'moderate' ? '#D97706' : '#0284C7'));
-          return { color: col, weight: 1, fillColor: col, fillOpacity: 0.22 };
-        }
-      }).addTo(routingMap);
-    }).catch(function () { showToast('Failed to load rain grid.', true); });
-  };
-
-  document.getElementById('btn-compare').onclick = function () {
-    if (!markerA || !markerB) return;
-    var a = markerA.getLatLng(), b = markerB.getLatLng();
-    var body = JSON.stringify({ lat_a: a.lat, lon_a: a.lng, lat_b: b.lat, lon_b: b.lng, mode: transportMode });
-    Promise.all([
-      fetch(API_BASE + '/route/coords?format=polyline&metric=base', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body }).then(function (r) { return r.json(); }),
-      fetch(API_BASE + '/route/coords?format=polyline&metric=current', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body }).then(function (r) { return r.json(); })
-    ]).then(function (res) {
-      var dry = res[0], rain = res[1];
-      renderRoutingResult(rain, 0);
-      var dryCoords = dry.polyline ? H.decodePolyline5(dry.polyline) : dry.path_coords;
-      if (dryCoords && dryCoords.length >= 2) {
-        comparePolyline = L.polyline(dryCoords, { color: '#0284C7', weight: 4, opacity: 0.75, dashArray: '6,6' }).addTo(routingMap);
-      }
-      var diff = (rain.time_s || 0) - (dry.time_s || 0);
-      showToast('Dry: ' + H.formatTime(dry.time_s) + ' vs Rain: ' + H.formatTime(rain.time_s) + ' (' + (diff >= 0 ? '+' : '') + diff.toFixed(0) + 's)');
-    }).catch(function () { showToast('Comparison failed.', true); });
-  };
-
   function checkHealth() {
+    var brandEl = document.getElementById('brand-logo');
     fetch(API_BASE + '/health').then(function (r) { return r.json(); }).then(function (d) {
-      var dot = document.getElementById('status-dot'), txt = document.getElementById('status-text');
+      if (!brandEl) return;
       if (d.cch_loaded && d.snap_loaded) {
-        dot.className = 'status-dot online';
-        txt.textContent = 'CCH OK · Snap OK · DB OK · v' + (d.metric_version || 1);
+        brandEl.title = 'FleetDispatch · CCH OK · Snap OK · DB OK · v' + (d.metric_version || 1);
       } else {
-        dot.className = 'status-dot loading';
-        txt.textContent = 'Loading CCH data...';
+        brandEl.title = 'FleetDispatch · Loading CCH data...';
       }
     }).catch(function () {
-      document.getElementById('status-dot').className = 'status-dot error';
-      document.getElementById('status-text').textContent = 'API disconnected';
+      if (brandEl) brandEl.title = 'FleetDispatch · API disconnected';
     });
   }
   // ── Phase 6.1-D: Unified Simulation (All-Fleet Map + 4-Wave Weather Scenario) ─
