@@ -883,6 +883,21 @@ table.ct-table tr.clickable:hover { background: var(--bg-hover); }
   border: 2px solid #6D28D9; background: rgba(109, 40, 217, 0.18);
   animation: focusRingPulse 1.35s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
+.bg-veh-marker {
+  width: 18px; height: 32px; opacity: 0.9;
+  display: flex; align-items: center; justify-content: center;
+  cursor: pointer; transition: transform 0.16s ease, opacity 0.16s ease;
+  filter: drop-shadow(0 2px 5px rgba(15, 23, 42, 0.28));
+}
+.bg-veh-marker:hover { transform: scale(1.15); opacity: 1; }
+.leaflet-tooltip.fleet-dark-tooltip {
+  background: rgba(17, 17, 17, 0.94); color: #FFFFFF;
+  border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 9999px;
+  padding: 5px 11px; font-family: var(--font-ui); font-size: 11px; font-weight: 600;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.24);
+}
+.leaflet-tooltip-top.fleet-dark-tooltip::before { border-top-color: rgba(17, 17, 17, 0.94); }
 .popup-stop-main { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .popup-stop-wt { color: #6B7280; font-size: 11px; font-variant-numeric: tabular-nums; text-align: right; }
 @media (max-width: 900px) {

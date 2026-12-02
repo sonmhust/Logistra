@@ -155,6 +155,7 @@
   var fleetStopMarkersGroup = null;
   var fleetStopMarkersByKey = {};
   var fleetOtherTruckMarkers = {};
+  var fleetOtherRoutePolylines = {};
   var fleetTruckMarker = null;
   var fleetFocusPulseMarker = null;
   var _renderedFleetSig = '';
@@ -965,6 +966,10 @@
 
   function openMapPopup(vehicleId, skipFit) {
     if (!state.sessionId || !state.plan) return;
+    if (fleetFocusPulseMarker && fleetMap && state.selectedVehicleId !== vehicleId) {
+      fleetMap.removeLayer(fleetFocusPulseMarker);
+      fleetFocusPulseMarker = null;
+    }
     state.selectedVehicleId = vehicleId;
     renderTruckStage();
     renderVehicleStrip();
@@ -1034,7 +1039,7 @@
     return leg._pts;
   }
 
-  function _interpolateVehicleLatLon(wps, legs, curMin) {
+  function _interpolateVehiclePose(wps, legs, curMin) {
     for (var li = 0; li < legs.length; li++) {
       var pts = _getDecodedPts(legs[li]);
       if (pts.length < 2) continue;
@@ -1045,18 +1050,48 @@
       if (depMin >= 0 && arrMin > depMin && curMin > depMin && curMin < arrMin) {
         var frac = Math.max(0, Math.min(1, (curMin - depMin) / (arrMin - depMin)));
         var splitIdx = Math.max(1, Math.min(pts.length - 1, Math.floor(frac * (pts.length - 1))));
-        return pts[splitIdx];
+        var pPrev = pts[Math.max(0, splitIdx - 1)];
+        var pNext = pts[Math.min(pts.length - 1, splitIdx + 1)];
+        return { latLon: pts[splitIdx], headingDeg: _computeHeadingDeg(pPrev, pNext) };
       }
     }
     if (wps.length) {
       var lastWp = wps[0];
+      var lastIdx = 0;
       for (var wi = 0; wi < wps.length; wi++) {
         var wArr = wps[wi].arrival ? H.hhmmToMinutes(wps[wi].arrival) : -1;
-        if (wArr > 0 && curMin >= wArr) lastWp = wps[wi];
+        if (wArr > 0 && curMin >= wArr) { lastWp = wps[wi]; lastIdx = wi; }
       }
-      return [lastWp.lat, lastWp.lon];
+      var hdg = 0;
+      if (wps.length >= 2) {
+        var adjIdx = lastIdx < wps.length - 1 ? lastIdx + 1 : lastIdx - 1;
+        hdg = lastIdx < wps.length - 1
+          ? _computeHeadingDeg([lastWp.lat, lastWp.lon], [wps[adjIdx].lat, wps[adjIdx].lon])
+          : _computeHeadingDeg([wps[adjIdx].lat, wps[adjIdx].lon], [lastWp.lat, lastWp.lon]);
+      }
+      return { latLon: [lastWp.lat, lastWp.lon], headingDeg: hdg };
     }
     return null;
+  }
+
+  function _makeSecondaryVehicleIcon(rt, color, headingDeg) {
+    var rot = typeof headingDeg === 'number' ? headingDeg : 0;
+    var isVan = String(rt.type_id || rt.vehicle_id || '').toUpperCase().indexOf('VAN') === 0;
+    // Nose points NORTH (y = -13) so CSS rotate(headingDeg) aligns 0°=N, 90°=E, 180°=S, 270°=W
+    var svgBody = isVan
+      ? '<rect x="-5.5" y="-12" width="11" height="24" rx="4" fill="' + color + '" stroke="#FFFFFF" stroke-width="1.5"/>' +
+        '<path d="M -3.5,-6.5 Q 0,-8.5 3.5,-6.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.82" stroke-width="1.4" stroke-linecap="round"/>'
+      : '<rect x="-6" y="-2" width="12" height="15" rx="2" fill="' + color + '" stroke="#FFFFFF" stroke-width="1.5"/>' +
+        '<path d="M -5,-4.5 L 5,-4.5 L 4.4,-11.5 Q 4,-13.5 0,-13.5 Q -4,-13.5 -4.4,-11.5 Z" fill="' + color + '" stroke="#FFFFFF" stroke-width="1.5" stroke-linejoin="round"/>' +
+        '<path d="M -3,-8.5 Q 0,-10.2 3,-8.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.85" stroke-width="1.2" stroke-linecap="round"/>';
+    return L.divIcon({
+      className: '',
+      html: '<div class="bg-veh-marker">' +
+        '<svg width="18" height="32" viewBox="-9 -16 18 32" style="transform:rotate(' + rot.toFixed(1) + 'deg);transition:transform 0.25s ease;">' +
+        svgBody +
+        '</svg></div>',
+      iconSize: [18, 32], iconAnchor: [9, 16]
+    });
   }
 
   function _computeHeadingDeg(p1, p2) {
@@ -1144,6 +1179,7 @@
     var rebuildStatic = (_renderedFleetSig !== fleetSig);
     if (rebuildStatic) {
       fleetStaticGroup.clearLayers();
+      fleetOtherRoutePolylines = {};
       fleetStopMarkersGroup.clearLayers();
       fleetStopMarkersByKey = {};
       _renderedFleetSig = fleetSig;
@@ -1167,23 +1203,43 @@
           _getDecodedPts(leg).forEach(function (p) { allPts.push(p); });
         });
         if (allPts.length >= 2) {
-          if (rebuildStatic) L.polyline(allPts, { color: col, weight: 3.4, opacity: 0.65 }).addTo(fleetStaticGroup);
+          if (rebuildStatic) {
+            fleetOtherRoutePolylines[rt.vehicle_id] = L.polyline(allPts, {
+              color: col, weight: 2.2, opacity: 0.35, lineCap: 'round', lineJoin: 'round'
+            }).addTo(fleetStaticGroup);
+          }
           if (!skipFit) allPts.forEach(function (p) { boundsPts.push(p); });
         }
-        var otherPos = _interpolateVehicleLatLon(wps, legs, curMin);
-        if (otherPos) {
-          var impTag = (rt.impact && rt.impact.status === 'IMPACTED') ? ' · IMPACTED' : '';
-          var oHtml = '<b>' + H.escapeHtml(rt.vehicle_id) + '</b> · v' + (rt.route_seq || 1) + impTag + '<br>Stops: ' + wps.length + ' · ' + rt.total_dist_km.toFixed(1) + ' km';
-          if (fleetOtherTruckMarkers[rt.vehicle_id]) {
-            fleetOtherTruckMarkers[rt.vehicle_id].setLatLng(otherPos);
-            if (fleetOtherTruckMarkers[rt.vehicle_id].getPopup()) fleetOtherTruckMarkers[rt.vehicle_id].getPopup().setContent(oHtml);
+        var otherPose = _interpolateVehiclePose(wps, legs, curMin);
+        if (otherPose) {
+          var tipText = rt.vehicle_id + ' • ' + H.countRouteOrders(rt) + ' orders • ' + (rt.peak_load_pct || 0).toFixed(0) + '%';
+          var otherIc = _makeSecondaryVehicleIcon(rt, col, otherPose.headingDeg);
+          var existingOther = fleetOtherTruckMarkers[rt.vehicle_id];
+          if (existingOther) {
+            existingOther.setLatLng(otherPose.latLon);
+            existingOther.setIcon(otherIc);
+            if (existingOther.getTooltip()) existingOther.setTooltipContent(tipText);
           } else {
-            var oIc = L.divIcon({
-              className: '',
-              html: '<div style="width:18px;height:18px;border-radius:50%;background:' + col + ';color:#fff;font-size:10px;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.35);">&#128666;</div>',
-              iconSize: [18, 18], iconAnchor: [9, 9]
+            var mOther = L.marker(otherPose.latLon, { icon: otherIc, zIndexOffset: 500 }).addTo(fleetMap);
+            mOther.bindTooltip(tipText, { className: 'fleet-dark-tooltip', direction: 'top', offset: [0, -14], opacity: 1 });
+            mOther._vid = rt.vehicle_id;
+            mOther.on('mouseover', function () {
+              this.setZIndexOffset(850);
+              var poly = fleetOtherRoutePolylines[this._vid];
+              if (poly) {
+                poly.setStyle({ opacity: 0.85, weight: 3.2 });
+                if (poly.bringToFront) poly.bringToFront();
+              }
             });
-            fleetOtherTruckMarkers[rt.vehicle_id] = L.marker(otherPos, { icon: oIc, zIndexOffset: 500 }).addTo(fleetMap).bindPopup(oHtml);
+            mOther.on('mouseout', function () {
+              this.setZIndexOffset(500);
+              var poly = fleetOtherRoutePolylines[this._vid];
+              if (poly) poly.setStyle({ opacity: 0.35, weight: 2.2 });
+            });
+            mOther.on('click', function () {
+              openMapPopup(this._vid, true);
+            });
+            fleetOtherTruckMarkers[rt.vehicle_id] = mOther;
           }
         }
         return;
