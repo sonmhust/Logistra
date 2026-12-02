@@ -51,12 +51,18 @@
   var optsBtn = document.getElementById('btn-solver-opts');
   var optsMenu = document.getElementById('solver-opts-menu');
 
-  function closeAllMenus() {
+  function closeAllMenus(exceptTarget) {
     [importMenu, xlsxMenu, actionsMenu, fleetPopover, optsMenu].forEach(function (m) {
-      if (m) m.classList.remove('open');
+      if (!m) return;
+      if (exceptTarget && (m === exceptTarget || m.contains(exceptTarget))) return;
+      m.classList.remove('open');
     });
-    if (exportTplWrap) exportTplWrap.classList.remove('open');
-    if (fleetPopBtn) fleetPopBtn.setAttribute('aria-expanded', 'false');
+    if (exportTplWrap && (!exceptTarget || !exportTplWrap.contains(exceptTarget))) {
+      exportTplWrap.classList.remove('open');
+    }
+    if (fleetPopBtn) {
+      fleetPopBtn.setAttribute('aria-expanded', (fleetPopover && fleetPopover.classList.contains('open')) ? 'true' : 'false');
+    }
   }
 
   function _bindDropdownToggle(trigger, menu, onToggle) {
@@ -74,18 +80,35 @@
   _bindDropdownToggle(importBtn, importMenu);
   _bindDropdownToggle(xlsxBtn, xlsxMenu);
   _bindDropdownToggle(actionsBtn, actionsMenu);
+  if (actionsMenu) {
+    actionsMenu.addEventListener('click', function (e) {
+      if (e.target && e.target.closest && e.target.closest('.dropdown-item')) {
+        setTimeout(function () { closeAllMenus(); }, 0);
+      }
+    });
+  }
   _bindDropdownToggle(fleetPopBtn, fleetPopover, function (open) {
     if (fleetPopBtn) fleetPopBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
   });
   _bindDropdownToggle(optsBtn, optsMenu);
 
   if (exportTplParentBtn && exportTplWrap) {
+    var _tplHoverTimer = null;
+    exportTplWrap.addEventListener('mouseenter', function () {
+      clearTimeout(_tplHoverTimer);
+      exportTplWrap.classList.add('open');
+    });
+    exportTplWrap.addEventListener('mouseleave', function () {
+      clearTimeout(_tplHoverTimer);
+      _tplHoverTimer = setTimeout(function () { exportTplWrap.classList.remove('open'); }, 180);
+    });
     exportTplParentBtn.addEventListener('click', function (e) {
       e.stopPropagation();
+      clearTimeout(_tplHoverTimer);
       exportTplWrap.classList.toggle('open');
     });
   }
-  document.addEventListener('click', closeAllMenus);
+  document.addEventListener('click', function () { closeAllMenus(); });
 
   function switchDockTab(dockName) {
     var tab = document.querySelector('.gantt-card .nav-tab[data-dock="' + dockName + '"]');
@@ -1524,8 +1547,19 @@
       var r = el.getBoundingClientRect();
       var pw = pop.offsetWidth || 260;
       var ph = pop.offsetHeight || 60;
-      var left = Math.max(10, Math.min(window.innerWidth - pw - 10, r.left + r.width / 2 - pw / 2));
-      var top = (r.bottom + ph + 10 < window.innerHeight) ? (r.bottom + 8) : (r.top - ph - 8);
+      var left, top;
+      if (el.classList.contains('info-hover-row')) {
+        // Place beside Import menu row so sibling rows below remain clickable and unobstructed
+        if (r.right + pw + 18 <= window.innerWidth) {
+          left = r.right + 10;
+        } else {
+          left = Math.max(10, r.left - pw - 10);
+        }
+        top = Math.max(10, Math.min(window.innerHeight - ph - 10, r.top));
+      } else {
+        left = Math.max(10, Math.min(window.innerWidth - pw - 10, r.left + r.width / 2 - pw / 2));
+        top = (r.bottom + ph + 10 < window.innerHeight) ? (r.bottom + 8) : (r.top - ph - 8);
+      }
       pop.style.left = left + 'px';
       pop.style.top = Math.max(10, top) + 'px';
     }
@@ -1627,7 +1661,7 @@
     }
 
     input.addEventListener('focus', function () {
-      closeAllMenus();
+      closeAllMenus(root);
       document.querySelectorAll('.cmd-root.open').forEach(function (el) {
         if (el !== root) el.classList.remove('open');
       });
