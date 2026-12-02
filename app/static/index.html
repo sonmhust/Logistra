@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Urbanist:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/app.css?v=en18" />
+  <link rel="stylesheet" href="/app.css?v=en19" />
 </head>
 
 <body>
@@ -95,26 +95,53 @@
 
   <div id="shell">
 
-  <!-- ══ PLANNING OVERLAY ════════════════════════════════════════════════ -->
-  <div id="planning-overlay" role="dialog" aria-modal="true" aria-label="Running planning solver" aria-live="polite">
+  <!-- ══ PLANNING OVERLAY (4-Step Dynamic Live Stepper) ═══════════════════ -->
+  <div id="planning-overlay" role="dialog" aria-modal="true" aria-label="Orchestrating your fleet" aria-live="polite">
     <div class="planning-card">
-      <img src="/logo-photoroom.png?v=1" alt="Logistra" style="width:170px;height:auto;margin-bottom:4px;opacity:0.92;" />
-      <div class="planning-spinner" aria-hidden="true">
-        <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <circle cx="24" cy="24" r="20" stroke="var(--border-strong)" stroke-width="4"/>
-          <path d="M44 24C44 13 35 4 24 4" stroke="var(--accent)" stroke-width="4" stroke-linecap="round"/>
+      <div class="planning-node-badge" aria-hidden="true">
+        <svg width="36" height="36" viewBox="0 0 36 36" fill="none">
+          <line x1="18" y1="18" x2="7" y2="14" stroke="#CBD5E1" stroke-width="2" stroke-linecap="round"/>
+          <line x1="18" y1="18" x2="12" y2="7" stroke="#CBD5E1" stroke-width="2" stroke-linecap="round"/>
+          <line x1="18" y1="18" x2="29" y2="10" stroke="#6D28D9" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
+          <line x1="18" y1="18" x2="22" y2="29" stroke="#CBD5E1" stroke-width="2" stroke-linecap="round"/>
+          <circle cx="7" cy="14" r="3.2" class="logistra-node node-a"/>
+          <circle cx="12" cy="7" r="2.6" class="logistra-node node-b"/>
+          <circle cx="29" cy="10" r="3.8" class="logistra-node node-c"/>
+          <circle cx="22" cy="29" r="3.4" class="logistra-node node-d"/>
+          <circle cx="18" cy="18" r="4.5" fill="#FFFFFF" stroke="#111111" stroke-width="2.4"/>
         </svg>
       </div>
-      <div class="planning-title">Running Planning Solver</div>
-      <div class="planning-phase" id="planning-phase-label">Initializing&hellip;</div>
-      <div class="planning-bar-wrap">
-        <div class="planning-bar-track">
-          <div class="planning-bar-fill" id="planning-bar-fill"></div>
+      <div class="planning-title">Orchestrating your fleet...</div>
+      <div class="planning-subtitle" id="planning-phase-label">Building optimal Seattle&ndash;Tacoma dispatch routes</div>
+
+      <div class="planning-stepper" id="planning-stepper">
+        <div class="load-step" data-step="0">
+          <span class="step-icon"></span>
+          <span class="step-label">Mapping Seattle &amp; Tacoma freight corridors...</span>
         </div>
+        <div class="load-step" data-step="1">
+          <span class="step-icon"></span>
+          <span class="step-label" id="load-step-balance">Balancing cargo loads across active vehicles...</span>
+        </div>
+        <div class="load-step" data-step="2">
+          <span class="step-icon"></span>
+          <span class="step-label">Sequencing tight delivery windows &amp; depot freezes...</span>
+        </div>
+        <div class="load-step" data-step="3">
+          <span class="step-icon"></span>
+          <span class="step-label">Locking in the cleanest routes for your fleet...</span>
+        </div>
+      </div>
+
+      <div class="planning-progress-meta">
+        <span class="planning-eta tabular" id="planning-eta">Estimating&hellip;</span>
         <span class="planning-pct tabular" id="planning-pct">0%</span>
       </div>
-      <div class="planning-eta tabular" id="planning-eta">Estimating&hellip;</div>
-      <button class="btn sm danger" id="btn-cancel-plan" type="button" style="margin-top:6px;">Cancel Planning</button>
+      <div class="planning-bar-track">
+        <div class="planning-bar-fill" id="planning-bar-fill"></div>
+      </div>
+
+      <button class="planning-cancel-link" id="btn-cancel-plan" type="button">Cancel planning</button>
     </div>
   </div>
 
@@ -189,6 +216,7 @@
                 <span aria-hidden="true">&#9662;</span>
               </button>
               <div class="dropdown-menu actions-menu-pop" id="actions-menu">
+                <div class="popover-section-hdr">Dispatch Actions</div>
                 <button class="dropdown-item" id="btn-retry-deferred" type="button" disabled
                   title="Re-check deferred orders that finished waiting and fit them into open capacity">
                   <span>Retry Deferred</span><span class="dropdown-tag">QUEUE</span>
@@ -272,12 +300,12 @@
             </div>
 
             <!-- Borderless Hero Truck + Left Vertical Zoom Pill + Frosted Cargo Slots -->
-            <div class="trailer-diagram">
-              <div class="stage-zoom-pill" aria-label="Truck showcase zoom">
-                <button type="button" class="stage-zoom-btn" id="btn-stage-zoom-in" title="Zoom in truck" aria-label="Zoom in truck">
+            <div class="trailer-diagram" id="trailer-diagram">
+              <div class="stage-zoom-pill" id="stage-zoom-pill" title="Double-click to reset zoom" aria-label="Truck showcase zoom">
+                <button type="button" class="stage-zoom-btn" id="btn-stage-zoom-in" title="Zoom in (0.9x - 1.3x)" aria-label="Zoom in truck">
                   <img src="/plus.png?v=1" alt="+" width="13" height="13" />
                 </button>
-                <button type="button" class="stage-zoom-btn" id="btn-stage-zoom-out" title="Zoom out truck" aria-label="Zoom out truck">
+                <button type="button" class="stage-zoom-btn" id="btn-stage-zoom-out" title="Zoom out (0.9x - 1.3x)" aria-label="Zoom out truck">
                   <img src="/minus.png?v=1" alt="-" width="13" height="13" />
                 </button>
               </div>
@@ -394,13 +422,16 @@
     <div class="modal-card map-modal">
       <div class="modal-head">
         <div>
-          <div id="map-modal-title" style="font-weight:800;font-size:15px;">Vehicle Route Map</div>
-          <div class="tabular" id="map-modal-sub" style="font-size:12px;color:var(--text-2);">--</div>
+          <div class="map-head-title-row">
+            <span class="live-lime-dot" aria-hidden="true"></span>
+            <div id="map-modal-title" style="font-weight:700;font-size:14.5px;color:#111111;">Vehicle Route Map</div>
+          </div>
+          <div class="tabular" id="map-modal-sub" style="font-size:11.5px;color:#6B7280;margin-top:2px;">--</div>
         </div>
         <div class="ribbon-group">
           <button class="btn sm" id="btn-map-mode-all" type="button">All Fleet</button>
           <button class="btn sm" id="btn-map-fit" type="button">Fit Bounds</button>
-          <button class="btn sm" id="btn-close-map-modal" type="button">&#10005; Close Map</button>
+          <button class="btn dark sm" id="btn-close-map-modal" type="button">&#10005; Close Map</button>
         </div>
       </div>
       <div class="map-popup-grid">
@@ -410,75 +441,128 @@
     </div>
   </div>
 
-  <!-- ══ MODAL: URGENT ORDER INSERTION ══════════════════════════════════════ -->
-  <div class="modal-backdrop" id="modal-urgent-order" role="dialog" aria-modal="true" aria-labelledby="modal-ao-title">
-    <div class="modal-card">
-      <div class="modal-head">
-        <div>
-          <div id="modal-ao-title" style="font-weight:700;font-size:15px;">Insert Urgent Order (PDPTW Fast Insertion)
+  <!-- ══ MODAL: DISPATCH URGENT ORDER ═════════════════════════════════════ -->
+  <div class="modal-backdrop urgent-backdrop" id="modal-urgent-order" role="dialog" aria-modal="true" aria-labelledby="modal-ao-title">
+    <div class="modal-card urgent-modal-card">
+      <div class="urgent-modal-head">
+        <div class="urgent-head-left">
+          <div class="urgent-bolt-badge" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#B4F03C" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+            </svg>
           </div>
-          <div style="font-size:12px;color:var(--text-2);">2-Stage WA Verify &rarr; Expand CCH Matrix &rarr; Preserve
-            30m Freeze</div>
+          <div>
+            <h2 id="modal-ao-title" class="urgent-title">Dispatch Urgent Order</h2>
+            <p class="urgent-subtitle">Automatically finds the best truck without disrupting locked stops.</p>
+          </div>
         </div>
-        <button class="btn sm" id="btn-close-urgent-modal" type="button">&#10005;</button>
+        <button class="urgent-close-btn" id="btn-close-urgent-modal" type="button" aria-label="Close">&#10005;</button>
       </div>
-      <div class="modal-body">
+
+      <div class="urgent-modal-body">
         <div class="form-grid-2">
           <div>
-            <label class="field-label" for="ao-id">Order ID</label>
-            <input type="text" id="ao-id" class="input tabular" placeholder="e.g. ORD_URG_01" style="width:100%;" />
+            <label class="field-label" for="ao-id">Order Reference</label>
+            <div class="input-prefix-wrap">
+              <span class="input-prefix-ico" aria-hidden="true">#</span>
+              <input type="text" id="ao-id" class="input urgent-input tabular input-with-prefix" placeholder="e.g. ORD_URG_01" />
+            </div>
           </div>
           <div>
-            <label class="field-label" for="ao-features">Required Vehicle Features (optional)</label>
-            <input type="text" id="ao-features" class="input" placeholder="e.g. reefer, liftgate, hazmat"
-              style="width:100%;" />
-          </div>
-        </div>
-        <div class="form-grid-2">
-          <div class="form-group-box">
-            <div style="font-size:12.5px;font-weight:700;color:var(--pickup);">Pickup</div>
-            <div class="search-group">
-              <label class="field-label" for="ao-pickup">Address / Location Book</label>
-              <input type="text" id="ao-pickup" class="input" placeholder="Search Location Book or type US address..."
-                autocomplete="off" style="width:100%;" />
-              <div class="suggestion-list" id="ao-pickup-sug"></div>
-            </div>
-            <div>
-              <label class="field-label" for="ao-tw-p">Pickup Time Window (HH:MM-HH:MM)</label>
-              <input type="text" id="ao-tw-p" value="08:00-18:00" class="input tabular" style="width:100%;" />
-            </div>
-          </div>
-          <div class="form-group-box">
-            <div style="font-size:12.5px;font-weight:700;color:var(--delivery);">Delivery</div>
-            <div class="search-group">
-              <label class="field-label" for="ao-delivery">Address / Location Book</label>
-              <input type="text" id="ao-delivery" class="input" placeholder="Search Location Book or type US address..."
-                autocomplete="off" style="width:100%;" />
-              <div class="suggestion-list" id="ao-delivery-sug"></div>
-            </div>
-            <div>
-              <label class="field-label" for="ao-tw-d">Delivery Time Window (HH:MM-HH:MM)</label>
-              <input type="text" id="ao-tw-d" value="08:00-20:00" class="input tabular" style="width:100%;" />
+            <label class="field-label">Vehicle Requirements <span style="color:#9CA3AF;font-weight:400;">(optional)</span></label>
+            <input type="hidden" id="ao-features" value="" />
+            <div class="req-pills-row" id="ao-req-pills">
+              <button type="button" class="req-pill" data-req="reefer">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/><path d="m20 16-4-4 4-4"/><path d="m4 8 4 4-4 4"/><path d="m16 4-4 4-4-4"/><path d="m8 20 4-4 4 4"/></svg>
+                <span>Reefer</span>
+              </button>
+              <button type="button" class="req-pill" data-req="liftgate">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 17h14"/><path d="m12 3 4 4-4 0z"/><path d="M12 7v7"/><path d="m8 11 4-4 4 4"/></svg>
+                <span>Liftgate</span>
+              </button>
+              <button type="button" class="req-pill" data-req="hazmat">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+                <span>Hazmat</span>
+              </button>
             </div>
           </div>
         </div>
+
+        <!-- Unified Vertical Route Timeline Card -->
+        <div class="route-timeline-card">
+          <div class="route-timeline-inner">
+            <div class="route-timeline-rail" aria-hidden="true"></div>
+
+            <div class="route-leg-row">
+              <div class="leg-marker-pickup" aria-hidden="true"><span></span></div>
+              <div class="leg-fields-grid">
+                <div class="search-group">
+                  <div class="leg-lbl-row">
+                    <label class="leg-lbl-pickup" for="ao-pickup">Pickup Location</label>
+                    <span class="leg-lbl-hint">Location Book</span>
+                  </div>
+                  <input type="text" id="ao-pickup" class="input urgent-input" placeholder="Search Location Book or US address..." autocomplete="off" />
+                  <div class="suggestion-list" id="ao-pickup-sug"></div>
+                </div>
+                <div>
+                  <label class="leg-lbl-hint-top" for="ao-tw-p">Time Window</label>
+                  <input type="text" id="ao-tw-p" value="08:00-18:00" class="input urgent-input tabular" />
+                </div>
+              </div>
+            </div>
+
+            <div class="route-leg-row">
+              <div class="leg-marker-delivery" aria-hidden="true"><span></span></div>
+              <div class="leg-fields-grid">
+                <div class="search-group">
+                  <div class="leg-lbl-row">
+                    <label class="leg-lbl-delivery" for="ao-delivery">Delivery Destination</label>
+                    <span class="leg-lbl-hint">WA Corridor</span>
+                  </div>
+                  <input type="text" id="ao-delivery" class="input urgent-input" placeholder="Search Location Book or US address..." autocomplete="off" />
+                  <div class="suggestion-list" id="ao-delivery-sug"></div>
+                </div>
+                <div>
+                  <label class="leg-lbl-hint-top" for="ao-tw-d">Time Window</label>
+                  <input type="text" id="ao-tw-d" value="08:00-20:00" class="input urgent-input tabular" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="form-grid-3">
-          <div><label class="field-label" for="ao-weight">Weight (kg)</label><input type="number" id="ao-weight"
-              value="120" min="0" step="10" class="input tabular" style="width:100%;" /></div>
-          <div><label class="field-label" for="ao-vol">Volume (m&sup3;)</label><input type="number" id="ao-vol"
-              value="1.0" min="0" step="0.1" class="input tabular" style="width:100%;" /></div>
-          <div><label class="field-label" for="ao-pallets">Pallets</label><input type="number" id="ao-pallets" value="1"
-              min="0" step="1" class="input tabular" style="width:100%;" /></div>
-        </div>
-        <div id="add-order-feedback"
-          style="font-size:12px;padding:10px 12px;border-radius:10px;background:var(--bg-subtle);color:var(--text-2);">
-          Enter US addresses (or pick from Location Book), click "Verify Address" or insert immediately.
+          <div>
+            <label class="field-label" for="ao-weight">Weight</label>
+            <div class="input-suffix-wrap">
+              <input type="number" id="ao-weight" value="120" min="0" step="10" class="input urgent-input tabular input-with-suffix" />
+              <span class="input-suffix">kg</span>
+            </div>
+          </div>
+          <div>
+            <label class="field-label" for="ao-vol">Volume</label>
+            <div class="input-suffix-wrap">
+              <input type="number" id="ao-vol" value="1.0" min="0" step="0.1" class="input urgent-input tabular input-with-suffix" />
+              <span class="input-suffix">m&sup3;</span>
+            </div>
+          </div>
+          <div>
+            <label class="field-label" for="ao-pallets">Pallets</label>
+            <div class="input-suffix-wrap">
+              <input type="number" id="ao-pallets" value="1" min="0" step="1" class="input urgent-input tabular input-with-suffix" />
+              <span class="input-suffix">plt</span>
+            </div>
+          </div>
         </div>
       </div>
-      <div class="modal-foot">
-        <button class="btn sm" id="btn-cancel-urgent" type="button">Cancel</button>
-        <button class="btn sm" id="btn-verify-addr" type="button">Verify Address</button>
-        <button class="btn dark sm" id="btn-add-order" type="button" disabled>Insert Order Now</button>
+
+      <div class="urgent-modal-foot">
+        <div id="add-order-feedback" class="urgent-feedback-line">Ready to verify addresses or dispatch now.</div>
+        <div class="urgent-foot-actions">
+          <button class="urgent-btn-ghost" id="btn-cancel-urgent" type="button">Cancel</button>
+          <button class="btn sm" id="btn-verify-addr" type="button">Verify Address</button>
+          <button class="btn dark sm" id="btn-add-order" type="button" disabled>Insert Order Now</button>
+        </div>
       </div>
     </div>
   </div>
@@ -539,7 +623,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="/pdptw_helpers.js?v=en2"></script>
-  <script src="/app.js?v=en23"></script>
+  <script src="/app.js?v=en24"></script>
 </body>
 
 </html>
