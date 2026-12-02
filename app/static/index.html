@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Urbanist:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/app.css?v=en14" />
+  <link rel="stylesheet" href="/app.css?v=en15" />
 </head>
 
 <body>
@@ -393,13 +393,19 @@
   <aside class="load-planning-card load-planning-sidebar" id="load-planning-sidebar" aria-hidden="true">
     <div class="lp-head">
       <div>
-        <div style="font-size:11px;color:var(--text-3);font-weight:600;" id="lp-sub">Route Inspector</div>
-        <div style="font-size:16px;font-weight:700;letter-spacing:-0.01em;" id="lp-title">Load Planning</div>
+        <div class="lp-sub" id="lp-sub">Route Inspector</div>
+        <div class="lp-title" id="lp-title">Load Planning</div>
       </div>
-      <div style="display:flex;align-items:center;gap:6px;">
-        <button class="btn dark sm" id="btn-open-map-popup" type="button" disabled>View Map</button>
-        <button class="btn sm" id="btn-close-route-sidebar" type="button" title="Hide route overlay" style="padding:5px 9px;">&#10005;</button>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <button class="btn dark sm lp-view-map-btn" id="btn-open-map-popup" type="button" disabled>View Map</button>
+        <button class="lp-close-btn" id="btn-close-route-sidebar" type="button" title="Hide route overlay" aria-label="Close Load Planning">&#10005;</button>
       </div>
+    </div>
+    <div class="lp-col-head" id="lp-col-head" aria-hidden="true">
+      <span>Type</span>
+      <span>Order</span>
+      <span>Location</span>
+      <span style="text-align:right;">ETA</span>
     </div>
     <div class="lp-list" id="lp-stop-list">
       <div style="padding:26px 12px;text-align:center;color:var(--text-3);font-size:12px;">
@@ -416,7 +422,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="/pdptw_helpers.js?v=en2"></script>
-  <script src="/app.js?v=en19"></script>
+  <script src="/app.js?v=en20"></script>
 </body>
 
 </html>

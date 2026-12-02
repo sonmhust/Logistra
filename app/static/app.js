@@ -497,6 +497,20 @@
     document.getElementById('cnt-rejected').textContent = (data.unassigned || []).length;
   }
 
+  /** Render monochrome PICK/DROP icon + sequence cell shared across drawer and View Map. */
+  function _stopTypeCellHtml(isPick, seq, isFrozen) {
+    var actionLabel = isPick ? 'PICK' : 'DROP';
+    var iconSrc = isPick ? '/archive-arrow-up.png?v=1' : '/archive-arrow-down.png?v=1';
+    var tip = seq + ' • ' + actionLabel + (isFrozen ? ' (Frozen)' : '');
+    return {
+      tip: tip,
+      html: '<span class="lp-type-cell" title="' + H.escapeHtml(tip) + '">' +
+        '<img src="' + iconSrc + '" alt="' + actionLabel + '" class="lp-action-icon" width="18" height="18" />' +
+        '<span class="lp-seq">' + seq + '</span>' +
+        '</span>'
+    };
+  }
+
   // ── Truck&Co Stage ──────────────────────────────────────────────────────
   function renderTruckStage() {
     var trailer = document.getElementById('cargo-trailer-grid');
@@ -542,16 +556,17 @@
     document.getElementById('lp-title').textContent = 'Load Planning (' + rt.vehicle_id + ')';
     document.getElementById('lp-sub').textContent = '30m Freeze until ' + (state.plan.freeze_until || '--');
     var stops = rt.stops || [];
+    var colHead = document.getElementById('lp-col-head');
+    if (colHead) colHead.style.display = stops.length ? '' : 'none';
     lpList.innerHTML = stops.map(function (st, idx) {
-      var isPick = st.action === 'PICKUP';
+      var seq = idx + 1;
+      var typeCell = _stopTypeCellHtml(st.action === 'PICKUP', seq, st.frozen);
       var selCls = state.selectedOrderId === st.order_id ? ' selected' : '';
-      return '<div class="lp-row' + selCls + (st.frozen ? ' frozen' : '') + '" data-oid="' + H.escapeHtml(st.order_id) + '">' +
-        '<div style="min-width:0;display:flex;align-items:center;gap:7px;">' +
-        '<span class="badge ' + (isPick ? 'badge-pickup' : 'badge-delivery') + '">' + (idx + 1) + ' ' + (isPick ? 'PICK' : 'DROP') + '</span>' +
-        '<span class="tabular" style="font-weight:700;">' + H.escapeHtml(st.order_id) + '</span>' +
-        '<span style="color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + H.escapeHtml(st.location_name || st.location_id) + '</span>' +
-        '</div>' +
-        '<span class="tabular" style="font-size:11px;color:var(--text-2);flex-shrink:0;">' + H.escapeHtml(st.arrival.slice(0, 5)) + '</span>' +
+      return '<div class="lp-row lp-stop-grid' + selCls + '" data-oid="' + H.escapeHtml(st.order_id) + '" title="' + H.escapeHtml(typeCell.tip) + '">' +
+        typeCell.html +
+        '<span class="lp-order">' + H.escapeHtml(st.order_id) + '</span>' +
+        '<span class="lp-loc">' + H.escapeHtml(st.location_name || st.location_id) + '</span>' +
+        '<span class="lp-eta">' + H.escapeHtml(st.arrival.slice(0, 5)) + '</span>' +
         '</div>';
     }).join('');
     lpList.querySelectorAll('.lp-row').forEach(function (row) {
@@ -1067,12 +1082,20 @@
   function renderPopupTimeline(rt) {
     var el = document.getElementById('popup-timeline');
     if (!rt || !(rt.stops || []).length) { el.innerHTML = '<div style="color:var(--text-3);">No stops.</div>'; return; }
-    el.innerHTML = rt.stops.map(function (st, i) {
-      var isPick = st.action === 'PICKUP';
-      return '<div class="lp-row' + (st.frozen ? ' frozen' : '') + '">' +
-        '<div><span class="badge ' + (isPick ? 'badge-pickup' : 'badge-delivery') + '">#' + (i + 1) + ' ' + (isPick ? 'PICK' : 'DROP') + '</span> ' +
-        '<b class="tabular">' + H.escapeHtml(st.order_id) + '</b><br><span style="color:var(--text-2);font-size:11px;">' + H.escapeHtml(st.location_name || st.location_id) + '</span></div>' +
-        '<div class="tabular" style="text-align:right;font-size:11px;"><b>' + st.arrival.slice(0, 5) + '</b><br><span style="color:var(--text-3);">' + (st.load_after ? st.load_after.weight_kg : 0) + ' kg</span></div></div>';
+    var head = '<div class="popup-col-head"><span>Type</span><span>Order &amp; Location</span><span style="text-align:right;">ETA</span></div>';
+    el.innerHTML = head + rt.stops.map(function (st, i) {
+      var typeCell = _stopTypeCellHtml(st.action === 'PICKUP', i + 1, st.frozen);
+      var wt = st.load_after ? st.load_after.weight_kg : 0;
+      return '<div class="lp-row popup-stop-row" title="' + H.escapeHtml(typeCell.tip) + '">' +
+        typeCell.html +
+        '<div class="popup-stop-main">' +
+        '<span class="lp-order">' + H.escapeHtml(st.order_id) + '</span>' +
+        '<span class="lp-loc">' + H.escapeHtml(st.location_name || st.location_id) + '</span>' +
+        '</div>' +
+        '<div>' +
+        '<div class="lp-eta">' + H.escapeHtml(st.arrival.slice(0, 5)) + '</div>' +
+        '<div class="popup-stop-wt">' + wt + ' kg</div>' +
+        '</div></div>';
     }).join('');
   }
 

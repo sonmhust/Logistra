@@ -300,14 +300,14 @@ html, body {
 
 .load-planning-card.load-planning-sidebar {
   position: fixed; top: calc(var(--header-h) + 12px); right: 16px; bottom: 16px; z-index: 2200;
-  width: min(410px, calc(100vw - 32px));
-  background: rgba(255, 255, 255, 0.84);
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.92);
-  border-radius: 22px;
-  box-shadow: 0 24px 56px -12px rgba(15, 23, 42, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.85);
-  padding: 16px 18px;
+  width: min(432px, calc(100vw - 32px));
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  border-radius: 24px;
+  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.08);
+  padding: 18px 18px 16px;
   display: flex; flex-direction: column; gap: 10px;
   opacity: 0; pointer-events: none; visibility: hidden;
   transform: translateX(24px);
@@ -316,20 +316,70 @@ html, body {
 .load-planning-card.load-planning-sidebar.open {
   opacity: 1; pointer-events: auto; visibility: visible; transform: translateX(0);
 }
-.lp-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.lp-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 2px; }
+.lp-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 0 2px; }
+.lp-sub { font-size: 11.5px; color: #6B7280; font-weight: 500; line-height: 1.3; }
+.lp-title { font-size: 16px; color: #111827; font-weight: 700; letter-spacing: -0.015em; line-height: 1.25; }
+.lp-view-map-btn {
+  background: #111827 !important; color: #FFFFFF !important;
+  border-radius: 999px !important; padding: 7px 14px !important;
+  font-size: 12px !important; font-weight: 600 !important;
+  border: 1px solid #111827 !important;
+}
+.lp-view-map-btn:disabled { opacity: 0.42; }
+.lp-close-btn {
+  width: 30px; height: 30px; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(17, 24, 39, 0.08);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.05);
+  color: #111827; font-size: 13px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; transition: background 0.14s, transform 0.14s;
+}
+.lp-close-btn:hover { background: #FFFFFF; transform: translateY(-1px); }
+.lp-col-head {
+  display: grid; grid-template-columns: 46px 74px minmax(0, 1fr) 44px;
+  align-items: center; gap: 8px;
+  padding: 2px 18px 0 16px;
+  font-size: 12px; font-weight: 500; color: #6B7280;
+}
+.lp-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 2px 2px 4px; }
 .lp-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 8px 12px; border-radius: 999px;
-  background: rgba(255, 255, 255, 0.90);
-  border: 1px solid rgba(17, 24, 39, 0.06);
-  box-shadow: 0 2px 6px rgba(17, 24, 39, 0.04);
-  cursor: pointer; font-size: 12px;
-  transition: background 0.12s, border-color 0.12s, transform 0.12s;
+  padding: 12px 16px; border-radius: 14px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.75);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.03);
+  cursor: pointer; font-size: 12.5px;
+  transition: background 0.14s, box-shadow 0.14s, transform 0.14s;
 }
-.lp-row:hover { background: #FFFFFF; transform: translateY(-1px); }
-.lp-row.selected { border-color: var(--accent); background: rgba(224, 242, 254, 0.95); }
-.lp-row.frozen { border-left: 3px solid var(--accent); }
+.lp-row.lp-stop-grid {
+  display: grid; grid-template-columns: 46px 74px minmax(0, 1fr) 44px;
+  align-items: center; gap: 8px;
+}
+.lp-row:hover { background: #FFFFFF; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06); transform: translateY(-1px); }
+.lp-row.selected { border-color: rgba(17, 24, 39, 0.25); background: #FFFFFF; box-shadow: 0 4px 14px rgba(17, 24, 39, 0.08); }
+.lp-type-cell {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+}
+.lp-action-icon {
+  width: 18px; height: 18px; object-fit: contain; flex-shrink: 0; display: block;
+}
+.lp-seq {
+  color: #6B7280; font-weight: 400; font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.lp-order {
+  color: #111827; font-weight: 600; font-size: 12.5px;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.lp-loc {
+  color: #4B5563; font-weight: 400; font-size: 12.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.lp-eta {
+  color: #4B5563; font-weight: 500; font-size: 12px;
+  font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap;
+}
 
 /* Horizontal Vehicle Selector Strip */
 .vehicle-strip {
@@ -480,14 +530,27 @@ table.ct-table tr.clickable:hover { background: var(--bg-hover); }
 .map-popup-grid { flex: 1; min-height: 0; position: relative; width: 100%; height: 100%; display: block; }
 #fleet-map { width: 100%; height: 100%; min-height: 300px; }
 .popup-timeline {
-  position: absolute; top: 14px; right: 14px; bottom: 14px; width: 344px; z-index: 600;
-  overflow-y: auto; padding: 14px; border-radius: 20px;
-  border: 1px solid rgba(255, 255, 255, 0.88);
+  position: absolute; top: 14px; right: 14px; bottom: 14px; width: 356px; z-index: 600;
+  overflow-y: auto; padding: 14px; border-radius: 24px;
+  border: 1px solid rgba(255, 255, 255, 0.6);
   display: flex; flex-direction: column; gap: 8px;
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
-  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.14);
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.08);
 }
+.popup-col-head {
+  display: grid; grid-template-columns: 44px minmax(0, 1fr) 48px;
+  align-items: center; gap: 8px;
+  padding: 0 12px 2px;
+  font-size: 11.5px; font-weight: 500; color: #6B7280;
+}
+.popup-stop-row {
+  display: grid; grid-template-columns: 44px minmax(0, 1fr) 48px;
+  align-items: center; gap: 8px;
+  padding: 10px 12px;
+}
+.popup-stop-main { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.popup-stop-wt { color: #6B7280; font-size: 11px; font-variant-numeric: tabular-nums; text-align: right; }
 @media (max-width: 900px) {
   .modal-card.map-modal .modal-head { right: 14px; }
   .popup-timeline { left: 14px; right: 14px; top: auto; width: auto; height: 42%; }
