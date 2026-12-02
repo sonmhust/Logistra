@@ -15,15 +15,6 @@
     t._timer = setTimeout(function () { t.classList.remove('show'); }, 5200);
   }
 
-  var _VERIFY_TIER_LABELS = {
-    EXACT_PROVIDED: 'exact coordinates',
-    DRIVER_CONFIRMED: 'driver-verified spot',
-    EXACT_POI_ADDRESS: 'exact address',
-    T3_PLACES_FTS: 'matched landmark',
-    INTERPOLATED_RANGE: 'street estimate',
-    STREET_MIDPOINT: 'street match'
-  };
-
   var _VERIFY_REJECT_LABELS = {
     ZIP_CENTROID_REJECTED: 'include a street name or landmark (ZIP code alone is too broad)',
     ADDRESS_NOT_FOUND_NO_ZIP_FALLBACK: 'address not found on the Washington service map',
@@ -44,19 +35,14 @@
     ADDRESS_VERIFY_FAILED: 'Address Issue'
   };
 
-  function _formatVerifySide(label, vr) {
-    if (!vr) return '';
-    var resolved = vr.resolved || {};
-    if (vr.verified) {
-      var tier = _VERIFY_TIER_LABELS[resolved.tier] || 'confirmed';
-      return label + ' verified (' + tier + ')';
-    }
+  function _formatVerifyError(label, vr) {
+    var resolved = (vr && vr.resolved) || {};
     var rawReason = String(resolved.reject_reason || '');
     var reasonText = _VERIFY_REJECT_LABELS[rawReason];
     if (!reasonText && rawReason.indexOf('PROVIDED_COORDS_') === 0) {
       reasonText = 'coordinates could not be matched to a road';
     }
-    return label + ' needs attention: ' + (reasonText || 'could not verify this address');
+    return label + ': ' + (reasonText || 'could not verify this address');
   }
 
   function _formatReasonBadge(code) {
@@ -1667,21 +1653,18 @@
       p ? fetch(API_BASE + '/vrp/locations/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ raw_address: p }) }).then(function (r) { return r.json(); }) : Promise.resolve(null),
       d ? fetch(API_BASE + '/vrp/locations/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ raw_address: d }) }).then(function (r) { return r.json(); }) : Promise.resolve(null)
     ]).then(function (res) {
-      var msg = [];
-      var allOk = true;
-      var anyOk = false;
-      if (res[0]) {
-        msg.push(_formatVerifySide('Pickup', res[0]));
-        if (res[0].verified) anyOk = true;
-        else allOk = false;
+      var errs = [];
+      if (res[0] && !res[0].verified) errs.push(_formatVerifyError('Pickup location', res[0]));
+      if (res[1] && !res[1].verified) errs.push(_formatVerifyError('Delivery location', res[1]));
+      if (errs.length) {
+        _setUrgentFeedback(errs.join(' · '), 'err');
+      } else if (res[0] && res[1]) {
+        _setUrgentFeedback('Locations verified.', 'ok');
+      } else if (res[0]) {
+        _setUrgentFeedback('Pickup location verified.', 'ok');
+      } else if (res[1]) {
+        _setUrgentFeedback('Delivery location verified.', 'ok');
       }
-      if (res[1]) {
-        msg.push(_formatVerifySide('Delivery', res[1]));
-        if (res[1].verified) anyOk = true;
-        else allOk = false;
-      }
-      var tone = allOk ? 'ok' : (anyOk ? 'warn' : 'err');
-      _setUrgentFeedback(msg.join(' · '), tone);
     }).catch(function () {
       _setUrgentFeedback('Unable to check addresses right now. Please try again.', 'err');
     });

@@ -954,12 +954,13 @@ table.ct-table tr.clickable:hover { background: var(--bg-hover); }
   gap: 20px;
 }
 .urgent-modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.urgent-head-left { display: flex; align-items: flex-start; gap: 14px; }
+.urgent-head-left { display: flex; align-items: center; gap: 14px; }
 .urgent-bolt-badge {
   width: 44px; height: 44px; border-radius: 14px; flex-shrink: 0;
   background: #111111; display: flex; align-items: center; justify-content: center;
   box-shadow: 0 2px 8px rgba(17, 17, 17, 0.16);
 }
+.urgent-zap-img { display: block; object-fit: contain; filter: brightness(0) invert(1); }
 .urgent-title { font-size: 18px; font-weight: 600; letter-spacing: -0.02em; color: #111111; line-height: 1.25; }
 .urgent-subtitle { font-size: 12.5px; color: #6B7280; margin-top: 2px; }
 .urgent-close-btn {
