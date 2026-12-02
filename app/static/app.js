@@ -209,7 +209,8 @@
     replanMode: 'live_freeze',
     editingOrderOrig: null,
     editPickupLoc: null,
-    editDeliveryLoc: null
+    editDeliveryLoc: null,
+    orderIdSet: new Set()
   };
 
   var fleetMap = null;
@@ -748,8 +749,36 @@
       });
   });
 
+  function _syncOrderIdSet(planData) {
+    var s = new Set();
+    if (planData) {
+      (planData.routes || []).forEach(function (rt) {
+        (rt.stops || []).forEach(function (st) {
+          if (st.order_id) s.add(String(st.order_id).trim().toUpperCase());
+        });
+      });
+      (planData.deferred_queue || []).forEach(function (d) {
+        if (d.order_id) s.add(String(d.order_id).trim().toUpperCase());
+      });
+      (planData.next_day_backlog || []).forEach(function (b) {
+        if (b.order_id) s.add(String(b.order_id).trim().toUpperCase());
+      });
+      (planData.unassigned || []).forEach(function (u) {
+        if (u.order_id) s.add(String(u.order_id).trim().toUpperCase());
+      });
+    }
+    (state.pendingChanges || []).forEach(function (c) {
+      if (!c.order_id) return;
+      var k = String(c.order_id).trim().toUpperCase();
+      if (c.type === 'delete') s.delete(k);
+      else if (c.type === 'add') s.add(k);
+    });
+    state.orderIdSet = s;
+  }
+
   function applyPlanUpdate(planData) {
     state.plan = planData;
+    _syncOrderIdSet(planData);
     var prevCache = state.geoCache || {};
     var nextCache = {};
     (planData.routes || []).forEach(function (r) {
@@ -1784,18 +1813,30 @@
   function stagePendingChange(item) {
     state.pendingChanges = (state.pendingChanges || []).filter(function (c) { return c.order_id !== item.order_id; });
     state.pendingChanges.push(item);
+    var k = String(item.order_id || '').trim().toUpperCase();
+    if (k) {
+      if (item.type === 'delete') state.orderIdSet.delete(k);
+      else if (item.type === 'add') state.orderIdSet.add(k);
+    }
     renderPendingTray();
     renderTruckStage();
   }
 
   function removePendingChange(orderId) {
+    var removed = (state.pendingChanges || []).find(function (c) { return c.order_id === orderId; });
     state.pendingChanges = (state.pendingChanges || []).filter(function (c) { return c.order_id !== orderId; });
+    if (removed && removed.order_id) {
+      var k = String(removed.order_id).trim().toUpperCase();
+      if (removed.type === 'add') state.orderIdSet.delete(k);
+      else if (removed.type === 'delete') state.orderIdSet.add(k);
+    }
     renderPendingTray();
     renderTruckStage();
   }
 
   function discardPendingChanges() {
     state.pendingChanges = [];
+    _syncOrderIdSet(state.plan);
     renderPendingTray();
     renderTruckStage();
     showToast('Pending changes discarded.');
@@ -1889,36 +1930,8 @@
     });
   }
 
-  // ── O(1) Hash Set for Duplicate Order ID Detection & Auto-ID ────────────
-  function _getExistingOrderIdMap() {
-    var map = Object.create(null);
-    if (state.plan) {
-      (state.plan.routes || []).forEach(function (rt) {
-        (rt.stops || []).forEach(function (st) {
-          if (st.order_id) map[String(st.order_id).trim().toUpperCase()] = true;
-        });
-      });
-      (state.plan.deferred_queue || []).forEach(function (d) {
-        if (d.order_id) map[String(d.order_id).trim().toUpperCase()] = true;
-      });
-      (state.plan.next_day_backlog || []).forEach(function (b) {
-        if (b.order_id) map[String(b.order_id).trim().toUpperCase()] = true;
-      });
-      (state.plan.unassigned || []).forEach(function (u) {
-        if (u.order_id) map[String(u.order_id).trim().toUpperCase()] = true;
-      });
-    }
-    (state.pendingChanges || []).forEach(function (c) {
-      if (!c.order_id) return;
-      var k = String(c.order_id).trim().toUpperCase();
-      if (c.type === 'delete') delete map[k];
-      else if (c.type === 'add') map[k] = true;
-    });
-    return map;
-  }
-
+  // ── O(1) Unordered Set for Duplicate Order ID Detection & Auto-ID ──────
   function _generateUniqueOrderId() {
-    var existing = _getExistingOrderIdMap();
     var now = new Date();
     var yymmdd = String(now.getFullYear()).slice(-2) +
       String(now.getMonth() + 1).padStart(2, '0') +
@@ -1928,7 +1941,7 @@
       var suffix = '';
       for (var i = 0; i < 4; i++) suffix += chars.charAt(Math.floor(Math.random() * chars.length));
       var cand = 'ORD_' + yymmdd + '_' + suffix;
-      if (!existing[cand]) return cand;
+      if (!state.orderIdSet.has(cand)) return cand;
     }
     return 'ORD_' + yymmdd + '_' + Date.now().toString(36).toUpperCase().slice(-5);
   }
@@ -1941,7 +1954,7 @@
       return null;
     }
     var rawId = document.getElementById('ao-id').value.trim();
-    if (rawId && _getExistingOrderIdMap()[rawId.toUpperCase()]) {
+    if (rawId && state.orderIdSet.has(rawId.toUpperCase())) {
       _setUrgentFeedback('Order ID "' + rawId + '" already exists. Use a unique ID or leave blank to auto-generate.', 'err');
       showToast('Order ID "' + rawId + '" already exists.', true);
       var idEl = document.getElementById('ao-id');

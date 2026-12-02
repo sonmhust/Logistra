@@ -127,6 +127,7 @@ class DispatchSession:
     deferred_queue: BucketedDeferredQueue = field(default_factory=BucketedDeferredQueue)
     rejected_orders: List[Dict[str, Any]] = field(default_factory=list)
     next_day_backlog: List[Dict[str, Any]] = field(default_factory=list)
+    order_id_set: Set[str] = field(default_factory=set)
     route_epoch: int = field(default_factory=lambda: int(time.time() * 1000))
     vehicle_route_seq: Dict[str, int] = field(default_factory=dict)
     vehicle_route_sigs: Dict[str, Tuple[Any, ...]] = field(default_factory=dict)
