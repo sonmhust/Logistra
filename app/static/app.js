@@ -32,7 +32,8 @@
     STANDARD_DEFERRED_TO_NEXT_DAY: 'Queued',
     MARGINAL_COST_EXCEEDS_EXPRESS_FEE: 'High Cost',
     GEOCODING_REJECTED: 'Address Issue',
-    ADDRESS_VERIFY_FAILED: 'Address Issue'
+    ADDRESS_VERIFY_FAILED: 'Address Issue',
+    DUPLICATE_ORDER_ID: 'Duplicate ID'
   };
 
   function _formatVerifyError(label, vr) {
@@ -1888,6 +1889,68 @@
     });
   }
 
+  // ── O(1) Hash Set for Duplicate Order ID Detection & Auto-ID ────────────
+  function _getExistingOrderIdMap() {
+    var map = Object.create(null);
+    if (state.plan) {
+      (state.plan.routes || []).forEach(function (rt) {
+        (rt.stops || []).forEach(function (st) {
+          if (st.order_id) map[String(st.order_id).trim().toUpperCase()] = true;
+        });
+      });
+      (state.plan.deferred_queue || []).forEach(function (d) {
+        if (d.order_id) map[String(d.order_id).trim().toUpperCase()] = true;
+      });
+      (state.plan.next_day_backlog || []).forEach(function (b) {
+        if (b.order_id) map[String(b.order_id).trim().toUpperCase()] = true;
+      });
+      (state.plan.unassigned || []).forEach(function (u) {
+        if (u.order_id) map[String(u.order_id).trim().toUpperCase()] = true;
+      });
+    }
+    (state.pendingChanges || []).forEach(function (c) {
+      if (!c.order_id) return;
+      var k = String(c.order_id).trim().toUpperCase();
+      if (c.type === 'delete') delete map[k];
+      else if (c.type === 'add') map[k] = true;
+    });
+    return map;
+  }
+
+  function _generateUniqueOrderId() {
+    var existing = _getExistingOrderIdMap();
+    var now = new Date();
+    var yymmdd = String(now.getFullYear()).slice(-2) +
+      String(now.getMonth() + 1).padStart(2, '0') +
+      String(now.getDate()).padStart(2, '0');
+    var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    for (var attempt = 0; attempt < 20; attempt++) {
+      var suffix = '';
+      for (var i = 0; i < 4; i++) suffix += chars.charAt(Math.floor(Math.random() * chars.length));
+      var cand = 'ORD_' + yymmdd + '_' + suffix;
+      if (!existing[cand]) return cand;
+    }
+    return 'ORD_' + yymmdd + '_' + Date.now().toString(36).toUpperCase().slice(-5);
+  }
+
+  function _validateUrgentOrderInputs() {
+    var pVal = document.getElementById('ao-pickup').value.trim();
+    var dVal = document.getElementById('ao-delivery').value.trim();
+    if (!pVal || !dVal) {
+      _setUrgentFeedback('Please enter both a pickup and delivery location.', 'warn');
+      return null;
+    }
+    var rawId = document.getElementById('ao-id').value.trim();
+    if (rawId && _getExistingOrderIdMap()[rawId.toUpperCase()]) {
+      _setUrgentFeedback('Order ID "' + rawId + '" already exists. Use a unique ID or leave blank to auto-generate.', 'err');
+      showToast('Order ID "' + rawId + '" already exists.', true);
+      var idEl = document.getElementById('ao-id');
+      if (idEl) idEl.focus();
+      return null;
+    }
+    return { pVal: pVal, dVal: dVal };
+  }
+
   // ── Stage New Order into Pending Tray (from Urgent Modal) ───────────────
   function _readUrgentOrderPayload() {
     var pVal = document.getElementById('ao-pickup').value.trim();
@@ -1895,7 +1958,7 @@
     var featRaw = document.getElementById('ao-features').value.trim();
     var reqFeats = featRaw ? featRaw.split(',').map(function (x) { return x.trim(); }).filter(Boolean) : [];
     return {
-      order_id: document.getElementById('ao-id').value.trim() || ('ORD_' + Date.now().toString().slice(-5)),
+      order_id: document.getElementById('ao-id').value.trim() || _generateUniqueOrderId(),
       current_time: document.getElementById('inp-current-time').value.trim() || '07:00',
       pickup: state.selectedPickupLoc ? { location_id: state.selectedPickupLoc.location_id, raw_address: pVal, lat: state.selectedPickupLoc.lat, lon: state.selectedPickupLoc.lon } : { raw_address: pVal },
       delivery: state.selectedDeliveryLoc ? { location_id: state.selectedDeliveryLoc.location_id, raw_address: dVal, lat: state.selectedDeliveryLoc.lat, lon: state.selectedDeliveryLoc.lon } : { raw_address: dVal },
@@ -1912,18 +1975,14 @@
   if (btnStageAdd) {
     btnStageAdd.addEventListener('click', function () {
       if (!state.sessionId) return;
-      var pVal = document.getElementById('ao-pickup').value.trim();
-      var dVal = document.getElementById('ao-delivery').value.trim();
-      if (!pVal || !dVal) {
-        _setUrgentFeedback('Please enter both a pickup and delivery location.', 'warn');
-        return;
-      }
+      var valid = _validateUrgentOrderInputs();
+      if (!valid) return;
       var payload = _readUrgentOrderPayload();
       stagePendingChange({
         type: 'add',
         order_id: payload.order_id,
         payload: payload,
-        summary: payload.weight_kg + ' kg · ' + pVal.split(',')[0] + ' → ' + dVal.split(',')[0]
+        summary: payload.weight_kg + ' kg · ' + valid.pVal.split(',')[0] + ' → ' + valid.dVal.split(',')[0]
       });
       modalUrgent.classList.remove('open');
       showToast('Queued ' + payload.order_id + ' in pending changes.');
@@ -2024,26 +2083,9 @@
 
   document.getElementById('btn-add-order').addEventListener('click', function () {
     if (!state.sessionId) return;
-    var pVal = document.getElementById('ao-pickup').value.trim();
-    var dVal = document.getElementById('ao-delivery').value.trim();
-    if (!pVal || !dVal) {
-      _setUrgentFeedback('Please enter both a pickup and delivery location.', 'warn');
-      return;
-    }
-    var featRaw = document.getElementById('ao-features').value.trim();
-    var reqFeats = featRaw ? featRaw.split(',').map(function (x) { return x.trim(); }).filter(Boolean) : [];
-    var payload = {
-      order_id: document.getElementById('ao-id').value.trim() || ('ORD_' + Date.now().toString().slice(-5)),
-      current_time: document.getElementById('inp-current-time').value.trim() || '07:00',
-      pickup: state.selectedPickupLoc ? { location_id: state.selectedPickupLoc.location_id, raw_address: pVal, lat: state.selectedPickupLoc.lat, lon: state.selectedPickupLoc.lon } : { raw_address: pVal },
-      delivery: state.selectedDeliveryLoc ? { location_id: state.selectedDeliveryLoc.location_id, raw_address: dVal, lat: state.selectedDeliveryLoc.lat, lon: state.selectedDeliveryLoc.lon } : { raw_address: dVal },
-      weight_kg: parseFloat(document.getElementById('ao-weight').value || '0'),
-      volume_m3: parseFloat(document.getElementById('ao-vol').value || '0'),
-      pallets: parseFloat(document.getElementById('ao-pallets').value || '0'),
-      tw_pickup: document.getElementById('ao-tw-p').value.trim() || '08:00-18:00',
-      tw_delivery: document.getElementById('ao-tw-d').value.trim() || '08:00-20:00',
-      required_features: reqFeats
-    };
+    var valid = _validateUrgentOrderInputs();
+    if (!valid) return;
+    var payload = _readUrgentOrderPayload();
     fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/orders/add', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
     }).then(function (r) { return r.json(); }).then(function (res) {

@@ -549,6 +549,16 @@ def add_order_to_session(
     )
 
     oid = (order_payload.get("order_id") or f"DYN_{len(session.orders) + 1:03d}").strip()
+    existing_ids: Set[str] = {o.order_id for o in session.orders}
+    existing_ids.update(e.order.order_id for e in session.deferred_queue)
+    if oid in existing_ids:
+        return {
+            "ok": True,
+            "decision": "REJECTED",
+            "order_id": oid,
+            "reason_code": "DUPLICATE_ORDER_ID",
+            "plan": _serialize_routes_and_summary(session, session.last_solution),
+        }
     if p_err or d_err or not p_lid or not d_lid:
         reason = p_err or d_err or "GEOCODING_REJECTED"
         rej = {"order_id": oid, "reason_code": reason, "detail": f"Pickup={p_err}, Delivery={d_err}"}
@@ -1656,8 +1666,14 @@ def batch_update_orders(
         applied_edits.append(oid)
 
     added_orders: List[OrderRow] = []
+    known_order_ids: Set[str] = {o.order_id for o in session.orders if o.order_id not in delete_set}
+    known_order_ids.update(e.order.order_id for e in session.deferred_queue if e.order.order_id not in delete_set)
     for ad in adds:
         oid = str(ad.get("order_id") or f"ORD_{len(session.orders) + len(added_orders) + 1:03d}").strip()
+        if oid in known_order_ids:
+            errors.append({"order_id": oid, "detail": "Duplicate order ID already exists"})
+            continue
+        known_order_ids.add(oid)
         p_obj = ad.get("pickup") or {}
         d_obj = ad.get("delivery") or {}
         p_lid, p_err = _resolve_order_stop(

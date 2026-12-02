@@ -18,7 +18,8 @@
     'STANDARD_DEFERRED_TO_NEXT_DAY': 'Placed in queue while prioritizing active routes.',
     'MARGINAL_COST_EXCEEDS_EXPRESS_FEE': 'Additional route cost exceeds the express dispatch limit.',
     'GEOCODING_REJECTED': 'Pickup or delivery address could not be matched on the map.',
-    'ADDRESS_VERIFY_FAILED': 'Address needs verification before dispatch.'
+    'ADDRESS_VERIFY_FAILED': 'Address needs verification before dispatch.',
+    'DUPLICATE_ORDER_ID': 'An order with this ID already exists in the current dispatch plan.'
   };
 
   function explainReasonCode(code, fallbackDetail) {
