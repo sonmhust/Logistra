@@ -885,7 +885,10 @@ table.ct-table tr.clickable:hover { background: var(--bg-hover); }
   .popup-timeline { left: 14px; right: 14px; top: auto; width: auto; height: 42%; }
 }
 
-.leaflet-tile-pane { will-change: transform; }
+.leaflet-tile-pane {
+  will-change: transform;
+  filter: grayscale(92%) brightness(1.05) contrast(0.90) opacity(0.86);
+}
 
 /* Autocomplete & Tìm đường Tab */
 .form-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

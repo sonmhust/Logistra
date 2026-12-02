@@ -16,10 +16,9 @@
   }
 
   function createOsmLightLayer() {
-    var tl = L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
-      attribution: '&copy; OpenStreetMap &copy; CARTO',
-      subdomains: 'abcd',
-      maxZoom: 20,
+    var tl = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap',
+      maxZoom: 19,
       keepBuffer: 1,
       updateWhenIdle: true,
       updateWhenZooming: false
