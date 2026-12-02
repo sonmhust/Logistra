@@ -449,14 +449,19 @@ html, body {
 .delta-pill.lime, .delta-pill.green { background: #B4F03C; color: #111111; }
 .delta-pill.violet, .delta-pill.purple, .delta-pill.amber { background: #6D28D9; color: #FFFFFF; }
 
-/* Borderless Fixed-Large Hero Truck + Cool Gray Cargo Cells */
+/* Borderless Fixed-Large Hero Truck (~113% zoom) + Cool Gray Cargo Cells */
 .trailer-diagram {
   position: relative; width: 100%;
-  background: transparent; border: none; border-radius: 0; padding: 6px 12px 10px;
-  overflow-x: auto;
+  background: transparent; border: none; border-radius: 0; padding: 14px 12px 18px;
+  overflow: hidden;
 }
 .truck-stage-inner {
-  position: relative; width: 100%; min-width: 680px; max-width: 1420px; margin: 0 auto;
+  position: relative; width: 100%; max-width: 1580px; margin: 0 auto;
+  transform: scale(1.13); transform-origin: 60% 50%;
+}
+@media (max-width: 760px) {
+  .trailer-diagram { overflow-x: auto; padding: 6px 12px 10px; }
+  .truck-stage-inner { min-width: 680px; transform: none; }
 }
 .truck-full-img {
   position: relative; z-index: 1;
