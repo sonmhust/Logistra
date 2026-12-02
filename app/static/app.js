@@ -37,30 +37,75 @@
     return tl;
   }
 
-  // ── Topbar Dropdown ──────────────────────────────────────────────────────
+  // ── Ribbon Dropdowns (Import, Export & Options) ──────────────────────────
+  var importBtn = document.getElementById('btn-import-menu');
+  var importMenu = document.getElementById('import-menu');
   var xlsxBtn = document.getElementById('btn-xlsx-menu');
   var xlsxMenu = document.getElementById('xlsx-menu');
+  var exportTplWrap = document.getElementById('export-template-wrap');
+  var exportTplParentBtn = document.getElementById('btn-export-template-parent');
   var optsBtn = document.getElementById('btn-solver-opts');
   var optsMenu = document.getElementById('solver-opts-menu');
-  xlsxBtn.addEventListener('click', function (e) {
-    e.stopPropagation();
+
+  function closeAllMenus() {
+    if (importMenu) importMenu.classList.remove('open');
+    if (xlsxMenu) xlsxMenu.classList.remove('open');
+    if (exportTplWrap) exportTplWrap.classList.remove('open');
     if (optsMenu) optsMenu.classList.remove('open');
-    xlsxMenu.classList.toggle('open');
-  });
+  }
+
+  if (importBtn && importMenu) {
+    importBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var willOpen = !importMenu.classList.contains('open');
+      closeAllMenus();
+      if (willOpen) importMenu.classList.add('open');
+    });
+    importMenu.addEventListener('click', function (e) { e.stopPropagation(); });
+  }
+  if (xlsxBtn && xlsxMenu) {
+    xlsxBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var willOpen = !xlsxMenu.classList.contains('open');
+      closeAllMenus();
+      if (willOpen) xlsxMenu.classList.add('open');
+    });
+    xlsxMenu.addEventListener('click', function (e) { e.stopPropagation(); });
+  }
+  if (exportTplParentBtn && exportTplWrap) {
+    exportTplParentBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      exportTplWrap.classList.toggle('open');
+    });
+  }
   if (optsBtn && optsMenu) {
     optsBtn.addEventListener('click', function (e) {
       e.stopPropagation();
-      xlsxMenu.classList.remove('open');
-      optsMenu.classList.toggle('open');
+      var willOpen = !optsMenu.classList.contains('open');
+      closeAllMenus();
+      if (willOpen) optsMenu.classList.add('open');
     });
     optsMenu.addEventListener('click', function (e) { e.stopPropagation(); });
   }
-  document.addEventListener('click', function () {
-    xlsxMenu.classList.remove('open');
-    if (optsMenu) optsMenu.classList.remove('open');
+  document.addEventListener('click', closeAllMenus);
+
+  function switchDockTab(dockName) {
+    var tab = document.querySelector('.gantt-card .nav-tab[data-dock="' + dockName + '"]');
+    if (tab) tab.click();
+  }
+
+  document.getElementById('btn-import-trucks-item').addEventListener('click', function () {
+    closeAllMenus();
+    document.getElementById('fleet-xlsx-file').click();
+  });
+  document.getElementById('btn-import-orders-item').addEventListener('click', function () {
+    closeAllMenus();
+    document.getElementById('orders-xlsx-file').click();
   });
   document.getElementById('btn-export-backlog').addEventListener('click', function () {
     if (!state.sessionId) { showToast('No active session to export.', true); return; }
+    closeAllMenus();
+    if (typeof switchDockTab === 'function') switchDockTab('backlog');
     window.location.href = API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/backlog/export-xlsx';
   });
 
@@ -69,6 +114,7 @@
     sessionId: null,
     plan: null,
     catalogTypes: [],
+    allCatalogTypes: [],
     selectedCounts: {},
     selectedVehicleId: null,
     selectedOrderId: null,
@@ -135,14 +181,43 @@
     }
   }
 
-  // ── File Upload Labels ──────────────────────────────────────────────────
+  // ── File Upload Labels & Auto-Import Trucks ─────────────────────────────
+  function updateImportBadge() {
+    var badge = document.getElementById('import-badge-cnt');
+    if (!badge) return;
+    var hasTruck = !!((document.getElementById('fleet-xlsx-file').files || [])[0] || (state.catalogTypes && state.catalogTypes.length));
+    var hasOrder = !!((document.getElementById('orders-xlsx-file').files || [])[0]);
+    var cnt = (hasTruck ? 1 : 0) + (hasOrder ? 1 : 0);
+    badge.textContent = cnt + '/2';
+    badge.hidden = cnt === 0;
+  }
+
+  function uploadFleetCatalogFile(f) {
+    if (!f) return;
+    var fd = new FormData();
+    fd.append('file', f);
+    fetch(API_BASE + '/vrp/vehicle-types/import-xlsx', { method: 'POST', body: fd })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d.detail) throw new Error(d.detail);
+        if (d.ok === false && d.issues && d.issues.length) throw new Error(d.issues[0].message || 'Invalid XLSX');
+        showToast('Loaded ' + (d.count || 0) + ' vehicle types.');
+        loadFleetCatalog(document.getElementById('fleet-search-q').value.trim());
+      })
+      .catch(function (err) { showToast('Import failed: ' + err.message, true); });
+  }
+
   document.getElementById('fleet-xlsx-file').addEventListener('change', function () {
     var f = this.files[0];
-    document.getElementById('fleet-file-name').textContent = f ? f.name : 'Import Trucks';
+    document.getElementById('fleet-file-name').textContent = f ? f.name : 'Select VehicleTypes .xlsx';
+    updateImportBadge();
+    if (f) uploadFleetCatalogFile(f);
   });
   document.getElementById('orders-xlsx-file').addEventListener('change', function () {
     var f = this.files[0];
-    document.getElementById('orders-file-name').textContent = f ? f.name : 'Orders List';
+    document.getElementById('orders-file-name').textContent = f ? f.name : 'Select Orders .xlsx';
+    updateImportBadge();
+    if (f) showToast('Selected orders file: ' + f.name);
   });
 
   // ── Vehicle Specification Modal ((i) Button) ────────────────────────────
@@ -184,8 +259,10 @@
     var url = API_BASE + '/vrp/vehicle-types' + (q ? '?q=' + encodeURIComponent(q) : '');
     fetch(url).then(function (r) { return r.json(); }).then(function (data) {
       state.catalogTypes = data.items || [];
+      if (!q) state.allCatalogTypes = state.catalogTypes.slice();
       renderFleetCatalog();
       updateActiveVehicleBadge();
+      updateImportBadge();
     }).catch(function () { });
   }
 
@@ -198,9 +275,12 @@
     box.innerHTML = state.catalogTypes.map(function (t) {
       var owned = t.total_owned_count !== undefined ? t.total_owned_count : (t.total_owned !== undefined ? t.total_owned : 1);
       var cnt = state.selectedCounts[t.type_id] !== undefined ? state.selectedCounts[t.type_id] : owned;
+      var tip = t.type_id + (t.name ? ' — ' + t.name : '') + ' · Max ' + (t.cap_weight_kg || 0) + ' kg / ' + (t.cap_volume_m3 || 0) + ' m³ · Depot ' + (t.default_depot_id || '--') + ' · Click for full specs';
       return '<div class="fleet-type-chip">' +
         '<span class="tabular">' + H.escapeHtml(t.type_id) + '</span>' +
-        '<button type="button" class="info-btn" data-type-id="' + H.escapeHtml(t.type_id) + '" title="View vehicle specifications">i</button>' +
+        '<button type="button" class="info-btn info-tip-btn" data-type-id="' + H.escapeHtml(t.type_id) + '" data-tip="' + H.escapeHtml(tip) + '" aria-label="View vehicle specifications">' +
+        '<img src="/info.png?v=1" alt="Info" class="info-png-icon" width="14" height="14" />' +
+        '</button>' +
         '<input type="number" min="0" max="200" value="' + cnt + '" data-type-id="' + H.escapeHtml(t.type_id) + '" ' +
         'class="input tabular fleet-cnt-input" style="width:48px;padding:2px 4px;text-align:center;font-size:11.5px;" />' +
         '</div>';
@@ -230,22 +310,6 @@
   document.getElementById('fleet-search-q').addEventListener('input', function (e) {
     clearTimeout(fleetSearchTimer);
     fleetSearchTimer = setTimeout(function () { loadFleetCatalog(e.target.value.trim()); }, 200);
-  });
-
-  document.getElementById('btn-upload-fleet-types').addEventListener('click', function () {
-    var f = document.getElementById('fleet-xlsx-file').files[0];
-    if (!f) { showToast('Please select a Vehicle Types XLSX file first.', true); return; }
-    var fd = new FormData();
-    fd.append('file', f);
-    fetch(API_BASE + '/vrp/vehicle-types/import-xlsx', { method: 'POST', body: fd })
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        if (d.detail) throw new Error(d.detail);
-        if (d.ok === false && d.issues && d.issues.length) throw new Error(d.issues[0].message || 'Invalid XLSX');
-        showToast('Loaded ' + (d.count || 0) + ' vehicle types.');
-        loadFleetCatalog(document.getElementById('fleet-search-q').value.trim());
-      })
-      .catch(function (err) { showToast('Import failed: ' + err.message, true); });
   });
 
   // ── Planning Overlay ────────────────────────────────────────────────────
@@ -485,16 +549,21 @@
 
   function updateHeaderStrip(data) {
     var s = data.summary || {};
-    document.getElementById('hdr-time').textContent = data.current_time || '--';
-    document.getElementById('hdr-freeze').textContent = data.freeze_until || '--';
-    document.getElementById('hdr-served').textContent = s.served_orders !== undefined ? s.served_orders : 0;
-    document.getElementById('hdr-total').textContent = s.total_orders !== undefined ? s.total_orders : 0;
-    document.getElementById('hdr-def').textContent = (data.deferred_queue || []).length;
-    document.getElementById('hdr-rej').textContent = (data.unassigned || []).length;
-    document.getElementById('cnt-routes').textContent = (data.routes || []).length;
-    document.getElementById('cnt-deferred').textContent = (data.deferred_queue || []).length;
-    document.getElementById('cnt-backlog').textContent = (data.next_day_backlog || []).length;
-    document.getElementById('cnt-rejected').textContent = (data.unassigned || []).length;
+    var curInp = document.getElementById('inp-current-time');
+    if (curInp && data.current_time && document.activeElement !== curInp) {
+      curInp.value = String(data.current_time).slice(0, 5);
+    }
+    var setText = function (id, val) { var el = document.getElementById(id); if (el) el.textContent = val; };
+    setText('hdr-time', data.current_time || '--');
+    setText('hdr-freeze', data.freeze_until || '--');
+    setText('hdr-served', s.served_orders !== undefined ? s.served_orders : 0);
+    setText('hdr-total', s.total_orders !== undefined ? s.total_orders : 0);
+    setText('hdr-def', (data.deferred_queue || []).length);
+    setText('hdr-rej', (data.unassigned || []).length);
+    setText('cnt-routes', (data.routes || []).length);
+    setText('cnt-deferred', (data.deferred_queue || []).length);
+    setText('cnt-backlog', (data.next_day_backlog || []).length);
+    setText('cnt-rejected', (data.unassigned || []).length);
   }
 
   /** Render monochrome PICK/DROP icon + sequence cell shared across drawer and View Map. */
@@ -627,6 +696,11 @@
     });
   }
 
+  function switchDockTab(dockName) {
+    var tab = document.querySelector('.gantt-card .nav-tab[data-dock="' + dockName + '"]');
+    if (tab) tab.click();
+  }
+
   // ── Bottom Gantt & Operations Tabs ──────────────────────────────────────
   document.querySelectorAll('.gantt-card .nav-tab').forEach(function (tab) {
     tab.addEventListener('click', function () {
@@ -638,10 +712,28 @@
     });
   });
 
-  document.getElementById('gantt-zoom').addEventListener('input', function (e) {
-    state.ganttZoom = parseInt(e.target.value, 10) || 100;
+  // ── Shadcn Slider Zoom Control (minus / slider / plus) ──────────────────
+  var ganttZoomInp = document.getElementById('gantt-zoom');
+  var ganttSliderWrap = document.getElementById('gantt-slider-track');
+  function _syncGanttSlider(val) {
+    var minV = parseInt(ganttZoomInp.min || '100', 10);
+    var maxV = parseInt(ganttZoomInp.max || '220', 10);
+    var clamped = Math.max(minV, Math.min(maxV, parseInt(val, 10) || minV));
+    ganttZoomInp.value = String(clamped);
+    state.ganttZoom = clamped;
+    if (ganttSliderWrap) {
+      var pct = ((clamped - minV) / Math.max(1, maxV - minV)) * 100;
+      ganttSliderWrap.style.setProperty('--slider-pct', pct.toFixed(1) + '%');
+    }
     if (state.activeDockTab === 'gantt') renderDockBody();
-  });
+  }
+  if (ganttZoomInp) {
+    ganttZoomInp.addEventListener('input', function (e) { _syncGanttSlider(e.target.value); });
+  }
+  var btnZoomOut = document.getElementById('btn-zoom-out');
+  var btnZoomIn = document.getElementById('btn-zoom-in');
+  if (btnZoomOut) btnZoomOut.addEventListener('click', function () { _syncGanttSlider(state.ganttZoom - 15); });
+  if (btnZoomIn) btnZoomIn.addEventListener('click', function () { _syncGanttSlider(state.ganttZoom + 15); });
 
   document.getElementById('dock-filter-q').addEventListener('input', function (e) {
     state.dockFilter = e.target.value.trim().toLowerCase();
@@ -1264,7 +1356,8 @@
     var bestClock = prevClock || (curLiveTime ? (curLiveTime.length === 5 ? curLiveTime + ':00' : curLiveTime) : '');
     if (bestClock && H.hhmmToMinutes(bestClock) > H.hhmmToMinutes(state.plan.current_time)) {
       state.plan.current_time = bestClock;
-      document.getElementById('hdr-time').textContent = bestClock;
+      var hdrT1 = document.getElementById('hdr-time');
+      if (hdrT1) hdrT1.textContent = bestClock;
       if (curInp) curInp.value = bestClock.slice(0, 5);
     }
   }
@@ -1283,7 +1376,8 @@
     var hhmm = formatMinToHHMMSS(mins).slice(0, 5);
     inpT.value = hhmm;
     state.plan.current_time = formatMinToHHMMSS(mins);
-    document.getElementById('hdr-time').textContent = state.plan.current_time;
+    var hdrT2 = document.getElementById('hdr-time');
+    if (hdrT2) hdrT2.textContent = state.plan.current_time;
 
     // Cập nhật vị trí tất cả xe & polyline mượt mỗi tick UI — KHÔNG bị khóa khi backend đang tính wave
     if (mapModal.classList.contains('open') && state.selectedVehicleId) {
@@ -1384,12 +1478,12 @@
   function initInfoPopovers() {
     var pop = document.getElementById('info-popover');
     if (!pop) return;
-    function showPop(btn) {
-      var text = btn.getAttribute('data-tip');
+    function showPop(el) {
+      var text = el && el.getAttribute('data-tip');
       if (!text) return;
       pop.textContent = text;
       pop.classList.add('visible');
-      var r = btn.getBoundingClientRect();
+      var r = el.getBoundingClientRect();
       var pw = pop.offsetWidth || 260;
       var ph = pop.offsetHeight || 60;
       var left = Math.max(10, Math.min(window.innerWidth - pw - 10, r.left + r.width / 2 - pw / 2));
@@ -1398,18 +1492,295 @@
       pop.style.top = Math.max(10, top) + 'px';
     }
     function hidePop() { pop.classList.remove('visible'); }
-    document.querySelectorAll('.info-tip-btn').forEach(function (btn) {
-      btn.addEventListener('mouseenter', function () { showPop(btn); });
-      btn.addEventListener('mouseleave', hidePop);
-      btn.addEventListener('click', function (e) {
-        e.preventDefault(); e.stopPropagation();
-        if (pop.classList.contains('visible') && pop.textContent === btn.getAttribute('data-tip')) hidePop();
-        else showPop(btn);
-      });
+    document.addEventListener('mouseover', function (e) {
+      var t = e.target && e.target.closest ? e.target.closest('.info-tip-btn, .info-hover-row') : null;
+      if (t && t.getAttribute('data-tip')) showPop(t);
+    });
+    document.addEventListener('mouseout', function (e) {
+      var t = e.target && e.target.closest ? e.target.closest('.info-tip-btn, .info-hover-row') : null;
+      if (t && (!e.relatedTarget || !t.contains(e.relatedTarget))) hidePop();
     });
     document.addEventListener('click', hidePop);
   }
   initInfoPopovers();
+
+  // ── Shadcn Command Controller (Shared: Topbar Global + Vehicle Filter) ───
+  var CMD_ICONS = {
+    truck: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/></svg>',
+    play: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 3 20 12 6 21 6 3"/></svg>',
+    refresh: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>',
+    plus: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M8 12h8"/><path d="M12 8v8"/></svg>',
+    map: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/></svg>',
+    sliders: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/></svg>',
+    imp: '<img src="/square-arrow-up-enter.png?v=1" alt="" width="14" height="14" style="display:block;object-fit:contain;" />',
+    exp: '<img src="/square-arrow-up-exit.png?v=1" alt="" width="14" height="14" style="display:block;object-fit:contain;" />',
+    pkg: '<img src="/package-plus.png?v=1" alt="" width="14" height="14" style="display:block;object-fit:contain;" />',
+    layers: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/></svg>'
+  };
+
+  function setupCommandMenu(cfg) {
+    var root = document.getElementById(cfg.rootId);
+    var input = document.getElementById(cfg.inputId);
+    var list = document.getElementById(cfg.listId);
+    if (!root || !input || !list) return null;
+
+    var flatItems = [];
+    var activeIdx = -1;
+
+    function isOpen() { return root.classList.contains('open'); }
+    function setOpen(v) {
+      root.classList.toggle('open', !!v);
+      root.setAttribute('aria-expanded', v ? 'true' : 'false');
+      if (!v) activeIdx = -1;
+    }
+
+    function updateActiveVisual() {
+      var nodes = list.querySelectorAll('.cmd-item');
+      nodes.forEach(function (n, i) { n.classList.toggle('active', i === activeIdx); });
+      if (activeIdx >= 0 && nodes[activeIdx] && nodes[activeIdx].scrollIntoView) {
+        nodes[activeIdx].scrollIntoView({ block: 'nearest' });
+      }
+    }
+
+    function render() {
+      var q = input.value.trim().toLowerCase();
+      var groups = cfg.getGroups(q) || [];
+      flatItems = [];
+      var htmlParts = [];
+      groups.forEach(function (grp) {
+        var visible = (grp.items || []).filter(function (it) {
+          if (!q) return true;
+          var hay = ((it.label || '') + ' ' + (it.keywords || '')).toLowerCase();
+          return hay.indexOf(q) !== -1;
+        });
+        if (!visible.length) return;
+        if (htmlParts.length) htmlParts.push('<div class="cmd-separator" role="separator"></div>');
+        htmlParts.push('<div class="cmd-group"><div class="cmd-group-heading">' + H.escapeHtml(grp.heading) + '</div>');
+        visible.forEach(function (it) {
+          var idx = flatItems.length;
+          flatItems.push(it);
+          var disAttr = it.disabled ? ' aria-disabled="true"' : '';
+          htmlParts.push('<button type="button" class="cmd-item" role="option" data-cmd-idx="' + idx + '"' + disAttr + '>' +
+            '<span class="cmd-item-ico">' + (it.icon || CMD_ICONS.layers) + '</span>' +
+            '<span>' + H.escapeHtml(it.label) + '</span>' +
+            (it.shortcut ? '<span class="cmd-shortcut">' + H.escapeHtml(it.shortcut) + '</span>' : '') +
+            '</button>');
+        });
+        htmlParts.push('</div>');
+      });
+      if (!flatItems.length) {
+        list.innerHTML = '<div class="cmd-empty">No results found.</div>';
+        activeIdx = -1;
+      } else {
+        list.innerHTML = htmlParts.join('');
+        activeIdx = flatItems.findIndex(function (it) { return !it.disabled; });
+        updateActiveVisual();
+      }
+      list.querySelectorAll('.cmd-item').forEach(function (btn) {
+        btn.addEventListener('mousedown', function (e) { e.preventDefault(); });
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          var item = flatItems[parseInt(btn.getAttribute('data-cmd-idx'), 10)];
+          if (!item || item.disabled) return;
+          setOpen(false);
+          item.onSelect();
+        });
+      });
+    }
+
+    input.addEventListener('focus', function () {
+      closeAllMenus();
+      document.querySelectorAll('.cmd-root.open').forEach(function (el) {
+        if (el !== root) el.classList.remove('open');
+      });
+      render();
+      setOpen(true);
+    });
+    input.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (!isOpen()) { render(); setOpen(true); }
+    });
+    input.addEventListener('input', function () {
+      if (cfg.onInput) cfg.onInput(input.value);
+      render();
+      setOpen(true);
+    });
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { setOpen(false); input.blur(); return; }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!isOpen()) { render(); setOpen(true); return; }
+        var step = e.key === 'ArrowDown' ? 1 : -1;
+        for (var tries = 0; tries < flatItems.length; tries++) {
+          activeIdx = (activeIdx + step + flatItems.length) % flatItems.length;
+          if (!flatItems[activeIdx].disabled) break;
+        }
+        updateActiveVisual();
+        return;
+      }
+      if (e.key === 'Enter' && isOpen() && activeIdx >= 0 && flatItems[activeIdx] && !flatItems[activeIdx].disabled) {
+        e.preventDefault();
+        var item = flatItems[activeIdx];
+        setOpen(false);
+        item.onSelect();
+      }
+    });
+    root.addEventListener('click', function (e) { e.stopPropagation(); });
+    document.addEventListener('click', function () { setOpen(false); });
+    return { open: function () { render(); setOpen(true); input.focus(); } };
+  }
+
+  // Instance 1: Vehicle Filter Command (ONLY vehicle filtering & active truck selection)
+  setupCommandMenu({
+    rootId: 'fleet-cmd',
+    inputId: 'fleet-search-q',
+    listId: 'fleet-cmd-list',
+    getGroups: function () {
+      var list = (state.allCatalogTypes && state.allCatalogTypes.length) ? state.allCatalogTypes : state.catalogTypes;
+      var groups = [];
+      var typeItems = [{
+        label: 'All Vehicle Types',
+        keywords: 'all clear reset fleet',
+        icon: CMD_ICONS.truck,
+        shortcut: String(list.length),
+        onSelect: function () {
+          document.getElementById('fleet-search-q').value = '';
+          loadFleetCatalog('');
+        }
+      }];
+      list.forEach(function (t) {
+        var owned = t.total_owned_count !== undefined ? t.total_owned_count : (t.total_owned !== undefined ? t.total_owned : 1);
+        var cnt = state.selectedCounts[t.type_id] !== undefined ? state.selectedCounts[t.type_id] : owned;
+        typeItems.push({
+          label: t.type_id + (t.name ? ' — ' + t.name : ''),
+          keywords: (t.features || []).join(' ') + ' ' + (t.default_depot_id || ''),
+          icon: CMD_ICONS.truck,
+          shortcut: cnt + ' units',
+          onSelect: function () {
+            document.getElementById('fleet-search-q').value = t.type_id;
+            loadFleetCatalog(t.type_id);
+          }
+        });
+      });
+      groups.push({ heading: 'Vehicle Types', items: typeItems });
+
+      if (state.plan && (state.plan.routes || []).length) {
+        groups.push({
+          heading: 'Planned Fleet',
+          items: state.plan.routes.map(function (rt) {
+            return {
+              label: rt.vehicle_id + (rt.license_plate ? ' · ' + rt.license_plate : ''),
+              keywords: 'route vehicle truck',
+              icon: CMD_ICONS.truck,
+              shortcut: H.countRouteOrders(rt) + ' ord',
+              onSelect: function () {
+                state.selectedVehicleId = rt.vehicle_id;
+                state.selectedOrderId = null;
+                renderTruckStage();
+                renderVehicleStrip();
+                renderDockBody();
+              }
+            };
+          })
+        });
+      }
+      return groups;
+    }
+  });
+
+  // Instance 2: Topbar Center Global Command (Full Features)
+  var globalCmdCtrl = setupCommandMenu({
+    rootId: 'global-cmd',
+    inputId: 'global-cmd-input',
+    listId: 'global-cmd-list',
+    getGroups: function (q) {
+      var hasSess = !!state.sessionId;
+      var clickId = function (id) { return function () { var el = document.getElementById(id); if (el) el.click(); }; };
+      var groups = [
+        {
+          heading: 'Planning & Dispatch',
+          items: [
+            { label: 'Run Planning', keywords: 'solve start dispatch', icon: CMD_ICONS.play, shortcut: '⌘↵', onSelect: clickId('btn-run-plan') },
+            { label: 'Retry Deferred', keywords: 'recheck waiting orders', icon: CMD_ICONS.refresh, disabled: !hasSess, onSelect: clickId('btn-retry-deferred') },
+            { label: 'Re-optimize (30m Freeze)', keywords: 'rebalance freeze', icon: CMD_ICONS.refresh, disabled: !hasSess, onSelect: clickId('btn-reoptimize') },
+            { label: 'Insert Urgent Order', keywords: 'add new order pdptw', icon: CMD_ICONS.plus, shortcut: '⌘U', disabled: !hasSess, onSelect: clickId('btn-open-urgent-modal') },
+            { label: _simTimer ? 'Pause Simulation' : 'Start Simulation (4 Weather Waves)', keywords: 'sim weather live map', icon: CMD_ICONS.play, disabled: !hasSess, onSelect: clickId('btn-sim-toggle') },
+            { label: 'Planning Options', keywords: 'budget delay settings', icon: CMD_ICONS.sliders, onSelect: function () { var b = document.getElementById('btn-solver-opts'); if (b) b.click(); } },
+            { label: 'End of Day', keywords: 'close shift carryover', icon: CMD_ICONS.layers, disabled: !hasSess, onSelect: clickId('btn-end-of-day') }
+          ]
+        },
+        {
+          heading: 'Import & Export',
+          items: [
+            { label: 'Import Trucks (.xlsx)', keywords: 'upload vehicle catalog', icon: CMD_ICONS.truck, onSelect: clickId('fleet-xlsx-file') },
+            { label: 'Import Orders (.xlsx)', keywords: 'upload order workbook', icon: CMD_ICONS.pkg, onSelect: clickId('orders-xlsx-file') },
+            { label: 'Export Vehicle Types Template', keywords: 'download xlsx template fleet', icon: CMD_ICONS.exp, onSelect: function () { window.location.href = API_BASE + '/vrp/templates/vehicle-types.xlsx'; } },
+            { label: 'Export Orders Sample Template', keywords: 'download xlsx template orders', icon: CMD_ICONS.exp, onSelect: function () { window.location.href = API_BASE + '/vrp/templates/orders.xlsx'; } },
+            { label: 'Export Next-Day Backlog', keywords: 'download backlog tomorrow', icon: CMD_ICONS.exp, disabled: !hasSess, onSelect: clickId('btn-export-backlog') }
+          ]
+        },
+        {
+          heading: 'Views & Inspector',
+          items: [
+            { label: 'Gantt Timeline', keywords: 'tab schedule chart', icon: CMD_ICONS.layers, onSelect: function () { switchDockTab('gantt'); } },
+            { label: 'Fleet Routes', keywords: 'tab summary table', icon: CMD_ICONS.layers, onSelect: function () { switchDockTab('routes'); } },
+            { label: 'Deferred Queue', keywords: 'tab waiting orders', icon: CMD_ICONS.layers, onSelect: function () { switchDockTab('deferred'); } },
+            { label: 'Next-Day Backlog', keywords: 'tab carryover tomorrow', icon: CMD_ICONS.layers, onSelect: function () { switchDockTab('backlog'); } },
+            { label: 'Rejected Orders', keywords: 'tab unassigned failed', icon: CMD_ICONS.layers, onSelect: function () { switchDockTab('rejected'); } },
+            { label: 'Toggle Load Planning Drawer', keywords: 'show route stops sidebar', icon: CMD_ICONS.truck, shortcut: 'R', disabled: !state.selectedVehicleId, onSelect: clickId('btn-toggle-route-sidebar') },
+            { label: 'Open Vehicle Live Map', keywords: 'view map leaflet', icon: CMD_ICONS.map, shortcut: 'M', disabled: !state.selectedVehicleId, onSelect: clickId('btn-open-map-popup') }
+          ]
+        }
+      ];
+
+      if (state.plan && (state.plan.routes || []).length) {
+        var dyn = [];
+        state.plan.routes.forEach(function (rt) {
+          dyn.push({
+            label: rt.vehicle_id + (rt.license_plate ? ' (' + rt.license_plate + ')' : ''),
+            keywords: 'vehicle select map ' + (rt.depot_id || ''),
+            icon: CMD_ICONS.truck,
+            shortcut: rt.total_dist_km.toFixed(1) + ' km',
+            onSelect: function () {
+              state.selectedVehicleId = rt.vehicle_id;
+              state.selectedOrderId = null;
+              renderTruckStage();
+              renderVehicleStrip();
+              renderDockBody();
+            }
+          });
+          if (q) {
+            (rt.stops || []).forEach(function (st) {
+              if (st.action === 'PICKUP') {
+                dyn.push({
+                  label: st.order_id + ' · ' + (st.location_name || st.location_id),
+                  keywords: 'order stop ' + rt.vehicle_id,
+                  icon: CMD_ICONS.pkg,
+                  shortcut: rt.vehicle_id,
+                  onSelect: function () {
+                    state.selectedVehicleId = rt.vehicle_id;
+                    state.selectedOrderId = st.order_id;
+                    renderTruckStage();
+                    renderVehicleStrip();
+                    setRouteSidebarOpen(true);
+                  }
+                });
+              }
+            });
+          }
+        });
+        groups.push({ heading: q ? 'Matching Vehicles & Orders' : 'Active Vehicles', items: dyn.slice(0, 18) });
+      }
+      return groups;
+    }
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if (globalCmdCtrl) globalCmdCtrl.open();
+    }
+  });
 
   checkHealth();
   setInterval(checkHealth, 30000);
