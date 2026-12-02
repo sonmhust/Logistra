@@ -264,8 +264,13 @@ class DispatchSessionManager:
         return len(entries)
 
 
-def export_next_day_backlog_xlsx(session: DispatchSession) -> bytes:
-    """Xuất danh sách Công việc ngày mai thành file XLSX chuẩn 6 sheet sẵn sàng nạp lại hôm sau."""
+def _build_session_workbook_bytes(
+    session: DispatchSession,
+    orders_data: List[Tuple[Dict[str, Any], float]],
+    note_prefix: str = "session",
+    fallback_item_desc: str = "Dynamic order",
+) -> bytes:
+    """Tạo file XLSX chuẩn 5 sheet (Locations, Depots, Orders, OrderItems, Rules) từ danh sách đơn."""
     wb = Workbook()
     header_fill = PatternFill(start_color="1F2937", end_color="1F2937", fill_type="solid")
     header_font = Font(color="FFFFFF", bold=True)
@@ -275,12 +280,10 @@ def export_next_day_backlog_xlsx(session: DispatchSession) -> bytes:
             c.fill = header_fill
             c.font = header_font
 
-    # Thu thập các location liên quan
-    needed_loc_ids = set()
-    for d in session.depots:
-        needed_loc_ids.add(d.location_id)
-    for item in session.next_day_backlog:
-        ord_d = item["order"]
+    needed_loc_ids = {d.location_id for d in session.depots}
+    order_ids_set = set()
+    for ord_d, _ in orders_data:
+        order_ids_set.add(ord_d["order_id"])
         needed_loc_ids.add(ord_d["pickup_location_id"])
         needed_loc_ids.add(ord_d["delivery_location_id"])
 
@@ -303,7 +306,7 @@ def export_next_day_backlog_xlsx(session: DispatchSession) -> bytes:
             gl.snapped_lat or gl.resolved_lat,
             gl.snapped_lon or gl.resolved_lon,
             "customer",
-            f"rolled_over:{gl.tier.value}",
+            f"{note_prefix}:{gl.tier.value}",
         ])
 
     ws_dep = wb.create_sheet("Depots")
@@ -315,20 +318,13 @@ def export_next_day_backlog_xlsx(session: DispatchSession) -> bytes:
     ws_ord = wb.create_sheet("Orders")
     ws_ord.append(["order_id", "pickup_location_id", "delivery_location_id", "weight_kg", "volume_m3", "pallets", "units", "pickup_tw_start", "pickup_tw_end", "delivery_tw_start", "delivery_tw_end", "service_pickup_min", "service_delivery_min", "required_features", "priority", "penalty_unserved"])
     _style_header(ws_ord)
-    backlog_order_ids = set()
-    for item in session.next_day_backlog:
-        o = item["order"]
-        backlog_order_ids.add(o["order_id"])
-        ttl_rem = int(item.get("ttl_remaining", 5))
-        max_ttl = max(1, int(item.get("max_ttl", 5)))
-        esc_factor = 1.0 + ((max_ttl - ttl_rem) / float(max_ttl)) * 2.0
-        esc_penalty = round(float(o["penalty_unserved"]) * esc_factor, 2)
+    for o, pen in orders_data:
         ws_ord.append([
             o["order_id"], o["pickup_location_id"], o["delivery_location_id"],
             o["weight_kg"], o["volume_m3"], o["pallets"], o["units"],
             o["pickup_tw_start"], o["pickup_tw_end"], o["delivery_tw_start"], o["delivery_tw_end"],
             o["service_pickup_min"], o["service_delivery_min"],
-            ",".join(o.get("required_features", [])), o["priority"], esc_penalty,
+            ",".join(o.get("required_features", [])), o["priority"], pen,
         ])
 
     ws_it = wb.create_sheet("OrderItems")
@@ -336,14 +332,12 @@ def export_next_day_backlog_xlsx(session: DispatchSession) -> bytes:
     _style_header(ws_it)
     matched_items = set()
     for it in session.order_items:
-        if it.order_id in backlog_order_ids:
+        if it.order_id in order_ids_set:
             matched_items.add(it.order_id)
             ws_it.append([it.order_id, it.sku, it.description, it.quantity, it.unit_weight_kg, it.unit_volume_m3, ",".join(it.handling_flags)])
-    # Đơn thêm nhanh bằng form chưa có SKU chi tiết -> tạo 1 dòng OrderItems tương ứng để hợp lệ 6 sheet
-    for item in session.next_day_backlog:
-        o = item["order"]
+    for o, _ in orders_data:
         if o["order_id"] not in matched_items:
-            ws_it.append([o["order_id"], f"SKU-{o['order_id']}", "Rolled-over dynamic order", 1, o["weight_kg"], o["volume_m3"], ""])
+            ws_it.append([o["order_id"], f"SKU-{o['order_id']}", fallback_item_desc, 1, o["weight_kg"], o["volume_m3"], ""])
 
     ws_rul = wb.create_sheet("Rules")
     ws_rul.append(["key", "value"])
@@ -357,3 +351,28 @@ def export_next_day_backlog_xlsx(session: DispatchSession) -> bytes:
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def export_next_day_backlog_xlsx(session: DispatchSession) -> bytes:
+    """Xuất danh sách Công việc ngày mai thành file XLSX chuẩn 5 sheet sẵn sàng nạp lại hôm sau."""
+    orders_data: List[Tuple[Dict[str, Any], float]] = []
+    for item in session.next_day_backlog:
+        o = item["order"]
+        ttl_rem = int(item.get("ttl_remaining", 5))
+        max_ttl = max(1, int(item.get("max_ttl", 5)))
+        esc_factor = 1.0 + ((max_ttl - ttl_rem) / float(max_ttl)) * 2.0
+        esc_penalty = round(float(o["penalty_unserved"]) * esc_factor, 2)
+        orders_data.append((o, esc_penalty))
+    return _build_session_workbook_bytes(
+        session, orders_data, note_prefix="rolled_over", fallback_item_desc="Rolled-over dynamic order"
+    )
+
+
+def export_session_orders_xlsx(session: DispatchSession) -> bytes:
+    """Xuất toàn bộ danh sách đơn hàng hiện hành (sau sửa/xóa/thêm) thành file XLSX 5 sheet."""
+    orders_data: List[Tuple[Dict[str, Any], float]] = [
+        (o.dict(), float(o.penalty_unserved)) for o in session.orders
+    ]
+    return _build_session_workbook_bytes(
+        session, orders_data, note_prefix="updated", fallback_item_desc="Updated session order"
+    )

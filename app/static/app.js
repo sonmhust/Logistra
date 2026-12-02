@@ -175,6 +175,11 @@
     closeAllMenus();
     document.getElementById('orders-xlsx-file').click();
   });
+  document.getElementById('btn-export-updated-orders').addEventListener('click', function () {
+    if (!state.sessionId) { showToast('Run planning first before exporting Updated Orders.', true); return; }
+    closeAllMenus();
+    window.location.href = API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/orders/export-xlsx';
+  });
   document.getElementById('btn-export-backlog').addEventListener('click', function () {
     if (!state.sessionId) { showToast('Run planning first before exporting Next-Day Backlog.', true); return; }
     closeAllMenus();
@@ -198,7 +203,12 @@
     mapMode: 'focus',
     geoCache: {},
     selectedPickupLoc: null,
-    selectedDeliveryLoc: null
+    selectedDeliveryLoc: null,
+    pendingChanges: [],
+    replanMode: 'live_freeze',
+    editingOrderOrig: null,
+    editPickupLoc: null,
+    editDeliveryLoc: null
   };
 
   var fleetMap = null;
@@ -708,14 +718,16 @@
           if (_planCancelled) return;
           state.sessionId = data.session_id;
           state.geoCache = {};
+          state.pendingChanges = [];
           state.selectedVehicleId = (data.routes && data.routes[0]) ? data.routes[0].vehicle_id : null;
           state.selectedOrderId = null;
 
-          ['btn-retry-deferred', 'btn-reoptimize', 'btn-end-of-day', 'btn-open-urgent-modal', 'btn-add-order', 'btn-export-backlog', 'btn-open-map-popup', 'btn-toggle-route-sidebar', 'btn-sim-toggle'].forEach(function (id) {
+          ['btn-retry-deferred', 'btn-reoptimize', 'btn-reoptimize-preshift', 'btn-end-of-day', 'btn-open-urgent-modal', 'btn-add-order', 'btn-stage-add-order', 'btn-export-backlog', 'btn-export-updated-orders', 'btn-open-map-popup', 'btn-toggle-route-sidebar', 'btn-sim-toggle'].forEach(function (id) {
             var el = document.getElementById(id);
             if (el) el.disabled = false;
           });
           applyPlanUpdate(data);
+          renderPendingTray();
           var msVal = data.solve_ms || 0;
           var timeLabel = msVal >= 1000 ? (msVal / 1000).toFixed(1) + 's' : (msVal + ' ms');
           showToast('Scheduled ' + data.summary.served_orders + ' of ' + data.summary.total_orders + ' orders in ' + timeLabel + '.');
@@ -840,17 +852,52 @@
       var seq = idx + 1;
       var typeCell = _stopTypeCellHtml(st.action === 'PICKUP', seq, st.frozen);
       var selCls = state.selectedOrderId === st.order_id ? ' selected' : '';
-      return '<div class="lp-row lp-stop-grid' + selCls + '" data-oid="' + H.escapeHtml(st.order_id) + '" title="' + H.escapeHtml(typeCell.tip) + '">' +
+      var staged = _getPendingChangeForOrder(st.order_id);
+      var stagedCls = staged ? (staged.type === 'delete' ? ' is-staged-delete' : ' is-staged-edit') : '';
+      var delActiveCls = (staged && staged.type === 'delete') ? ' is-active-del' : '';
+      var editTip = st.frozen ? 'Edit order (switch to Pre-shift Full in Review to force edit)' : 'Edit order';
+      var delTip = (staged && staged.type === 'delete') ? 'Undo delete' : (st.frozen ? 'Remove order (switch to Pre-shift Full in Review to force remove)' : 'Remove order');
+      return '<div class="lp-row lp-stop-grid' + selCls + stagedCls + '" data-oid="' + H.escapeHtml(st.order_id) + '" title="' + H.escapeHtml(typeCell.tip) + '">' +
         typeCell.html +
         '<span class="lp-order">' + H.escapeHtml(st.order_id) + '</span>' +
         '<span class="lp-loc">' + H.escapeHtml(st.location_name || st.location_id) + '</span>' +
         '<span class="lp-eta">' + H.escapeHtml(st.arrival.slice(0, 5)) + '</span>' +
+        '<span class="lp-actions-cell">' +
+        '<button type="button" class="lp-act-btn btn-lp-edit" data-oid="' + H.escapeHtml(st.order_id) + '" title="' + H.escapeHtml(editTip) + '" aria-label="Edit order ' + H.escapeHtml(st.order_id) + '">' +
+        '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>' +
+        '</button>' +
+        '<button type="button" class="lp-act-btn del btn-lp-del' + delActiveCls + '" data-oid="' + H.escapeHtml(st.order_id) + '" title="' + H.escapeHtml(delTip) + '" aria-label="Delete order ' + H.escapeHtml(st.order_id) + '">' +
+        '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>' +
+        '</button>' +
+        '</span>' +
         '</div>';
     }).join('');
     lpList.querySelectorAll('.lp-row').forEach(function (row) {
       row.addEventListener('click', function () {
         state.selectedOrderId = row.getAttribute('data-oid');
         renderTruckStage();
+      });
+    });
+    lpList.querySelectorAll('.btn-lp-edit').forEach(function (btn) {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        openEditOrderModal(btn.getAttribute('data-oid'));
+      });
+    });
+    lpList.querySelectorAll('.btn-lp-del').forEach(function (btn) {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        var oid = btn.getAttribute('data-oid');
+        var cur = _getPendingChangeForOrder(oid);
+        if (cur && cur.type === 'delete') {
+          removePendingChange(oid);
+        } else {
+          stagePendingChange({
+            type: 'delete',
+            order_id: oid,
+            summary: 'Remove from schedule'
+          });
+        }
       });
     });
 
@@ -1591,9 +1638,10 @@
   }
 
   // ── Urgent Order Modal + Monochrome Requirement Pills + Retry/Reopt/EOD ─
-  var reqPillsEl = document.getElementById('ao-req-pills');
-  var aoFeaturesInput = document.getElementById('ao-features');
-  if (reqPillsEl && aoFeaturesInput) {
+  function _bindReqPills(pillsId, hiddenInputId) {
+    var reqPillsEl = document.getElementById(pillsId);
+    var hiddenInput = document.getElementById(hiddenInputId);
+    if (!reqPillsEl || !hiddenInput) return;
     reqPillsEl.querySelectorAll('.req-pill').forEach(function (pill) {
       pill.addEventListener('click', function () {
         pill.classList.toggle('active');
@@ -1602,10 +1650,12 @@
           var req = p.getAttribute('data-req');
           if (req) selected.push(req);
         });
-        aoFeaturesInput.value = selected.join(', ');
+        hiddenInput.value = selected.join(', ');
       });
     });
   }
+  _bindReqPills('ao-req-pills', 'ao-features');
+  _bindReqPills('eo-req-pills', 'eo-features');
   var modalUrgent = document.getElementById('modal-urgent-order');
   document.getElementById('btn-open-urgent-modal').addEventListener('click', function () { modalUrgent.classList.add('open'); });
   document.getElementById('btn-close-urgent-modal').addEventListener('click', function () { modalUrgent.classList.remove('open'); });
@@ -1668,6 +1718,280 @@
     }).catch(function () {
       _setUrgentFeedback('Unable to check addresses right now. Please try again.', 'err');
     });
+  });
+
+  // ── Pending Changes Tray + Popover (Shadcn Kiểu 1) ──────────────────────
+  function _getPendingChangeForOrder(orderId) {
+    return (state.pendingChanges || []).find(function (c) { return c.order_id === orderId; }) || null;
+  }
+
+  function renderPendingTray() {
+    var tray = document.getElementById('pending-tray');
+    var pop = document.getElementById('pending-popover');
+    var badge = document.getElementById('pending-count-badge');
+    var txt = document.getElementById('pending-pill-text');
+    var list = document.getElementById('pending-popover-list');
+    if (!tray || !badge || !txt || !list) return;
+
+    var items = state.pendingChanges || [];
+    var cnt = items.length;
+    tray.classList.toggle('open', cnt > 0);
+    tray.setAttribute('aria-hidden', cnt > 0 ? 'false' : 'true');
+    badge.textContent = String(cnt);
+    txt.textContent = cnt === 1 ? 'pending change' : 'pending changes';
+
+    if (cnt === 0) {
+      if (pop) pop.classList.remove('open');
+      list.innerHTML = '';
+      return;
+    }
+
+    var modeLive = document.getElementById('btn-mode-live');
+    var modePre = document.getElementById('btn-mode-preshift');
+    if (modeLive) modeLive.classList.toggle('active', state.replanMode !== 'pre_shift');
+    if (modePre) modePre.classList.toggle('active', state.replanMode === 'pre_shift');
+
+    list.innerHTML = items.map(function (it) {
+      var badgeLabel = it.type === 'delete' ? 'DELETE' : (it.type === 'add' ? 'ADD' : 'EDIT');
+      return '<div class="pending-item-row">' +
+        '<div class="pending-item-main">' +
+        '<span class="pending-type-badge ' + it.type + '">' + badgeLabel + '</span>' +
+        '<div class="pending-item-info">' +
+        '<div class="pending-item-id tabular">' + H.escapeHtml(it.order_id) + '</div>' +
+        '<div class="pending-item-desc">' + H.escapeHtml(it.summary || '') + '</div>' +
+        '</div></div>' +
+        '<button type="button" class="pending-item-remove" data-remove-oid="' + H.escapeHtml(it.order_id) + '" title="Remove change" aria-label="Remove change">&#10005;</button>' +
+        '</div>';
+    }).join('');
+
+    list.querySelectorAll('.pending-item-remove').forEach(function (btn) {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        removePendingChange(btn.getAttribute('data-remove-oid'));
+      });
+    });
+  }
+
+  function stagePendingChange(item) {
+    state.pendingChanges = (state.pendingChanges || []).filter(function (c) { return c.order_id !== item.order_id; });
+    state.pendingChanges.push(item);
+    renderPendingTray();
+    renderTruckStage();
+  }
+
+  function removePendingChange(orderId) {
+    state.pendingChanges = (state.pendingChanges || []).filter(function (c) { return c.order_id !== orderId; });
+    renderPendingTray();
+    renderTruckStage();
+  }
+
+  function discardPendingChanges() {
+    state.pendingChanges = [];
+    renderPendingTray();
+    renderTruckStage();
+    showToast('Pending changes discarded.');
+  }
+
+  var btnPendingReview = document.getElementById('btn-pending-review');
+  var pendingPopover = document.getElementById('pending-popover');
+  if (btnPendingReview && pendingPopover) {
+    btnPendingReview.addEventListener('click', function (e) {
+      e.stopPropagation();
+      pendingPopover.classList.toggle('open');
+    });
+    pendingPopover.addEventListener('click', function (e) { e.stopPropagation(); });
+    document.addEventListener('click', function () { pendingPopover.classList.remove('open'); });
+  }
+  var btnModeLive = document.getElementById('btn-mode-live');
+  var btnModePre = document.getElementById('btn-mode-preshift');
+  if (btnModeLive) btnModeLive.addEventListener('click', function () { state.replanMode = 'live_freeze'; renderPendingTray(); });
+  if (btnModePre) btnModePre.addEventListener('click', function () { state.replanMode = 'pre_shift'; renderPendingTray(); });
+
+  var btnPendingDiscard = document.getElementById('btn-pending-discard');
+  if (btnPendingDiscard) btnPendingDiscard.addEventListener('click', discardPendingChanges);
+
+  var btnPendingApply = document.getElementById('btn-pending-apply');
+  if (btnPendingApply) {
+    btnPendingApply.addEventListener('click', function () {
+      if (!state.sessionId || !(state.pendingChanges || []).length) return;
+      var edits = [], deletes = [], adds = [];
+      state.pendingChanges.forEach(function (c) {
+        if (c.type === 'delete') deletes.push(c.order_id);
+        else if (c.type === 'edit') edits.push(c.payload);
+        else if (c.type === 'add') adds.push(c.payload);
+      });
+      var ct = document.getElementById('inp-current-time').value.trim() || '07:00';
+      var btn = btnPendingApply;
+      btn.disabled = true;
+      btn.textContent = 'Re-planning\u2026';
+      fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/orders/batch-update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          edits: edits,
+          deletes: deletes,
+          adds: adds,
+          mode: state.replanMode || 'live_freeze',
+          current_time: ct,
+          time_limit_s: 15.0
+        })
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (res) {
+          if (!res || !res.ok) throw new Error((res && res.detail) || 'Batch update failed');
+          state.pendingChanges = [];
+          renderPendingTray();
+          if (res.plan) applyPlanUpdate(res.plan);
+          var ap = res.applied || {};
+          var totalApplied = (ap.edits || []).length + (ap.deletes || []).length + (ap.adds || []).length;
+          var lockedCnt = (res.skipped_locked || []).length;
+          var sec = res.solve_ms ? (res.solve_ms / 1000).toFixed(1) + 's' : 'done';
+          var msg = 'Applied ' + totalApplied + (totalApplied === 1 ? ' change' : ' changes') + ' & re-planned in ' + sec + '.';
+          if (lockedCnt > 0) msg += ' (' + lockedCnt + ' locked by 30m freeze — use Pre-shift Full to override.)';
+          showToast(msg, (res.errors || []).length > 0);
+        })
+        .catch(function (err) {
+          showToast('Could not apply changes: ' + (err && err.message ? err.message : 'error'), true);
+        })
+        .finally(function () {
+          btn.disabled = false;
+          btn.textContent = 'Apply & Re-plan';
+        });
+    });
+  }
+
+  // ── Stage New Order into Pending Tray (from Urgent Modal) ───────────────
+  function _readUrgentOrderPayload() {
+    var pVal = document.getElementById('ao-pickup').value.trim();
+    var dVal = document.getElementById('ao-delivery').value.trim();
+    var featRaw = document.getElementById('ao-features').value.trim();
+    var reqFeats = featRaw ? featRaw.split(',').map(function (x) { return x.trim(); }).filter(Boolean) : [];
+    return {
+      order_id: document.getElementById('ao-id').value.trim() || ('ORD_' + Date.now().toString().slice(-5)),
+      current_time: document.getElementById('inp-current-time').value.trim() || '07:00',
+      pickup: state.selectedPickupLoc ? { location_id: state.selectedPickupLoc.location_id, raw_address: pVal, lat: state.selectedPickupLoc.lat, lon: state.selectedPickupLoc.lon } : { raw_address: pVal },
+      delivery: state.selectedDeliveryLoc ? { location_id: state.selectedDeliveryLoc.location_id, raw_address: dVal, lat: state.selectedDeliveryLoc.lat, lon: state.selectedDeliveryLoc.lon } : { raw_address: dVal },
+      weight_kg: parseFloat(document.getElementById('ao-weight').value || '0'),
+      volume_m3: parseFloat(document.getElementById('ao-vol').value || '0'),
+      pallets: parseFloat(document.getElementById('ao-pallets').value || '0'),
+      tw_pickup: document.getElementById('ao-tw-p').value.trim() || '08:00-18:00',
+      tw_delivery: document.getElementById('ao-tw-d').value.trim() || '08:00-20:00',
+      required_features: reqFeats
+    };
+  }
+
+  var btnStageAdd = document.getElementById('btn-stage-add-order');
+  if (btnStageAdd) {
+    btnStageAdd.addEventListener('click', function () {
+      if (!state.sessionId) return;
+      var pVal = document.getElementById('ao-pickup').value.trim();
+      var dVal = document.getElementById('ao-delivery').value.trim();
+      if (!pVal || !dVal) {
+        _setUrgentFeedback('Please enter both a pickup and delivery location.', 'warn');
+        return;
+      }
+      var payload = _readUrgentOrderPayload();
+      stagePendingChange({
+        type: 'add',
+        order_id: payload.order_id,
+        payload: payload,
+        summary: payload.weight_kg + ' kg · ' + pVal.split(',')[0] + ' → ' + dVal.split(',')[0]
+      });
+      modalUrgent.classList.remove('open');
+      showToast('Queued ' + payload.order_id + ' in pending changes.');
+    });
+  }
+
+  // ── Edit Order Modal (Stages into Pending Tray) ─────────────────────────
+  var modalEditOrder = document.getElementById('modal-edit-order');
+  attachLocationSuggest('eo-pickup', 'eo-pickup-sug', function (s) { state.editPickupLoc = s; });
+  attachLocationSuggest('eo-delivery', 'eo-delivery-sug', function (s) { state.editDeliveryLoc = s; });
+  document.getElementById('btn-close-edit-modal').addEventListener('click', function () { modalEditOrder.classList.remove('open'); });
+  document.getElementById('btn-cancel-edit').addEventListener('click', function () { modalEditOrder.classList.remove('open'); });
+
+  function openEditOrderModal(orderId) {
+    if (!state.sessionId || !orderId) return;
+    fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/orders/' + encodeURIComponent(orderId))
+      .then(function (r) { return r.json(); })
+      .then(function (det) {
+        if (!det || !det.ok) throw new Error('Order not found');
+        var staged = _getPendingChangeForOrder(orderId);
+        var stagedPay = (staged && staged.type === 'edit') ? staged.payload : {};
+        state.editingOrderOrig = det;
+        state.editPickupLoc = null;
+        state.editDeliveryLoc = null;
+
+        document.getElementById('eo-id').value = det.order_id;
+        document.getElementById('eo-id-display').value = det.order_id;
+        document.getElementById('eo-title-id').textContent = det.order_id;
+        document.getElementById('eo-weight').value = stagedPay.weight_kg !== undefined ? stagedPay.weight_kg : det.weight_kg;
+        document.getElementById('eo-vol').value = stagedPay.volume_m3 !== undefined ? stagedPay.volume_m3 : det.volume_m3;
+        document.getElementById('eo-pallets').value = stagedPay.pallets !== undefined ? stagedPay.pallets : det.pallets;
+        document.getElementById('eo-tw-p').value = stagedPay.tw_pickup || det.tw_pickup;
+        document.getElementById('eo-tw-d').value = stagedPay.tw_delivery || det.tw_delivery;
+        document.getElementById('eo-pickup').value = (stagedPay.pickup && stagedPay.pickup.raw_address) || det.pickup_address || '';
+        document.getElementById('eo-delivery').value = (stagedPay.delivery && stagedPay.delivery.raw_address) || det.delivery_address || '';
+
+        var feats = stagedPay.required_features || det.required_features || [];
+        document.getElementById('eo-features').value = feats.join(', ');
+        document.querySelectorAll('#eo-req-pills .req-pill').forEach(function (pill) {
+          pill.classList.toggle('active', feats.indexOf(pill.getAttribute('data-req')) !== -1);
+        });
+        var fb = document.getElementById('edit-order-feedback');
+        if (fb) {
+          fb.textContent = det.is_frozen
+            ? 'Note: This order is inside the 30m freeze window (use Pre-shift Full mode in Review to force edit).'
+            : 'Changes will be queued until you click Apply & Re-plan.';
+        }
+        modalEditOrder.classList.add('open');
+      })
+      .catch(function () { showToast('Could not load order details.', true); });
+  }
+
+  document.getElementById('btn-stage-edit-order').addEventListener('click', function () {
+    var orig = state.editingOrderOrig;
+    if (!orig) return;
+    var oid = orig.order_id;
+    var wt = parseFloat(document.getElementById('eo-weight').value || '0');
+    var vol = parseFloat(document.getElementById('eo-vol').value || '0');
+    var pal = parseFloat(document.getElementById('eo-pallets').value || '0');
+    var twP = document.getElementById('eo-tw-p').value.trim() || orig.tw_pickup;
+    var twD = document.getElementById('eo-tw-d').value.trim() || orig.tw_delivery;
+    var pVal = document.getElementById('eo-pickup').value.trim();
+    var dVal = document.getElementById('eo-delivery').value.trim();
+    var featRaw = document.getElementById('eo-features').value.trim();
+    var reqFeats = featRaw ? featRaw.split(',').map(function (x) { return x.trim().toLowerCase(); }).filter(Boolean) : [];
+
+    var editPayload = { order_id: oid, weight_kg: wt, volume_m3: vol, pallets: pal, tw_pickup: twP, tw_delivery: twD, required_features: reqFeats };
+    var diffs = [];
+    if (wt !== orig.weight_kg) diffs.push(orig.weight_kg + '→' + wt + 'kg');
+    if (vol !== orig.volume_m3) diffs.push(orig.volume_m3 + '→' + vol + 'm³');
+    if (pal !== orig.pallets) diffs.push(orig.pallets + '→' + pal + 'plt');
+    if (twP !== orig.tw_pickup) diffs.push('Pickup TW ' + twP);
+    if (twD !== orig.tw_delivery) diffs.push('Drop TW ' + twD);
+    if (pVal && (state.editPickupLoc || pVal !== orig.pickup_address)) {
+      editPayload.pickup = state.editPickupLoc ? { location_id: state.editPickupLoc.location_id, raw_address: pVal, lat: state.editPickupLoc.lat, lon: state.editPickupLoc.lon } : { raw_address: pVal };
+      diffs.push('Pickup updated');
+    }
+    if (dVal && (state.editDeliveryLoc || dVal !== orig.delivery_address)) {
+      editPayload.delivery = state.editDeliveryLoc ? { location_id: state.editDeliveryLoc.location_id, raw_address: dVal, lat: state.editDeliveryLoc.lat, lon: state.editDeliveryLoc.lon } : { raw_address: dVal };
+      diffs.push('Delivery updated');
+    }
+    if (reqFeats.join(',') !== (orig.required_features || []).join(',')) {
+      diffs.push(reqFeats.length ? reqFeats.join(', ') : 'Standard truck');
+    }
+    if (!diffs.length) {
+      modalEditOrder.classList.remove('open');
+      return;
+    }
+    stagePendingChange({
+      type: 'edit',
+      order_id: oid,
+      payload: editPayload,
+      summary: diffs.join(' · ')
+    });
+    modalEditOrder.classList.remove('open');
+    showToast('Staged edit for ' + oid + '.');
   });
 
   document.getElementById('btn-add-order').addEventListener('click', function () {
@@ -1733,13 +2057,28 @@
   document.getElementById('btn-reoptimize').addEventListener('click', function () {
     if (!state.sessionId) return;
     var ct = document.getElementById('inp-current-time').value.trim() || '07:00';
-    fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/reoptimize?current_time=' + encodeURIComponent(ct), { method: 'POST' })
+    fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/reoptimize?mode=live_freeze&current_time=' + encodeURIComponent(ct), { method: 'POST' })
       .then(function (r) { return r.json(); })
       .then(function (res) {
         showToast('Routes rebalanced — stops locked until ' + (res.freeze_until || '--') + '.');
         if (res && res.routes) applyPlanUpdate(res);
       });
   });
+
+  var btnReoptFull = document.getElementById('btn-reoptimize-preshift');
+  if (btnReoptFull) {
+    btnReoptFull.addEventListener('click', function () {
+      if (!state.sessionId) return;
+      var ct = document.getElementById('inp-current-time').value.trim() || '07:00';
+      showToast('Running full pre-shift re-plan\u2026');
+      fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/reoptimize?mode=pre_shift&time_limit_s=15&alns_max_iterations=900&current_time=' + encodeURIComponent(ct), { method: 'POST' })
+        .then(function (r) { return r.json(); })
+        .then(function (res) {
+          showToast('Full pre-shift re-plan complete.');
+          if (res && res.routes) applyPlanUpdate(res);
+        });
+    });
+  }
 
   var modalEod = document.getElementById('modal-eod');
   document.getElementById('btn-end-of-day').addEventListener('click', function () {

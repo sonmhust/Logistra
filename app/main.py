@@ -36,16 +36,18 @@ from app.vrp.fleet_store import (
 from app.vrp.geocoder import WA5TierGeocoder, export_locations_resolved_xlsx
 from app.vrp.planner import (
     add_order_to_session,
+    batch_update_orders,
     build_vehicle_route_geometry,
     build_vehicles_route_geometry_batch,
     end_of_day_rollover,
+    get_session_order_detail,
     plan_day_start_from_workbook,
     reoptimize_session,
     retry_due_deferred,
     rolling_tick_session,
     sync_session_metric_and_check_drift,
 )
-from app.vrp.session_store import DispatchSessionManager, export_next_day_backlog_xlsx
+from app.vrp.session_store import DispatchSessionManager, export_next_day_backlog_xlsx, export_session_orders_xlsx
 from app.vrp.us_address import parse_us_address
 from app.vrp.xlsx_importer import import_vrp_workbook
 from app.weather.provider import OpenMeteoProvider, FixtureProvider
@@ -1071,12 +1073,13 @@ def vrp_retry_deferred(
     return res
 
 
-@app.post("/vrp/plan/{session_id}/reoptimize", summary="Tái tối ưu đội xe (bảo toàn 30 phút cam kết) & gom đơn DEFERRED")
+@app.post("/vrp/plan/{session_id}/reoptimize", summary="Tái tối ưu đội xe (live_freeze 30m hoặc pre_shift mở khóa toàn bộ)")
 def vrp_reoptimize_session(
     session_id: str,
     current_time: Optional[str] = Query(default=None),
     alns_max_iterations: int = Query(default=300, ge=20, le=2000),
     time_limit_s: float = Query(default=5.0, ge=0.5, le=30.0),
+    mode: str = Query(default="live_freeze"),
 ):
     if not hasattr(routing_engine, "solve_pdptw_hybrid"):
         raise HTTPException(status_code=503, detail="C++ Hybrid Solver chưa sẵn sàng.")
@@ -1094,9 +1097,59 @@ def vrp_reoptimize_session(
         snap_tree=snap,
         max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
         matrix_threads=MATRIX_THREADS,
+        mode=mode,
     )
     _publish_changed_vehicles(session_id, res, "MANUAL_REOPTIMIZE")
     return res
+
+
+@app.post("/vrp/plan/{session_id}/orders/batch-update", summary="Áp dụng hàng loạt thay đổi đơn hàng (edits/deletes/adds) & tái tối ưu 1 lần")
+def vrp_batch_update_orders(session_id: str, payload: dict):
+    if not cch_ctx or not snap or not hasattr(routing_engine, "solve_pdptw_hybrid"):
+        raise HTTPException(status_code=503, detail="C++ Hybrid Solver chưa sẵn sàng.")
+    sm = _ensure_session_manager()
+    sess = sm.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
+    geo = _ensure_vrp_geocoder()
+    res = batch_update_orders(
+        session=sess,
+        geocoder=geo,
+        routing_engine_mod=routing_engine,
+        cch_ctx=cch_ctx,
+        snap_tree=snap,
+        payload=payload,
+        matrix_threads=MATRIX_THREADS,
+        max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
+    )
+    _publish_changed_vehicles(session_id, res, "BATCH_UPDATED")
+    return res
+
+
+@app.get("/vrp/plan/{session_id}/orders/export-xlsx", summary="Xuất file XLSX 5 sheet đơn hàng hiện hành (đã đồng bộ sửa/xóa/thêm)")
+def vrp_export_orders_xlsx(session_id: str):
+    sm = _ensure_session_manager()
+    sess = sm.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
+    xlsx_bytes = export_session_orders_xlsx(sess)
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="Updated_Orders.xlsx"'},
+    )
+
+
+@app.get("/vrp/plan/{session_id}/orders/{order_id}", summary="Xem chi tiết 1 đơn hàng hiện hành trong session")
+def vrp_get_order_detail(session_id: str, order_id: str):
+    sm = _ensure_session_manager()
+    sess = sm.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
+    det = get_session_order_detail(sess, order_id)
+    if det is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy đơn {order_id}")
+    return det
 
 
 @app.post("/vrp/plan/{session_id}/tick", summary="Chu kỳ Rolling-Horizon: đồng bộ metric thời tiết, retry Deferred & re-optimize khi lệch ETA")

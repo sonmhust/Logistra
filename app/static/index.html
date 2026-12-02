@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Urbanist:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/app.css?v=en26" />
+  <link rel="stylesheet" href="/app.css?v=en27" />
 </head>
 
 <body>
@@ -82,6 +82,12 @@
               </a>
             </div>
           </div>
+          <button class="dropdown-item" id="btn-export-updated-orders" type="button" disabled title="Export current session orders (including edits, deletions, and urgent additions)">
+            <span class="menu-row-main">
+              <span class="menu-row-title">Updated Orders</span>
+            </span>
+            <span class="export-file-pill"><img src="/square-arrow-up-exit.png?v=1" alt="" width="12" height="12" />Export</span>
+          </button>
           <button class="dropdown-item" id="btn-export-backlog" type="button" disabled title="Export tomorrow's deferred orders backlog">
             <span class="menu-row-main">
               <span class="menu-row-title">Backlog</span>
@@ -224,6 +230,10 @@
                 <button class="dropdown-item" id="btn-reoptimize" type="button" disabled
                   title="Re-balance unstarted stops while keeping the next 30 minutes frozen for drivers">
                   <span>Re-optimize</span><span class="dropdown-tag">30m</span>
+                </button>
+                <button class="dropdown-item" id="btn-reoptimize-preshift" type="button" disabled
+                  title="Unlock all stops and re-plan the entire fleet from scratch (Pre-shift mode)">
+                  <span>Full Re-plan</span><span class="dropdown-tag">FULL</span>
                 </button>
                 <button class="dropdown-item" id="btn-sim-toggle" type="button" disabled
                   title="Run All-Fleet 4-wave weather scenario simulation">
@@ -550,6 +560,7 @@
         <div class="urgent-foot-actions">
           <button class="urgent-btn-ghost" id="btn-cancel-urgent" type="button">Cancel</button>
           <button class="btn sm" id="btn-verify-addr" type="button">Verify Address</button>
+          <button class="btn sm" id="btn-stage-add-order" type="button" disabled title="Add to pending changes tray for batch re-plan">Stage Change</button>
           <button class="btn dark sm" id="btn-add-order" type="button" disabled>Insert Order Now</button>
         </div>
       </div>
@@ -595,6 +606,7 @@
       <span>Order</span>
       <span>Location</span>
       <span style="text-align:right;">ETA</span>
+      <span style="text-align:right;">Actions</span>
     </div>
     <div class="lp-list" id="lp-stop-list">
       <div style="padding:26px 12px;text-align:center;color:var(--text-3);font-size:12px;">
@@ -606,13 +618,151 @@
     </div>
   </aside>
 
+  <!-- ══ MODAL: EDIT ORDER (STAGES INTO PENDING CHANGES TRAY) ════════════ -->
+  <div class="modal-backdrop urgent-backdrop" id="modal-edit-order" role="dialog" aria-modal="true" aria-labelledby="modal-eo-title">
+    <div class="modal-card urgent-modal-card">
+      <div class="urgent-modal-head">
+        <div class="urgent-head-left">
+          <div class="urgent-bolt-badge" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+            </svg>
+          </div>
+          <div>
+            <h2 id="modal-eo-title" class="urgent-title">Edit Order <span id="eo-title-id" class="tabular"></span></h2>
+          </div>
+        </div>
+        <button class="urgent-close-btn" id="btn-close-edit-modal" type="button" aria-label="Close">&#10005;</button>
+      </div>
+
+      <div class="urgent-modal-body">
+        <input type="hidden" id="eo-id" value="" />
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label">Order Reference</label>
+            <div class="input-prefix-wrap">
+              <span class="input-prefix-ico" aria-hidden="true">#</span>
+              <input type="text" id="eo-id-display" class="input urgent-input tabular input-with-prefix" readonly />
+            </div>
+          </div>
+          <div>
+            <label class="field-label">Vehicle Requirements</label>
+            <input type="hidden" id="eo-features" value="" />
+            <div class="req-pills-row" id="eo-req-pills">
+              <button type="button" class="req-pill" data-req="reefer"><span>Reefer</span></button>
+              <button type="button" class="req-pill" data-req="liftgate"><span>Liftgate</span></button>
+              <button type="button" class="req-pill" data-req="hazmat"><span>Hazmat</span></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="route-timeline-card">
+          <div class="route-timeline-inner">
+            <div class="route-timeline-rail" aria-hidden="true"></div>
+            <div class="route-leg-row">
+              <div class="leg-marker-pickup" aria-hidden="true"><span></span></div>
+              <div class="leg-fields-grid">
+                <div class="search-group">
+                  <div class="leg-lbl-row">
+                    <label class="leg-lbl-pickup" for="eo-pickup">Pickup Location</label>
+                  </div>
+                  <input type="text" id="eo-pickup" class="input urgent-input" placeholder="Search Location Book or US address..." autocomplete="off" />
+                  <div class="suggestion-list" id="eo-pickup-sug"></div>
+                </div>
+                <div>
+                  <label class="leg-lbl-hint-top" for="eo-tw-p">Time Window</label>
+                  <input type="text" id="eo-tw-p" value="08:00-18:00" class="input urgent-input tabular" />
+                </div>
+              </div>
+            </div>
+            <div class="route-leg-row">
+              <div class="leg-marker-delivery" aria-hidden="true"><span></span></div>
+              <div class="leg-fields-grid">
+                <div class="search-group">
+                  <div class="leg-lbl-row">
+                    <label class="leg-lbl-delivery" for="eo-delivery">Delivery Destination</label>
+                  </div>
+                  <input type="text" id="eo-delivery" class="input urgent-input" placeholder="Search Location Book or US address..." autocomplete="off" />
+                  <div class="suggestion-list" id="eo-delivery-sug"></div>
+                </div>
+                <div>
+                  <label class="leg-lbl-hint-top" for="eo-tw-d">Time Window</label>
+                  <input type="text" id="eo-tw-d" value="08:00-20:00" class="input urgent-input tabular" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-grid-3">
+          <div>
+            <label class="field-label" for="eo-weight">Weight</label>
+            <div class="input-suffix-wrap">
+              <input type="number" id="eo-weight" value="0" min="0" step="10" class="input urgent-input tabular input-with-suffix" />
+              <span class="input-suffix">kg</span>
+            </div>
+          </div>
+          <div>
+            <label class="field-label" for="eo-vol">Volume</label>
+            <div class="input-suffix-wrap">
+              <input type="number" id="eo-vol" value="0" min="0" step="0.1" class="input urgent-input tabular input-with-suffix" />
+              <span class="input-suffix">m&sup3;</span>
+            </div>
+          </div>
+          <div>
+            <label class="field-label" for="eo-pallets">Pallets</label>
+            <div class="input-suffix-wrap">
+              <input type="number" id="eo-pallets" value="0" min="0" step="1" class="input urgent-input tabular input-with-suffix" />
+              <span class="input-suffix">plt</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="urgent-modal-foot">
+        <div id="edit-order-feedback" class="urgent-feedback-line">Changes will be queued until you click Apply &amp; Re-plan.</div>
+        <div class="urgent-foot-actions">
+          <button class="urgent-btn-ghost" id="btn-cancel-edit" type="button">Cancel</button>
+          <button class="btn dark sm" id="btn-stage-edit-order" type="button">Stage Edit</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══ FLOATING TRAY: PENDING ORDER CHANGES + SHADCN POPOVER ════════════ -->
+  <div class="pending-tray" id="pending-tray" aria-live="polite" aria-hidden="true">
+    <div class="pending-popover" id="pending-popover" role="dialog" aria-label="Review pending order changes">
+      <div class="pending-popover-head">
+        <div>
+          <div class="pending-popover-title">Pending Changes</div>
+          <div class="pending-popover-sub">Grouped updates applied in a single solver pass</div>
+        </div>
+        <div class="pending-mode-seg" role="group" aria-label="Re-plan mode">
+          <button type="button" class="pending-mode-btn active" data-mode="live_freeze" id="btn-mode-live" title="Preserve 30-minute locked stops">30m Freeze</button>
+          <button type="button" class="pending-mode-btn" data-mode="pre_shift" id="btn-mode-preshift" title="Unlock all routes for full pre-shift optimization">Pre-shift Full</button>
+        </div>
+      </div>
+      <div class="pending-sep"></div>
+      <div class="pending-scroll-area" id="pending-popover-list"></div>
+    </div>
+
+    <div class="pending-pill" id="pending-pill">
+      <span class="pending-count-badge tabular" id="pending-count-badge">0</span>
+      <span class="pending-pill-text" id="pending-pill-text">pending changes</span>
+      <span class="pending-pill-sep" aria-hidden="true"></span>
+      <button type="button" class="pending-btn-ghost" id="btn-pending-review">Review</button>
+      <button type="button" class="pending-btn-ghost danger" id="btn-pending-discard">Discard</button>
+      <button type="button" class="pending-btn-apply" id="btn-pending-apply">Apply &amp; Re-plan</button>
+    </div>
+  </div>
+
   <div id="toast"></div>
   <div id="info-popover" class="info-popover" role="tooltip"></div>
   <div id="gantt-tooltip" class="gantt-tooltip" role="tooltip"></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="/pdptw_helpers.js?v=en3"></script>
-  <script src="/app.js?v=en31"></script>
+  <script src="/app.js?v=en32"></script>
 </body>
 
 </html>

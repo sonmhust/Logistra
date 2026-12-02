@@ -1040,8 +1040,9 @@ def reoptimize_session(
     redis_client: Any = None,
     scoped_vehicle_ids: Optional[List[str]] = None,
     extra_bump_vids: Optional[Set[str]] = None,
+    mode: str = "live_freeze",
 ) -> Dict[str, Any]:
-    """Tái tối ưu phần lộ trình chưa đóng băng (hỗ trợ Scoped Re-opt), BẢO TOÀN cam kết 30 phút & hàng đã bốc."""
+    """Tái tối ưu đội xe: hỗ trợ live_freeze (30m cam kết) hoặc pre_shift (mở khóa toàn bộ đầu ngày)."""
     if current_time_str:
         cur_s, _, ok_t = parse_time_to_seconds(current_time_str)
         if ok_t:
@@ -1055,13 +1056,23 @@ def reoptimize_session(
         max_snap_dist_m=max_snap_dist_m,
         matrix_threads=matrix_threads,
     )
-    compute_frozen_prefixes(session, session.current_time_s)
+    is_pre_shift = (mode == "pre_shift")
+    if is_pre_shift:
+        for r in session.cpp_routes:
+            r.frozen_prefix_len = 0
+            for st in r.stops:
+                st.frozen = False
+        for co in session.cpp_orders:
+            co.pinned_vehicle_idx = -1
+            co.must_go = False
+    else:
+        compute_frozen_prefixes(session, session.current_time_s)
     cfg = _build_solver_cfg(routing_engine_mod, session, alns_iters=alns_max_iterations, time_limit_s=time_limit_s)
 
     # Scoped Re-optimization: khóa tạm toàn bộ stops của xe UNAFFECTED để không xáo trộn vùng không bị ảnh hưởng
     saved_frozen_lens: Dict[int, int] = {}
     saved_order_pins: Dict[int, Tuple[int, bool]] = {}
-    if scoped_vehicle_ids:
+    if scoped_vehicle_ids and not is_pre_shift:
         scope_set = set(scoped_vehicle_ids)
         for v_idx, r in enumerate(session.cpp_routes):
             vid = session.vehicles[v_idx].vehicle_id
@@ -1076,8 +1087,9 @@ def reoptimize_session(
                         co.pinned_vehicle_idx = v_idx
                         co.must_go = True
 
+    init_routes = [] if is_pre_shift else session.cpp_routes
     sol = routing_engine_mod.solve_pdptw_hybrid(
-        session.cpp_vehicles, session.cpp_orders, session.mat_res, cfg, session.cpp_routes
+        session.cpp_vehicles, session.cpp_orders, session.mat_res, cfg, init_routes
     )
     session.cpp_routes = list(sol.routes)
     session.last_solution = sol
@@ -1447,3 +1459,348 @@ def build_vehicle_route_geometry(
         matrix_threads=matrix_threads,
     )
     return res["geometries"][vehicle_id]
+
+
+def _build_cpp_order(routing_engine_mod: Any, idx: int, o: OrderRow, loc_to_mat_idx: Dict[str, int], tag_map: Dict[str, int]) -> Any:
+    co = routing_engine_mod.VrpOrder()
+    co.order_idx = idx
+    co.order_id = o.order_id
+    co.pickup_matrix_idx = loc_to_mat_idx[o.pickup_location_id]
+    co.delivery_matrix_idx = loc_to_mat_idx[o.delivery_location_id]
+    co.load = [o.weight_kg, o.volume_m3, o.pallets, o.units]
+    co.pickup_tw_start_s = float(o.pickup_tw_start_s)
+    co.pickup_tw_end_s = float(o.pickup_tw_end_s)
+    co.delivery_tw_start_s = float(o.delivery_tw_start_s)
+    co.delivery_tw_end_s = float(o.delivery_tw_end_s)
+    co.service_pickup_s = float(o.service_pickup_min * 60.0)
+    co.service_delivery_s = float(o.service_delivery_min * 60.0)
+    co.required_features_mask = _mask_for(o.required_features, tag_map)
+    co.priority = o.priority
+    co.penalty_unserved = o.penalty_unserved
+    co.must_go = False
+    co.pinned_vehicle_idx = -1
+    return co
+
+
+def get_session_order_detail(session: DispatchSession, order_id: str) -> Optional[Dict[str, Any]]:
+    """Trả về thông số chi tiết hiện tại của 1 đơn trong session để phục vụ Edit modal."""
+    ord_obj = next((o for o in session.orders if o.order_id == order_id), None)
+    if ord_obj is None:
+        return None
+    p_loc = session.loc_by_id.get(ord_obj.pickup_location_id)
+    d_loc = session.loc_by_id.get(ord_obj.delivery_location_id)
+    is_frozen = False
+    is_picked_up = False
+    for r in session.cpp_routes:
+        for st in r.stops:
+            if int(st.order_idx) < len(session.orders) and session.orders[int(st.order_idx)].order_id == order_id:
+                if getattr(st, "frozen", False):
+                    is_frozen = True
+                    if st.is_pickup:
+                        is_picked_up = True
+    return {
+        "ok": True,
+        "order_id": ord_obj.order_id,
+        "weight_kg": ord_obj.weight_kg,
+        "volume_m3": ord_obj.volume_m3,
+        "pallets": ord_obj.pallets,
+        "units": ord_obj.units,
+        "tw_pickup": f"{ord_obj.pickup_tw_start[:5]}-{ord_obj.pickup_tw_end[:5]}",
+        "tw_delivery": f"{ord_obj.delivery_tw_start[:5]}-{ord_obj.delivery_tw_end[:5]}",
+        "pickup_location_id": ord_obj.pickup_location_id,
+        "pickup_address": (p_loc.raw_address or p_loc.name or ord_obj.pickup_location_id) if p_loc else ord_obj.pickup_location_id,
+        "delivery_location_id": ord_obj.delivery_location_id,
+        "delivery_address": (d_loc.raw_address or d_loc.name or ord_obj.delivery_location_id) if d_loc else ord_obj.delivery_location_id,
+        "required_features": list(ord_obj.required_features),
+        "is_frozen": is_frozen,
+        "is_picked_up": is_picked_up,
+    }
+
+
+def batch_update_orders(
+    *,
+    session: DispatchSession,
+    geocoder: WA5TierGeocoder,
+    routing_engine_mod: Any,
+    cch_ctx: Any,
+    snap_tree: Any,
+    payload: Dict[str, Any],
+    matrix_threads: int = 4,
+    max_snap_dist_m: float = 30000.0,
+) -> Dict[str, Any]:
+    """Áp dụng hàng loạt thay đổi (edits / deletes / adds) vào session rồi tái tối ưu 1 lần theo chế độ pre_shift hoặc live_freeze."""
+    t0 = time.perf_counter()
+    mode = str(payload.get("mode") or "live_freeze").strip()
+    is_pre_shift = (mode == "pre_shift")
+    if payload.get("current_time"):
+        cur_s, _, ok_t = parse_time_to_seconds(str(payload["current_time"]))
+        if ok_t:
+            session.current_time_s = float(cur_s)
+
+    time_limit_s = max(1.0, min(60.0, float(payload.get("time_limit_s") or 15.0)))
+    alns_iters = max(300, int(time_limit_s * 60))
+
+    locked_oids: Set[str] = set()
+    if is_pre_shift:
+        for r in session.cpp_routes:
+            r.frozen_prefix_len = 0
+            for st in r.stops:
+                st.frozen = False
+        for co in session.cpp_orders:
+            co.pinned_vehicle_idx = -1
+            co.must_go = False
+    else:
+        compute_frozen_prefixes(session, session.current_time_s)
+        for r in session.cpp_routes:
+            for st in r.stops[: int(r.frozen_prefix_len)]:
+                oidx = int(st.order_idx)
+                if 0 <= oidx < len(session.orders):
+                    locked_oids.add(session.orders[oidx].order_id)
+
+    deletes = [str(x).strip() for x in (payload.get("deletes") or []) if str(x).strip()]
+    edits = list(payload.get("edits") or [])
+    adds = list(payload.get("adds") or [])
+
+    skipped_locked: List[str] = []
+    errors: List[Dict[str, str]] = []
+    applied_deletes: List[str] = []
+    applied_edits: List[str] = []
+    applied_adds: List[str] = []
+
+    delete_set: Set[str] = set()
+    for oid in deletes:
+        if oid in locked_oids:
+            skipped_locked.append(oid)
+        else:
+            delete_set.add(oid)
+            applied_deletes.append(oid)
+
+    new_stops: List[Tuple[str, float, float]] = []
+    ord_by_id: Dict[str, OrderRow] = {o.order_id: o for o in session.orders}
+
+    for ed in edits:
+        oid = str(ed.get("order_id") or "").strip()
+        if not oid or oid not in ord_by_id or oid in delete_set:
+            continue
+        if oid in locked_oids:
+            skipped_locked.append(oid)
+            continue
+        cur = ord_by_id[oid]
+        p_lid = cur.pickup_location_id
+        d_lid = cur.delivery_location_id
+
+        if ed.get("pickup"):
+            p_obj = ed["pickup"]
+            resolved_p, p_err = _resolve_order_stop(
+                session=session, geocoder=geocoder,
+                location_id=p_obj.get("location_id", ""),
+                raw_address=p_obj.get("raw_address", ""),
+                lat=p_obj.get("lat"), lon=p_obj.get("lon"),
+                new_stops_to_append=new_stops,
+            )
+            if p_err or not resolved_p:
+                errors.append({"order_id": oid, "detail": f"Pickup address invalid ({p_err})"})
+                continue
+            p_lid = resolved_p
+
+        if ed.get("delivery"):
+            d_obj = ed["delivery"]
+            resolved_d, d_err = _resolve_order_stop(
+                session=session, geocoder=geocoder,
+                location_id=d_obj.get("location_id", ""),
+                raw_address=d_obj.get("raw_address", ""),
+                lat=d_obj.get("lat"), lon=d_obj.get("lon"),
+                new_stops_to_append=new_stops,
+            )
+            if d_err or not resolved_d:
+                errors.append({"order_id": oid, "detail": f"Delivery address invalid ({d_err})"})
+                continue
+            d_lid = resolved_d
+
+        tw_p = str(ed.get("tw_pickup") or "").split("-")
+        tw_d = str(ed.get("tw_delivery") or "").split("-")
+        ps_in = tw_p[0].strip() if len(tw_p) == 2 else cur.pickup_tw_start
+        pe_in = tw_p[1].strip() if len(tw_p) == 2 else cur.pickup_tw_end
+        ds_in = tw_d[0].strip() if len(tw_d) == 2 else cur.delivery_tw_start
+        de_in = tw_d[1].strip() if len(tw_d) == 2 else cur.delivery_tw_end
+        ps_s, ps_str, _ = parse_time_to_seconds(ps_in)
+        pe_s, pe_str, _ = parse_time_to_seconds(pe_in)
+        ds_s, ds_str, _ = parse_time_to_seconds(ds_in)
+        de_s, de_str, _ = parse_time_to_seconds(de_in)
+        if de_s < ps_s or pe_s < ps_s or de_s < ds_s:
+            errors.append({"order_id": oid, "detail": "Infeasible time window"})
+            continue
+
+        req_feats = (
+            [str(f).strip().lower() for f in ed["required_features"] if str(f).strip()]
+            if ed.get("required_features") is not None
+            else list(cur.required_features)
+        )
+        for f in req_feats:
+            if f not in session.tag_map and len(session.tag_map) < 63:
+                session.tag_map[f] = 1 << len(session.tag_map)
+
+        cur.pickup_location_id = p_lid
+        cur.delivery_location_id = d_lid
+        if ed.get("weight_kg") is not None:
+            cur.weight_kg = max(0.0, float(ed["weight_kg"]))
+        if ed.get("volume_m3") is not None:
+            cur.volume_m3 = max(0.0, float(ed["volume_m3"]))
+        if ed.get("pallets") is not None:
+            cur.pallets = max(0.0, float(ed["pallets"]))
+        cur.pickup_tw_start, cur.pickup_tw_end = ps_str, pe_str
+        cur.delivery_tw_start, cur.delivery_tw_end = ds_str, de_str
+        cur.pickup_tw_start_s, cur.pickup_tw_end_s = ps_s, pe_s
+        cur.delivery_tw_start_s, cur.delivery_tw_end_s = ds_s, de_s
+        cur.required_features = req_feats
+        applied_edits.append(oid)
+
+    added_orders: List[OrderRow] = []
+    for ad in adds:
+        oid = str(ad.get("order_id") or f"ORD_{len(session.orders) + len(added_orders) + 1:03d}").strip()
+        p_obj = ad.get("pickup") or {}
+        d_obj = ad.get("delivery") or {}
+        p_lid, p_err = _resolve_order_stop(
+            session=session, geocoder=geocoder,
+            location_id=p_obj.get("location_id", ""),
+            raw_address=p_obj.get("raw_address", ""),
+            lat=p_obj.get("lat"), lon=p_obj.get("lon"),
+            new_stops_to_append=new_stops,
+        )
+        d_lid, d_err = _resolve_order_stop(
+            session=session, geocoder=geocoder,
+            location_id=d_obj.get("location_id", ""),
+            raw_address=d_obj.get("raw_address", ""),
+            lat=d_obj.get("lat"), lon=d_obj.get("lon"),
+            new_stops_to_append=new_stops,
+        )
+        if p_err or d_err or not p_lid or not d_lid:
+            errors.append({"order_id": oid, "detail": f"Invalid address ({p_err or d_err})"})
+            continue
+        tw_p = str(ad.get("tw_pickup") or "08:00-18:00").split("-")
+        tw_d = str(ad.get("tw_delivery") or "08:00-20:00").split("-")
+        ps_s, ps_str, _ = parse_time_to_seconds(tw_p[0].strip() if len(tw_p) == 2 else "08:00")
+        pe_s, pe_str, _ = parse_time_to_seconds(tw_p[1].strip() if len(tw_p) == 2 else "18:00")
+        ds_s, ds_str, _ = parse_time_to_seconds(tw_d[0].strip() if len(tw_d) == 2 else "08:00")
+        de_s, de_str, _ = parse_time_to_seconds(tw_d[1].strip() if len(tw_d) == 2 else "20:00")
+        req_feats = [str(f).strip().lower() for f in (ad.get("required_features") or []) if str(f).strip()]
+        for f in req_feats:
+            if f not in session.tag_map and len(session.tag_map) < 63:
+                session.tag_map[f] = 1 << len(session.tag_map)
+        added_orders.append(
+            OrderRow(
+                order_id=oid,
+                pickup_location_id=p_lid,
+                delivery_location_id=d_lid,
+                weight_kg=float(ad.get("weight_kg", 10.0)),
+                volume_m3=float(ad.get("volume_m3", 0.1)),
+                pallets=float(ad.get("pallets", 0.0)),
+                units=float(ad.get("units", 1.0)),
+                pickup_tw_start=ps_str, pickup_tw_end=pe_str,
+                delivery_tw_start=ds_str, delivery_tw_end=de_str,
+                pickup_tw_start_s=ps_s, pickup_tw_end_s=pe_s,
+                delivery_tw_start_s=ds_s, delivery_tw_end_s=de_s,
+                service_pickup_min=float(ad.get("service_pickup_min", 10.0)),
+                service_delivery_min=float(ad.get("service_delivery_min", 10.0)),
+                required_features=req_feats,
+                priority=int(ad.get("priority", 1)),
+                penalty_unserved=float(ad.get("penalty_unserved", 600.0)),
+            )
+        )
+        applied_adds.append(oid)
+
+    if new_stops:
+        dedup_new = []
+        for lid, la, lo in new_stops:
+            if lid not in session.loc_to_mat_idx:
+                session.loc_to_mat_idx[lid] = len(session.active_loc_ids)
+                session.active_loc_ids.append(lid)
+                dedup_new.append(routing_engine_mod.MatrixStopInput(la, lo))
+        if dedup_new:
+            session.mat_res = routing_engine_mod.expand_cch_matrix(
+                cch_ctx, snap_tree, session.mat_res, dedup_new, matrix_threads, max_snap_dist_m, False
+            )
+
+    old_orders = list(session.orders)
+    kept_orders: List[OrderRow] = []
+    old_to_new: Dict[int, int] = {}
+    for old_idx, o in enumerate(old_orders):
+        if o.order_id in delete_set:
+            continue
+        old_to_new[old_idx] = len(kept_orders)
+        kept_orders.append(o)
+    for o in added_orders:
+        kept_orders.append(o)
+
+    session.orders = kept_orders
+    if delete_set:
+        session.deferred_queue.remove_by_order_ids(delete_set)
+        session.rejected_orders = [r for r in session.rejected_orders if r.get("order_id") not in delete_set]
+
+    session.cpp_orders = [
+        _build_cpp_order(routing_engine_mod, idx, o, session.loc_to_mat_idx, session.tag_map)
+        for idx, o in enumerate(session.orders)
+    ]
+
+    if is_pre_shift:
+        init_routes = []
+    else:
+        for r in session.cpp_routes:
+            new_stops_list = []
+            new_f_len = 0
+            for i, st in enumerate(r.stops):
+                old_idx = int(st.order_idx)
+                if old_idx in old_to_new:
+                    st.order_idx = old_to_new[old_idx]
+                    new_stops_list.append(st)
+                    if i < int(r.frozen_prefix_len):
+                        new_f_len += 1
+            r.stops = new_stops_list
+            r.frozen_prefix_len = new_f_len
+        compute_frozen_prefixes(session, session.current_time_s)
+        init_routes = session.cpp_routes
+
+    cfg = _build_solver_cfg(routing_engine_mod, session, alns_iters=alns_iters, time_limit_s=time_limit_s)
+    sol = routing_engine_mod.solve_pdptw_hybrid(
+        session.cpp_vehicles, session.cpp_orders, session.mat_res, cfg, init_routes
+    )
+    session.cpp_routes = list(sol.routes)
+    session.last_solution = sol
+
+    served_oids = {
+        session.orders[s.order_idx].order_id
+        for r in sol.routes for s in r.stops if s.is_pickup and int(s.order_idx) < len(session.orders)
+    }
+    session.deferred_queue.remove_by_order_ids(served_oids)
+    oid_to_order = {o.order_id: o for o in session.orders}
+    old_def_map = {e.order.order_id: e for e in session.deferred_queue}
+    for u in sol.unassigned:
+        oid = u.order_id
+        if oid in old_def_map or oid not in oid_to_order:
+            continue
+        ord_obj = oid_to_order[oid]
+        est_rev = max(float(ord_obj.penalty_unserved) * 0.4, float(ord_obj.weight_kg) * 0.5, 25.0)
+        session.deferred_queue.push(
+            DeferredOrderEntry(
+                order=ord_obj,
+                reason_code=u.reason_code(),
+                detail=u.detail,
+                created_at_s=session.current_time_s,
+                next_retry_at_s=session.current_time_s + session.time_to_wait_s,
+                retry_count=1,
+                ttl_remaining=4,
+                max_ttl=5,
+                expected_revenue=est_rev,
+            )
+        )
+
+    extra_bump = {v.vehicle_id for v in session.vehicles}
+    return {
+        "ok": True,
+        "mode": mode,
+        "applied": {"edits": applied_edits, "deletes": applied_deletes, "adds": applied_adds},
+        "skipped_locked": skipped_locked,
+        "errors": errors,
+        "solve_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        "plan": _serialize_routes_and_summary(session, sol, extra_bump_vids=extra_bump),
+    }
