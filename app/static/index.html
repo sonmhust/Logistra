@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Urbanist:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/app.css?v=en16" />
+  <link rel="stylesheet" href="/app.css?v=en17" />
 </head>
 
 <body>
@@ -46,6 +46,50 @@
 
     <div class="topbar-right">
       <button class="btn dark sm" id="btn-open-urgent-modal" type="button" disabled>+ Urgent Order</button>
+      <div class="dropdown" id="xlsx-dropdown">
+        <button class="btn sm icon-pill-btn export-top-btn" id="btn-xlsx-menu" type="button" title="Export templates and Next-Day Backlog">
+          <img src="/square-arrow-up-exit.png?v=1" alt="" class="btn-png-icon" width="15" height="15" />
+          <span>Export</span>
+        </button>
+        <div class="dropdown-menu export-menu-pop" id="xlsx-menu">
+          <div class="export-submenu-wrap" id="export-template-wrap">
+            <button class="dropdown-item export-parent-row" id="btn-export-template-parent" type="button">
+              <span class="menu-row-main">
+                <span class="menu-row-title">Template</span>
+              </span>
+              <span class="submenu-arrow" aria-hidden="true">&#9656;</span>
+            </button>
+            <div class="dropdown-submenu" id="export-template-submenu">
+              <a class="dropdown-item" href="/vrp/templates/vehicle-types.xlsx" download="VehicleTypes_template.xlsx">
+                <span class="menu-row-main">
+                  <svg class="menu-svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/>
+                    <path d="M15 18H9"/>
+                    <path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"/>
+                    <circle cx="17" cy="18" r="2"/>
+                    <circle cx="7" cy="18" r="2"/>
+                  </svg>
+                  <span>Vehicle Types Template</span>
+                </span>
+                <span class="export-file-pill"><img src="/square-arrow-up-exit.png?v=1" alt="" width="12" height="12" />Export</span>
+              </a>
+              <a class="dropdown-item" href="/vrp/templates/orders.xlsx" download="Orders_5sheet_template.xlsx">
+                <span class="menu-row-main">
+                  <img src="/package-plus.png?v=1" alt="" class="menu-png-icon" width="15" height="15" />
+                  <span>Orders Sample Template</span>
+                </span>
+                <span class="export-file-pill"><img src="/square-arrow-up-exit.png?v=1" alt="" width="12" height="12" />Export</span>
+              </a>
+            </div>
+          </div>
+          <button class="dropdown-item" id="btn-export-backlog" type="button" disabled title="Export tomorrow's deferred orders backlog">
+            <span class="menu-row-main">
+              <span class="menu-row-title">Backlog</span>
+            </span>
+            <span class="export-file-pill"><img src="/square-arrow-up-exit.png?v=1" alt="" width="12" height="12" />Export</span>
+          </button>
+        </div>
+      </div>
     </div>
   </header>
 
@@ -77,13 +121,19 @@
     <!-- ══ TAB 1: FLEET DISPATCH ════════════════════════════════════════════ -->
     <section id="view-fleet" class="view-pane active">
       <div id="dispatch-scroll">
-        <!-- Control Ribbon -->
-        <div class="control-ribbon">
-          <div class="ribbon-group ribbon-corner-left">
+        <!-- Tier 2: Hero Header + Unified Floating Action Capsule -->
+        <div class="hero-header-row">
+          <div class="hero-title-block">
+            <h1 class="hero-heading" id="stage-veh-title">Trucks &amp; Cargo Management</h1>
+            <div class="hero-subtitle" id="stage-veh-sub">Upload an Orders List and run planning to inspect cargo &amp; routes</div>
+          </div>
+
+          <div class="floating-action-pill">
             <input type="file" id="fleet-xlsx-file" accept=".xlsx" class="file-input-hidden" />
             <input type="file" id="orders-xlsx-file" accept=".xlsx" class="file-input-hidden" />
+
             <div class="dropdown" id="import-dropdown">
-              <button class="btn sm icon-pill-btn" id="btn-import-menu" type="button" title="Import XLSX workbooks">
+              <button class="btn sm ghost-capsule-btn" id="btn-import-menu" type="button" title="Import XLSX workbooks">
                 <img src="/square-arrow-up-enter.png?v=1" alt="" class="btn-png-icon" width="15" height="15" />
                 <span>Import</span>
                 <span class="import-badge-cnt" id="import-badge-cnt" hidden>0/2</span>
@@ -119,31 +169,52 @@
                 </button>
               </div>
             </div>
-          </div>
 
-          <div class="ribbon-group ribbon-center-actions">
-            <label style="font-size:12px;color:var(--text-2);display:inline-flex;align-items:center;gap:5px;" title="Live dispatch clock (HH:MM)">
-              <span>Time</span>
-              <input type="text" id="inp-current-time" value="07:00" class="input tabular" style="width:64px;" />
+            <label class="time-pill-wrap" title="Live dispatch clock (HH:MM)">
+              <span class="time-pill-lbl">Time</span>
+              <input type="text" id="inp-current-time" value="07:00" class="time-pill-input tabular" />
             </label>
-            <button class="btn primary sm" id="btn-run-plan" type="button"
-              title="Generate the full-day dispatch schedule for uploaded orders and fleet catalog">Run Planning</button>
-            <button class="btn sm" id="btn-retry-deferred" type="button" disabled
-              title="Re-check deferred orders that finished waiting and fit them into open capacity">Retry Deferred</button>
-            <button class="btn sm" id="btn-reoptimize" type="button" disabled
-              title="Re-balance unstarted stops while keeping the next 30 minutes frozen for drivers">Re-optimize</button>
-            <button class="btn danger sm" id="btn-end-of-day" type="button" disabled
-              title="Close today's shift and roll over remaining unserved orders to Next-Day Backlog">End of Day</button>
 
-            <span class="ribbon-sep" aria-hidden="true"></span>
+            <button class="btn dark sm run-plan-cta" id="btn-run-plan" type="button"
+              title="Generate the full-day dispatch schedule for uploaded orders and fleet catalog">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <polygon points="6 3 20 12 6 21 6 3"></polygon>
+              </svg>
+              <span>Run Planning</span>
+            </button>
+
+            <div class="dropdown" id="actions-dropdown">
+              <button class="btn sm ghost-capsule-btn" id="btn-actions-menu" type="button" title="Secondary dispatch actions">
+                <span>Actions</span>
+                <span aria-hidden="true">&#9662;</span>
+              </button>
+              <div class="dropdown-menu actions-menu-pop" id="actions-menu">
+                <button class="dropdown-item" id="btn-retry-deferred" type="button" disabled
+                  title="Re-check deferred orders that finished waiting and fit them into open capacity">
+                  <span>Retry Deferred</span><span class="dropdown-tag">QUEUE</span>
+                </button>
+                <button class="dropdown-item" id="btn-reoptimize" type="button" disabled
+                  title="Re-balance unstarted stops while keeping the next 30 minutes frozen for drivers">
+                  <span>Re-optimize</span><span class="dropdown-tag">30m</span>
+                </button>
+                <button class="dropdown-item" id="btn-sim-toggle" type="button" disabled
+                  title="Run All-Fleet 4-wave weather scenario simulation">
+                  <span>&#9654; Sim</span><span class="dropdown-tag">4-WAVE</span>
+                </button>
+                <div class="cmd-separator" role="separator"></div>
+                <button class="dropdown-item danger-menu-item" id="btn-end-of-day" type="button" disabled
+                  title="Close today's shift and roll over remaining unserved orders to Next-Day Backlog">
+                  <span>End of Day</span><span class="dropdown-tag">SHIFT</span>
+                </button>
+              </div>
+            </div>
 
             <div class="dropdown" id="solver-opts-dropdown">
-              <button class="btn sm ghost-pill" id="btn-solver-opts" type="button" title="Planning Options">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <button class="circle-icon-btn" id="btn-solver-opts" type="button" title="Planning Options" aria-label="Planning Options">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                   <circle cx="12" cy="12" r="3"></circle>
                   <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
                 </svg>
-                <span>Options</span>
               </button>
               <div class="dropdown-menu opts-popover" id="solver-opts-menu">
                 <div class="opts-title">Planning Options</div>
@@ -166,108 +237,50 @@
                 </label>
               </div>
             </div>
-
-            <button class="btn sm ghost-pill" id="btn-sim-toggle" type="button" disabled
-              title="Run All-Fleet 4-wave weather scenario simulation">&#9654; Sim</button>
-          </div>
-
-          <div class="ribbon-group ribbon-corner-right">
-            <div class="dropdown" id="xlsx-dropdown">
-              <button class="btn sm icon-pill-btn" id="btn-xlsx-menu" type="button" title="Export templates and Next-Day Backlog">
-                <img src="/square-arrow-up-exit.png?v=1" alt="" class="btn-png-icon" width="15" height="15" />
-                <span>Export</span>
-              </button>
-              <div class="dropdown-menu export-menu-pop" id="xlsx-menu">
-                <div class="export-submenu-wrap" id="export-template-wrap">
-                  <button class="dropdown-item export-parent-row" id="btn-export-template-parent" type="button">
-                    <span class="menu-row-main">
-                      <span class="menu-row-title">Template</span>
-                    </span>
-                    <span class="submenu-arrow" aria-hidden="true">&#9656;</span>
-                  </button>
-                  <div class="dropdown-submenu" id="export-template-submenu">
-                    <a class="dropdown-item" href="/vrp/templates/vehicle-types.xlsx" download="VehicleTypes_template.xlsx">
-                      <span class="menu-row-main">
-                        <svg class="menu-svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                          <path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/>
-                          <path d="M15 18H9"/>
-                          <path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"/>
-                          <circle cx="17" cy="18" r="2"/>
-                          <circle cx="7" cy="18" r="2"/>
-                        </svg>
-                        <span>Vehicle Types Template</span>
-                      </span>
-                      <span class="export-file-pill"><img src="/square-arrow-up-exit.png?v=1" alt="" width="12" height="12" />Export</span>
-                    </a>
-                    <a class="dropdown-item" href="/vrp/templates/orders.xlsx" download="Orders_5sheet_template.xlsx">
-                      <span class="menu-row-main">
-                        <img src="/package-plus.png?v=1" alt="" class="menu-png-icon" width="15" height="15" />
-                        <span>Orders Sample Template</span>
-                      </span>
-                      <span class="export-file-pill"><img src="/square-arrow-up-exit.png?v=1" alt="" width="12" height="12" />Export</span>
-                    </a>
-                  </div>
-                </div>
-                <button class="dropdown-item" id="btn-export-backlog" type="button" disabled title="Export tomorrow's deferred orders backlog">
-                  <span class="menu-row-main">
-                    <span class="menu-row-title">Backlog</span>
-                  </span>
-                  <span class="export-file-pill"><img src="/square-arrow-up-exit.png?v=1" alt="" width="12" height="12" />Export</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Compact Fleet Chips with Command vehicle filter & (i) info PNG -->
-          <div class="fleet-chips-bar" id="fleet-chips-bar">
-            <span style="font-size:12px;font-weight:700;color:var(--text-2);" id="fleet-cat-count">Fleet Types:</span>
-            <div class="cmd-root cmd-inline" id="fleet-cmd" role="combobox" aria-expanded="false" aria-haspopup="listbox">
-              <div class="cmd-input-wrap cmd-input-compact">
-                <svg class="cmd-search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                  <circle cx="11" cy="11" r="8"></circle>
-                  <path d="m21 21-4.3-4.3"></path>
-                </svg>
-                <input type="text" id="fleet-search-q" class="cmd-input" placeholder="Filter vehicle type..." autocomplete="off" aria-label="Filter vehicle type" />
-              </div>
-              <div class="cmd-list cmd-popover" id="fleet-cmd-list" role="listbox"></div>
-            </div>
-            <div id="fleet-catalog-list" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;"></div>
-            <span class="badge badge-neutral tabular" id="fleet-active-count">0 active</span>
           </div>
         </div>
 
-        <!-- Truck&Co Hero Stage (Full-width Truck + Slide-out Glassmorphic Load Planning Sidebar) -->
+        <!-- Truck&Co Hero Stage (Trailer-aligned KPIs + Floating Zoom + Show Route) -->
         <div class="truck-stage" id="truck-stage">
           <div class="truck-visual-card">
-            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
-              <div>
-                <div style="font-size:12px;color:var(--text-2);font-weight:600;" id="stage-veh-sub">Upload an Orders
-                  List and run planning to inspect cargo &amp; routes</div>
-                <div style="font-size:20px;font-weight:700;letter-spacing:-0.02em;" id="stage-veh-title">Trucks &amp;
-                  Cargo Management</div>
-              </div>
-              <div class="truck-kpi-row" style="align-items:center;">
-                <div>
+            <div class="hero-kpi-bar">
+              <div class="truck-kpi-row">
+                <div class="kpi-stat-block">
                   <div class="big-kpi-lbl">Peak Weight</div>
-                  <div class="big-kpi-val tabular"><span id="kpi-peak-kg">0 kg</span><span class="delta-pill green"
+                  <div class="big-kpi-val tabular"><span id="kpi-peak-kg">0 kg</span><span class="delta-pill lime"
                       id="kpi-load-pct">0%</span></div>
                 </div>
-                <div>
+                <div class="kpi-stat-block">
                   <div class="big-kpi-lbl">Assigned Orders</div>
-                  <div class="big-kpi-val tabular"><span id="kpi-veh-orders">0</span><span class="delta-pill purple"
+                  <div class="big-kpi-val tabular"><span id="kpi-veh-orders">0</span><span class="delta-pill lime"
                       id="kpi-veh-stops">0 stops</span></div>
                 </div>
-                <div>
+                <div class="kpi-stat-block">
                   <div class="big-kpi-lbl">Deferred</div>
-                  <div class="big-kpi-val tabular"><span id="kpi-veh-alerts">0</span><span class="delta-pill amber"
+                  <div class="big-kpi-val tabular"><span id="kpi-veh-alerts">0</span><span class="delta-pill violet"
                       id="kpi-veh-late">0m late</span></div>
                 </div>
-                <button class="btn dark sm btn-route-toggle" id="btn-toggle-route-sidebar" type="button" disabled>Show Route</button>
               </div>
+              <button class="btn sm btn-route-toggle" id="btn-toggle-route-sidebar" type="button" disabled>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="6" cy="19" r="3"></circle>
+                  <path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"></path>
+                  <circle cx="18" cy="5" r="3"></circle>
+                </svg>
+                <span>Show Route</span>
+              </button>
             </div>
 
-            <!-- Borderless Fixed-Scale Hero Truck + Frosted Cargo Slots Inside Trailer -->
+            <!-- Borderless Hero Truck + Left Vertical Zoom Pill + Frosted Cargo Slots -->
             <div class="trailer-diagram">
+              <div class="stage-zoom-pill" aria-label="Truck showcase zoom">
+                <button type="button" class="stage-zoom-btn" id="btn-stage-zoom-in" title="Zoom in truck" aria-label="Zoom in truck">
+                  <img src="/plus.png?v=1" alt="+" width="13" height="13" />
+                </button>
+                <button type="button" class="stage-zoom-btn" id="btn-stage-zoom-out" title="Zoom out truck" aria-label="Zoom out truck">
+                  <img src="/minus.png?v=1" alt="-" width="13" height="13" />
+                </button>
+              </div>
               <div class="truck-stage-inner" id="truck-stage-inner">
                 <img src="/truck-remake.png?v=2" class="truck-full-img" alt="Truck and Trailer" />
                 <div class="cargo-trailer" id="cargo-trailer-grid">
@@ -276,6 +289,37 @@
                   </div>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Compact Fleet Filter Popover Trigger (directly above Vehicle Cards) -->
+        <div class="fleet-subrow" id="fleet-chips-bar">
+          <div class="dropdown" id="fleet-filter-dropdown">
+            <button type="button" class="btn sm fleet-filter-trigger" id="btn-fleet-filter-pop" aria-expanded="false">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/>
+                <path d="M15 18H9"/>
+                <path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"/>
+                <circle cx="17" cy="18" r="2"/>
+                <circle cx="7" cy="18" r="2"/>
+              </svg>
+              <span id="fleet-cat-count">Fleet Types:</span>
+              <span class="badge-count-pill tabular" id="fleet-active-count">0 active</span>
+              <span aria-hidden="true">&#9662;</span>
+            </button>
+            <div class="dropdown-menu dropdown-menu-left fleet-pop-card" id="fleet-popover">
+              <div class="cmd-root cmd-inline" id="fleet-cmd" role="combobox" aria-expanded="false" aria-haspopup="listbox">
+                <div class="cmd-input-wrap cmd-input-compact">
+                  <svg class="cmd-search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <path d="m21 21-4.3-4.3"></path>
+                  </svg>
+                  <input type="text" id="fleet-search-q" class="cmd-input" placeholder="Filter vehicle type..." autocomplete="off" aria-label="Filter vehicle type" />
+                </div>
+                <div class="cmd-list cmd-popover" id="fleet-cmd-list" role="listbox"></div>
+              </div>
+              <div id="fleet-catalog-list" class="fleet-chips-wrap"></div>
             </div>
           </div>
         </div>
@@ -491,10 +535,11 @@
 
   <div id="toast"></div>
   <div id="info-popover" class="info-popover" role="tooltip"></div>
+  <div id="gantt-tooltip" class="gantt-tooltip" role="tooltip"></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="/pdptw_helpers.js?v=en2"></script>
-  <script src="/app.js?v=en21"></script>
+  <script src="/app.js?v=en22"></script>
 </body>
 
 </html>

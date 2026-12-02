@@ -37,55 +37,53 @@
     return tl;
   }
 
-  // ── Ribbon Dropdowns (Import, Export & Options) ──────────────────────────
+  // ── Ribbon Dropdowns (Import, Export, Actions, Fleet & Options) ─────────
   var importBtn = document.getElementById('btn-import-menu');
   var importMenu = document.getElementById('import-menu');
   var xlsxBtn = document.getElementById('btn-xlsx-menu');
   var xlsxMenu = document.getElementById('xlsx-menu');
   var exportTplWrap = document.getElementById('export-template-wrap');
   var exportTplParentBtn = document.getElementById('btn-export-template-parent');
+  var actionsBtn = document.getElementById('btn-actions-menu');
+  var actionsMenu = document.getElementById('actions-menu');
+  var fleetPopBtn = document.getElementById('btn-fleet-filter-pop');
+  var fleetPopover = document.getElementById('fleet-popover');
   var optsBtn = document.getElementById('btn-solver-opts');
   var optsMenu = document.getElementById('solver-opts-menu');
 
   function closeAllMenus() {
-    if (importMenu) importMenu.classList.remove('open');
-    if (xlsxMenu) xlsxMenu.classList.remove('open');
+    [importMenu, xlsxMenu, actionsMenu, fleetPopover, optsMenu].forEach(function (m) {
+      if (m) m.classList.remove('open');
+    });
     if (exportTplWrap) exportTplWrap.classList.remove('open');
-    if (optsMenu) optsMenu.classList.remove('open');
+    if (fleetPopBtn) fleetPopBtn.setAttribute('aria-expanded', 'false');
   }
 
-  if (importBtn && importMenu) {
-    importBtn.addEventListener('click', function (e) {
+  function _bindDropdownToggle(trigger, menu, onToggle) {
+    if (!trigger || !menu) return;
+    trigger.addEventListener('click', function (e) {
       e.stopPropagation();
-      var willOpen = !importMenu.classList.contains('open');
+      var willOpen = !menu.classList.contains('open');
       closeAllMenus();
-      if (willOpen) importMenu.classList.add('open');
+      if (willOpen) menu.classList.add('open');
+      if (onToggle) onToggle(willOpen);
     });
-    importMenu.addEventListener('click', function (e) { e.stopPropagation(); });
+    menu.addEventListener('click', function (e) { e.stopPropagation(); });
   }
-  if (xlsxBtn && xlsxMenu) {
-    xlsxBtn.addEventListener('click', function (e) {
-      e.stopPropagation();
-      var willOpen = !xlsxMenu.classList.contains('open');
-      closeAllMenus();
-      if (willOpen) xlsxMenu.classList.add('open');
-    });
-    xlsxMenu.addEventListener('click', function (e) { e.stopPropagation(); });
-  }
+
+  _bindDropdownToggle(importBtn, importMenu);
+  _bindDropdownToggle(xlsxBtn, xlsxMenu);
+  _bindDropdownToggle(actionsBtn, actionsMenu);
+  _bindDropdownToggle(fleetPopBtn, fleetPopover, function (open) {
+    if (fleetPopBtn) fleetPopBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  _bindDropdownToggle(optsBtn, optsMenu);
+
   if (exportTplParentBtn && exportTplWrap) {
     exportTplParentBtn.addEventListener('click', function (e) {
       e.stopPropagation();
       exportTplWrap.classList.toggle('open');
     });
-  }
-  if (optsBtn && optsMenu) {
-    optsBtn.addEventListener('click', function (e) {
-      e.stopPropagation();
-      var willOpen = !optsMenu.classList.contains('open');
-      closeAllMenus();
-      if (willOpen) optsMenu.classList.add('open');
-    });
-    optsMenu.addEventListener('click', function (e) { e.stopPropagation(); });
   }
   document.addEventListener('click', closeAllMenus);
 
@@ -410,6 +408,13 @@
     if (etaEl) etaEl.textContent = '';
   }
 
+  function _setBtnLabel(btn, text) {
+    if (!btn) return;
+    var sp = btn.querySelector('span');
+    if (sp) sp.textContent = text;
+    else btn.textContent = text;
+  }
+
   document.getElementById('btn-cancel-plan').addEventListener('click', function () {
     _planCancelled = true;
     if (_planAbortController) {
@@ -418,7 +423,7 @@
     }
     hidePlanningOverlay();
     var btn = document.getElementById('btn-run-plan');
-    if (btn) { btn.disabled = false; btn.textContent = 'Run Planning'; }
+    if (btn) { btn.disabled = false; _setBtnLabel(btn, 'Run Planning'); }
     showToast('Planning cancelled.');
   });
 
@@ -433,7 +438,10 @@
       bd.classList.toggle('open', !!open);
       bd.setAttribute('aria-hidden', open ? 'false' : 'true');
     }
-    if (btn) btn.textContent = open ? 'Hide Route' : 'Show Route';
+    if (btn) {
+      _setBtnLabel(btn, open ? 'Hide Route' : 'Show Route');
+      btn.classList.toggle('open', !!open);
+    }
   }
   document.getElementById('btn-toggle-route-sidebar').addEventListener('click', function () {
     var sb = document.getElementById('load-planning-sidebar');
@@ -468,7 +476,7 @@
       return;
     }
     var btn = this;
-    btn.disabled = true; btn.textContent = 'Solving\u2026';
+    btn.disabled = true; _setBtnLabel(btn, 'Solving\u2026');
 
     if (_planAbortController) {
       try { _planAbortController.abort(); } catch (e) {}
@@ -523,7 +531,7 @@
       .finally(function () {
         _planAbortController = null;
         btn.disabled = false;
-        btn.textContent = 'Run Planning';
+        _setBtnLabel(btn, 'Run Planning');
       });
   });
 
@@ -657,6 +665,18 @@
     } else { lpDet.style.display = 'none'; }
   }
 
+  // ── Hero Truck Canvas Vertical Zoom Pill (+/-) ────────────────────────
+  var _stageWidthPct = 95;
+  var stageInnerEl = document.getElementById('truck-stage-inner');
+  var btnStageZoomIn = document.getElementById('btn-stage-zoom-in');
+  var btnStageZoomOut = document.getElementById('btn-stage-zoom-out');
+  function _applyStageZoom(delta) {
+    _stageWidthPct = Math.max(80, Math.min(114, _stageWidthPct + delta));
+    if (stageInnerEl) stageInnerEl.style.width = _stageWidthPct + '%';
+  }
+  if (btnStageZoomIn) btnStageZoomIn.addEventListener('click', function () { _applyStageZoom(7); });
+  if (btnStageZoomOut) btnStageZoomOut.addEventListener('click', function () { _applyStageZoom(-7); });
+
   // ── Horizontal Vehicle Selector Strip ───────────────────────────────────
   function renderVehicleStrip() {
     var strip = document.getElementById('vehicle-strip');
@@ -664,13 +684,12 @@
     strip.innerHTML = (state.plan.routes || []).map(function (rt) {
       var sel = rt.vehicle_id === state.selectedVehicleId ? ' selected' : '';
       return '<div class="veh-card' + sel + '" data-vid="' + H.escapeHtml(rt.vehicle_id) + '">' +
-        '<div>' +
-        '<div style="font-size:11px;color:var(--text-3);font-weight:600;">' + H.escapeHtml(rt.license_plate || 'Truck') + '</div>' +
-        '<div class="tabular" style="font-size:13.5px;font-weight:800;">' + H.escapeHtml(rt.vehicle_id) + '</div>' +
-        '<div class="tabular" style="font-size:11px;color:var(--text-2);">' + H.countRouteOrders(rt) + ' orders · ' + rt.total_dist_km.toFixed(1) + ' km · ' + (rt.peak_load_pct || 0).toFixed(0) + '%</div>' +
+        '<div class="veh-card-meta">' +
+        '<div class="veh-card-caption tabular">' + H.countRouteOrders(rt) + ' orders &middot; ' + rt.total_dist_km.toFixed(1) + ' km &middot; ' + (rt.peak_load_pct || 0).toFixed(0) + '%</div>' +
+        '<div class="veh-card-id tabular">' + H.escapeHtml(rt.vehicle_id) + '</div>' +
+        '<button type="button" class="btn-show-route-link btn-show-route" data-vid="' + H.escapeHtml(rt.vehicle_id) + '">Show Route</button>' +
         '</div>' +
-        '<img src="/truck-mini.png?v=en2" style="width:68px;height:auto;object-fit:contain;" alt="" />' +
-        '<button type="button" class="btn sm btn-show-route" data-vid="' + H.escapeHtml(rt.vehicle_id) + '">Show Route</button>' +
+        '<img src="/truck-mini.png?v=en2" class="veh-card-thumb" alt="" />' +
         '</div>';
     }).join('');
 
@@ -755,8 +774,10 @@
       var nowPct = H.timeToGanttPct(state.plan.current_time, 6, 22);
       var frzPct = H.timeToGanttPct(state.plan.freeze_until, 6, 22);
       var hours = ['06:00', '08:00', '10:00', '12:00', '14:00', '16:00', '18:00', '20:00'];
+      var truckGanttIco = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;color:#6B7280;" aria-hidden="true"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/></svg>';
       body.innerHTML = '<div class="gantt-wrap"><div class="gantt-grid" style="width:' + state.ganttZoom + '%;">' +
-        '<div class="gantt-axis"><div style="padding:7px 12px;">Vehicle</div><div class="gantt-hours">' +
+        '<div class="gantt-axis"><div class="gantt-axis-veh">Vehicle</div><div class="gantt-hours">' +
+        '<div class="gantt-now-dot" style="left:' + nowPct + '%;"></div>' +
         hours.map(function (h) { return '<span>' + h + '</span>'; }).join('') +
         '</div></div>' +
         routes.map(function (rt) {
@@ -764,33 +785,47 @@
           var packed = H.packGanttLanes(rawBars);
           var isCollapsed = !!state.collapsedGantt[rt.vehicle_id];
           var lanes = isCollapsed ? 1 : packed.lane_count;
-          var trackH = Math.max(42, lanes * 30 + 10);
+          var trackH = Math.max(52, lanes * 34 + 12);
+          var isSelVeh = rt.vehicle_id === state.selectedVehicleId;
           return '<div class="gantt-row">' +
             '<div class="gantt-veh-cell">' +
-            '<div style="display:flex;align-items:center;gap:6px;min-width:0;">' +
+            '<div style="display:flex;align-items:center;gap:7px;min-width:0;">' +
             '<button type="button" class="gantt-collapse-btn" data-vid="' + H.escapeHtml(rt.vehicle_id) + '" title="' + (isCollapsed ? 'Expand swimlanes' : 'Collapse swimlanes') + '">' + (isCollapsed ? '&#9656;' : '&#9662;') + '</button>' +
-            '<span class="tabular gantt-veh-open" data-vid="' + H.escapeHtml(rt.vehicle_id) + '" style="cursor:pointer;overflow:hidden;text-overflow:ellipsis;">' + H.escapeHtml(rt.vehicle_id) + '</span>' +
+            truckGanttIco +
+            '<div class="gantt-veh-meta">' +
+            '<span class="tabular gantt-veh-open" data-vid="' + H.escapeHtml(rt.vehicle_id) + '">' + H.escapeHtml(rt.vehicle_id) + '</span>' +
+            '<span class="gantt-veh-sub tabular">' + H.countRouteOrders(rt) + ' orders' + (packed.lane_count > 1 ? ' &middot; ' + packed.lane_count + ' lanes' : '') + '</span>' +
             '</div>' +
-            '<span class="badge badge-neutral tabular gantt-badge">' +
-            '<span>' + H.countRouteOrders(rt) + ' orders</span>' +
-            (packed.lane_count > 1 ? '<span>' + packed.lane_count + ' lanes</span>' : '') +
-            '</span>' +
+            '</div>' +
             '</div>' +
             '<div class="gantt-track" style="height:' + trackH + 'px;">' +
             '<div class="gantt-freeze-zone" style="left:' + nowPct + '%;width:' + Math.max(0, frzPct - nowPct) + '%;"></div>' +
             '<div class="gantt-now-line" style="left:' + nowPct + '%;" title="Current Time: ' + H.escapeHtml(state.plan.current_time) + '"></div>' +
             packed.bars.map(function (b) {
-              var laneTop = isCollapsed ? 9 : (6 + b.lane_idx * 30);
-              var cls = b.late ? ' late' : (b.frozen ? ' frozen' : (b.color_idx === 1 ? ' c1' : (b.color_idx === 2 ? ' c2' : '')));
+              var laneTop = isCollapsed ? 10 : (7 + b.lane_idx * 34);
+              var cls = b.late ? ' late' : (b.frozen ? ' frozen' : (isSelVeh ? (b.lane_idx % 2 === 0 ? '' : ' c1') : (b.lane_idx % 2 === 0 ? ' c1' : ' neutral')));
               var parallel = H.findParallelOrders(packed.bars, b.order_id);
-              var tip = b.label + (parallel.length ? ' | Parallel: ' + parallel.join(', ') : '');
-              return '<div class="gantt-bar' + cls + '" style="top:' + laneTop + 'px;left:' + b.left_pct + '%;width:' + b.width_pct + '%;" data-vid="' + H.escapeHtml(rt.vehicle_id) + '" data-oid="' + H.escapeHtml(b.order_id) + '" title="' + H.escapeHtml(tip) + '">' +
+              var winTxt = b.start_str + '–' + b.end_str;
+              var metaTxt = winTxt + (parallel.length ? ' · Parallel: ' + parallel.join(', ') : '');
+              return '<div class="gantt-bar' + cls + '" style="top:' + laneTop + 'px;left:' + b.left_pct + '%;width:' + b.width_pct + '%;" data-vid="' + H.escapeHtml(rt.vehicle_id) + '" data-oid="' + H.escapeHtml(b.order_id) + '" data-tip-oid="' + H.escapeHtml(b.order_id) + '" data-tip-meta="' + H.escapeHtml(metaTxt) + '">' +
                 '<span class="tabular">' + H.escapeHtml(b.order_id) + '</span>' +
-                '<span class="tabular" style="font-size:10px;opacity:0.78;">' + H.escapeHtml(b.start_str + '–' + b.end_str) + '</span>' +
+                '<span class="tabular gantt-bar-time">' + H.escapeHtml(winTxt) + '</span>' +
                 '</div>';
             }).join('') +
             '</div></div>';
         }).join('') + '</div></div>';
+
+      var gTip = document.getElementById('gantt-tooltip');
+      function showGanttTip(bar, ev) {
+        if (!gTip) return;
+        gTip.innerHTML = '<strong>' + H.escapeHtml(bar.getAttribute('data-tip-oid')) + '</strong><br><span style="opacity:0.82;">' + H.escapeHtml(bar.getAttribute('data-tip-meta')) + '</span>';
+        gTip.classList.add('visible');
+        var px = Math.max(12, Math.min(window.innerWidth - 220, ev.clientX + 12));
+        var py = Math.max(12, ev.clientY - 48);
+        gTip.style.left = px + 'px';
+        gTip.style.top = py + 'px';
+      }
+      function hideGanttTip() { if (gTip) gTip.classList.remove('visible'); }
 
       body.querySelectorAll('.gantt-collapse-btn').forEach(function (btn) {
         btn.addEventListener('click', function (e) {
@@ -805,9 +840,12 @@
       });
       body.querySelectorAll('.gantt-track').forEach(function (track) {
         track.querySelectorAll('.gantt-bar').forEach(function (bar) {
-          bar.addEventListener('mouseenter', function () { track.classList.add('has-hover'); });
-          bar.addEventListener('mouseleave', function () { track.classList.remove('has-hover'); });
+          if (bar.offsetWidth < 90) bar.classList.add('compact');
+          bar.addEventListener('mouseenter', function (ev) { track.classList.add('has-hover'); showGanttTip(bar, ev); });
+          bar.addEventListener('mousemove', function (ev) { showGanttTip(bar, ev); });
+          bar.addEventListener('mouseleave', function () { track.classList.remove('has-hover'); hideGanttTip(); });
           bar.addEventListener('click', function () {
+            hideGanttTip();
             state.selectedVehicleId = bar.getAttribute('data-vid');
             state.selectedOrderId = bar.getAttribute('data-oid');
             renderTruckStage();
@@ -1116,7 +1154,7 @@
         }
         var stateTag = isDone ? 'done' : (isServing ? 'active' : 'pending');
         var mKey = rt.vehicle_id + ':' + wi + ':' + wp.action;
-        var bg = isDone ? '#64748B' : (isDepot ? '#111827' : (wp.action === 'PICKUP' ? '#0284C7' : '#EA580C'));
+        var bg = isDone ? '#64748B' : (isDepot ? '#111111' : (wp.action === 'PICKUP' ? '#6D28D9' : '#374151'));
         var existing = fleetStopMarkersByKey[mKey];
         if (existing) {
           if (existing._stateTag !== stateTag) {
@@ -1152,7 +1190,7 @@
         } else {
           var truckIc = L.divIcon({
             className: '',
-            html: '<div style="width:28px;height:28px;border-radius:50%;background:#111827;color:#fff;font-size:13px;display:flex;align-items:center;justify-content:center;border:2.5px solid #38BDF8;box-shadow:0 4px 12px rgba(2,132,199,0.5);">&#128666;</div>',
+            html: '<div style="width:28px;height:28px;border-radius:50%;background:#111111;color:#fff;font-size:13px;display:flex;align-items:center;justify-content:center;border:2.5px solid #7C3AED;box-shadow:0 4px 12px rgba(109,40,217,0.45);">&#128666;</div>',
             iconSize: [28, 28], iconAnchor: [14, 14]
           });
           fleetTruckMarker = L.marker(liveLatLon, { icon: truckIc, zIndexOffset: 900 }).addTo(fleetMap)
@@ -1369,7 +1407,7 @@
     var mins = prevMins + 2;
     if (mins > 20 * 60) {
       clearInterval(_simTimer); _simTimer = null;
-      document.getElementById('btn-sim-toggle').innerHTML = '&#9654; Sim';
+      _setBtnLabel(document.getElementById('btn-sim-toggle'), '\u25B6 Sim');
       showToast('Simulation reached 20:00 shift end.');
       return Promise.resolve();
     }
@@ -1454,10 +1492,10 @@
     if (!state.sessionId || !state.plan) return;
     if (_simTimer) {
       clearInterval(_simTimer); _simTimer = null;
-      this.innerHTML = '&#9654; Sim';
+      _setBtnLabel(this, '\u25B6 Sim');
       showToast('Simulation paused.');
     } else {
-      this.innerHTML = '&#9208; Pause';
+      _setBtnLabel(this, '\u23F8 Pause');
       _simStepsSinceBackend = 0;
       _simNetworkBusy = false;
       var curT = H.hhmmToMinutes(document.getElementById('inp-current-time').value.trim() || state.plan.current_time || '07:00');
