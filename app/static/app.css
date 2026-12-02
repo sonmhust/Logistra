@@ -907,6 +907,7 @@ table.ct-table tr.clickable:hover { background: var(--bg-hover); }
 
 .leaflet-tile-pane {
   will-change: transform;
+  transform: translateZ(0);
   filter: grayscale(92%) brightness(1.05) contrast(0.90) opacity(0.86);
 }
 

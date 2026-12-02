@@ -19,9 +19,10 @@
     var tl = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; OpenStreetMap',
       maxZoom: 19,
-      keepBuffer: 1,
-      updateWhenIdle: true,
-      updateWhenZooming: false
+      keepBuffer: 10,
+      updateWhenIdle: false,
+      updateWhenZooming: true,
+      updateInterval: 80
     });
     tl.on('tileerror', function (ev) {
       var img = ev.tile;
@@ -159,6 +160,10 @@
   var fleetTruckMarker = null;
   var fleetFocusPulseMarker = null;
   var _renderedFleetSig = '';
+  var _isMapFlying = false;
+  var _preloadedTileUrls = {};
+  var _tilePreloadQueue = [];
+  var _tilePreloadInFlight = 0;
   var _vehicleSseSource = null;
   var _vehicleSseKey = '';
 
@@ -196,12 +201,115 @@
 
   function ensureFleetMap() {
     if (!fleetMap) {
-      fleetMap = L.map('fleet-map', { center: [47.6062, -122.3321], zoom: 11, preferCanvas: true });
+      fleetMap = L.map('fleet-map', {
+        center: [47.6062, -122.3321],
+        zoom: 11,
+        preferCanvas: true,
+        fadeAnimation: false,
+        zoomSnap: 1,
+        zoomDelta: 1
+      });
       createOsmLightLayer().addTo(fleetMap);
       fleetStaticGroup = L.layerGroup().addTo(fleetMap);
       fleetRouteDynamicGroup = L.layerGroup().addTo(fleetMap);
       fleetStopMarkersGroup = L.layerGroup().addTo(fleetMap);
     }
+  }
+
+  function _enqueueTilePreload(z, x, y) {
+    var maxT = 1 << z;
+    if (x < 0 || y < 0 || x >= maxT || y >= maxT) return;
+    var url = 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png';
+    if (_preloadedTileUrls[url] || _tilePreloadQueue.length >= 600) return;
+    _preloadedTileUrls[url] = true;
+    _tilePreloadQueue.push(url);
+  }
+
+  function _pumpTilePreload() {
+    while (_tilePreloadInFlight < 4 && _tilePreloadQueue.length > 0) {
+      var url = _tilePreloadQueue.shift();
+      _tilePreloadInFlight += 1;
+      var img = new Image();
+      img.onload = img.onerror = function () {
+        _tilePreloadInFlight = Math.max(0, _tilePreloadInFlight - 1);
+        if (_tilePreloadQueue.length > 0) _pumpTilePreload();
+      };
+      img.src = url;
+    }
+  }
+
+  function _preloadPlanMapTiles(planData) {
+    if (!planData || !(planData.routes || []).length) return;
+    var pts = [];
+    var seenPt = {};
+    var addPt = function (lat, lon) {
+      if (typeof lat !== 'number' || typeof lon !== 'number' || isNaN(lat) || isNaN(lon)) return;
+      var k = lat.toFixed(3) + ',' + lon.toFixed(3);
+      if (seenPt[k]) return;
+      seenPt[k] = true;
+      pts.push([lat, lon]);
+    };
+    (planData.routes || []).forEach(function (rt) {
+      (rt.stops || []).forEach(function (st) { addPt(st.lat, st.lon); });
+      var geo = state.geoCache[rt.vehicle_id];
+      if (geo && geo.waypoints) {
+        geo.waypoints.forEach(function (wp) { addPt(wp.lat, wp.lon); });
+      }
+    });
+    if (!pts.length) pts.push([47.6062, -122.3321], [47.2529, -122.4443]);
+
+    var minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
+    pts.forEach(function (p) {
+      if (p[0] < minLat) minLat = p[0];
+      if (p[0] > maxLat) maxLat = p[0];
+      if (p[1] < minLon) minLon = p[1];
+      if (p[1] > maxLon) maxLon = p[1];
+    });
+    var toX = function (lon, z) { return Math.floor((lon + 180) / 360 * (1 << z)); };
+    var toY = function (lat, z) {
+      var r = lat * Math.PI / 180;
+      return Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * (1 << z));
+    };
+    pts.forEach(function (p) {
+      var cx = toX(p[1], 14), cy = toY(p[0], 14);
+      for (var dx = -1; dx <= 1; dx++) {
+        for (var dy = -1; dy <= 1; dy++) _enqueueTilePreload(14, cx + dx, cy + dy);
+      }
+    });
+    [11, 12, 13].forEach(function (z) {
+      var x0 = toX(minLon, z), x1 = toX(maxLon, z);
+      var y0 = toY(maxLat, z), y1 = toY(minLat, z);
+      for (var x = x0; x <= x1; x++) {
+        for (var y = y0; y <= y1; y++) _enqueueTilePreload(z, x, y);
+      }
+    });
+    _pumpTilePreload();
+  }
+
+  function _preloadAllFleetGeometries(planData) {
+    if (!state.sessionId || !planData || !(planData.routes || []).length) return;
+    var uncached = (planData.routes || [])
+      .map(function (r) { return r.vehicle_id; })
+      .filter(function (vid) { return !state.geoCache[vid]; });
+    if (!uncached.length) {
+      _preloadPlanMapTiles(planData);
+      return;
+    }
+    fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/geometry-batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ vehicle_ids: uncached })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (res && res.ok && res.geometries) {
+          Object.keys(res.geometries).forEach(function (vid) {
+            if (!state.geoCache[vid]) state.geoCache[vid] = res.geometries[vid];
+          });
+        }
+        _preloadPlanMapTiles(planData);
+      })
+      .catch(function () { _preloadPlanMapTiles(planData); });
   }
 
   // ── File Upload Labels & Auto-Import Trucks ─────────────────────────────
@@ -589,6 +697,9 @@
     renderTruckStage();
     renderVehicleStrip();
     renderDockBody();
+    setTimeout(function () {
+      _preloadAllFleetGeometries(planData);
+    }, 120);
   }
 
   function updateHeaderStrip(data) {
@@ -1028,6 +1139,7 @@
     }
 
     return fetchGeoPromise.then(function () {
+      _preloadPlanMapTiles(state.plan);
       if (fleetMap) fleetMap.invalidateSize({ animate: false });
       drawMapPopupRoutes(skipFit);
       renderPopupTimeline(rt);
@@ -1164,6 +1276,7 @@
 
   function drawMapPopupRoutes(skipFit) {
     if (!fleetMap || !state.plan) return;
+    if (skipFit && _isMapFlying) return;
     fleetRouteDynamicGroup.clearLayers();
     if (state.mapMode !== 'all') _clearOtherTruckMarkers();
     var boundsPts = [];
@@ -1385,7 +1498,15 @@
         var lon = parseFloat(row.getAttribute('data-lon'));
         var mKey = row.getAttribute('data-mkey');
         if (fleetMap && !isNaN(lat) && !isNaN(lon)) {
-          fleetMap.flyTo([lat, lon], Math.max(fleetMap.getZoom(), 14), { duration: 0.55 });
+          _isMapFlying = true;
+          clearTimeout(fleetMap._flyUnlockTimer);
+          fleetMap._flyUnlockTimer = setTimeout(function () { _isMapFlying = false; }, 650);
+          fleetMap.once('moveend', function () {
+            _isMapFlying = false;
+            clearTimeout(fleetMap._flyUnlockTimer);
+          });
+          fleetMap.stop();
+          fleetMap.flyTo([lat, lon], 14, { animate: true, duration: 0.45, easeLinearity: 0.25 });
           if (fleetFocusPulseMarker) fleetMap.removeLayer(fleetFocusPulseMarker);
           fleetFocusPulseMarker = L.marker([lat, lon], {
             icon: L.divIcon({
