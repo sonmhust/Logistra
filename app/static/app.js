@@ -1579,13 +1579,13 @@
         if (fleetMap && !isNaN(lat) && !isNaN(lon)) {
           _isMapFlying = true;
           clearTimeout(fleetMap._flyUnlockTimer);
-          fleetMap._flyUnlockTimer = setTimeout(function () { _isMapFlying = false; }, 650);
+          fleetMap._flyUnlockTimer = setTimeout(function () { _isMapFlying = false; }, 1050);
           fleetMap.once('moveend', function () {
             _isMapFlying = false;
             clearTimeout(fleetMap._flyUnlockTimer);
           });
           fleetMap.stop();
-          fleetMap.flyTo([lat, lon], 14, { animate: true, duration: 0.45, easeLinearity: 0.25 });
+          fleetMap.flyTo([lat, lon], 14, { animate: true, duration: 0.8, easeLinearity: 0.3 });
           if (fleetFocusPulseMarker) fleetMap.removeLayer(fleetFocusPulseMarker);
           fleetFocusPulseMarker = L.marker([lat, lon], {
             icon: L.divIcon({
