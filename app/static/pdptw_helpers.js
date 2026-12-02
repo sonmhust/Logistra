@@ -240,6 +240,35 @@
     }).map(function (b) { return b.label; });
   }
 
+  function filterRouteForDock(rt, query, startHour, endHour) {
+    if (!rt) return { match: false, vehicleMatch: false, bars: [] };
+    var q = String(query || '').trim().toLowerCase();
+    var allBars = buildGanttBars(rt, startHour, endHour);
+    if (!q) return { match: true, vehicleMatch: true, bars: allBars };
+
+    var vehHay = ((rt.vehicle_id || '') + ' ' + (rt.license_plate || '') + ' ' + (rt.depot_id || '')).toLowerCase();
+    if (vehHay.indexOf(q) !== -1) {
+      return { match: true, vehicleMatch: true, bars: allBars };
+    }
+
+    var matchingOrderIds = {};
+    (rt.stops || []).forEach(function (st) {
+      var oid = String(st.order_id || '');
+      var loc = String(st.location_name || st.location_id || '');
+      if (oid.toLowerCase().indexOf(q) !== -1 || loc.toLowerCase().indexOf(q) !== -1) {
+        matchingOrderIds[oid] = true;
+      }
+    });
+    var filteredBars = allBars.filter(function (b) {
+      return !!matchingOrderIds[b.order_id] || String(b.order_id || '').toLowerCase().indexOf(q) !== -1;
+    });
+    var hasStopMatch = Object.keys(matchingOrderIds).length > 0;
+    if (!hasStopMatch && !filteredBars.length) {
+      return { match: false, vehicleMatch: false, bars: [] };
+    }
+    return { match: true, vehicleMatch: false, bars: filteredBars.length ? filteredBars : allBars };
+  }
+
   return {
     REASON_DESC: REASON_DESC,
     explainReasonCode: explainReasonCode,
@@ -254,6 +283,7 @@
     computeVehiclePeakKg: computeVehiclePeakKg,
     buildCargoSlots: buildCargoSlots,
     buildGanttBars: buildGanttBars,
+    filterRouteForDock: filterRouteForDock,
     packGanttLanes: packGanttLanes,
     findParallelOrders: findParallelOrders
   };

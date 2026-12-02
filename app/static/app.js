@@ -1006,20 +1006,19 @@
     }
 
     if (state.activeDockTab === 'gantt') {
-      var routes = (state.plan.routes || []).filter(function (rt) {
-        return !q || rt.vehicle_id.toLowerCase().indexOf(q) !== -1;
+      var matchedEntries = [];
+      (state.plan.routes || []).forEach(function (rt) {
+        var f = H.filterRouteForDock(rt, q, 6, 22);
+        if (f.match) matchedEntries.push({ rt: rt, bars: f.bars, vehicleMatch: f.vehicleMatch });
       });
       var nowPct = H.timeToGanttPct(state.plan.current_time, 6, 22);
       var frzPct = H.timeToGanttPct(state.plan.freeze_until, 6, 22);
       var hours = ['06:00', '08:00', '10:00', '12:00', '14:00', '16:00', '18:00', '20:00'];
       var truckGanttIco = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;color:#6B7280;" aria-hidden="true"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/></svg>';
-      body.innerHTML = '<div class="gantt-wrap"><div class="gantt-grid" style="width:' + state.ganttZoom + '%;">' +
-        '<div class="gantt-axis"><div class="gantt-axis-veh">Vehicle</div><div class="gantt-hours">' +
-        '<div class="gantt-now-dot" style="left:' + nowPct + '%;"></div>' +
-        hours.map(function (h) { return '<span>' + h + '</span>'; }).join('') +
-        '</div></div>' +
-        routes.map(function (rt) {
-          var rawBars = H.buildGanttBars(rt, 6, 22);
+      var rowsHtml = matchedEntries.length
+        ? matchedEntries.map(function (entry) {
+          var rt = entry.rt;
+          var rawBars = entry.bars;
           var packed = H.packGanttLanes(rawBars);
           var isCollapsed = !!state.collapsedGantt[rt.vehicle_id];
           var lanes = isCollapsed ? 1 : packed.lane_count;
@@ -1051,7 +1050,14 @@
                 '</div>';
             }).join('') +
             '</div></div>';
-        }).join('') + '</div></div>';
+        }).join('')
+        : '<div style="padding:20px;text-align:center;color:var(--text-3);font-size:12.5px;">No vehicles or orders match "' + H.escapeHtml(q) + '".</div>';
+      body.innerHTML = '<div class="gantt-wrap"><div class="gantt-grid" style="width:' + state.ganttZoom + '%;">' +
+        '<div class="gantt-axis"><div class="gantt-axis-veh">Vehicle</div><div class="gantt-hours">' +
+        '<div class="gantt-now-dot" style="left:' + nowPct + '%;"></div>' +
+        hours.map(function (h) { return '<span>' + h + '</span>'; }).join('') +
+        '</div></div>' +
+        rowsHtml + '</div></div>';
 
       var gTip = document.getElementById('gantt-tooltip');
       function showGanttTip(bar, ev) {
@@ -1096,7 +1102,7 @@
 
     if (state.activeDockTab === 'routes') {
       var rts = (state.plan.routes || []).filter(function (rt) {
-        return !q || (rt.vehicle_id + ' ' + (rt.license_plate || '')).toLowerCase().indexOf(q) !== -1;
+        return H.filterRouteForDock(rt, q, 6, 22).match;
       });
       body.innerHTML = '<table class="ct-table"><thead><tr><th>Vehicle</th><th>Plate</th><th>Depot</th><th>Stops</th><th>Orders</th><th>Distance</th><th>Duration</th><th>Peak Load</th><th>Late TW</th><th>Freeze</th><th>Map</th></tr></thead><tbody>' +
         rts.map(function (rt) {
@@ -2041,22 +2047,42 @@
     fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/orders/add', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
     }).then(function (r) { return r.json(); }).then(function (res) {
-      var reasonDesc = res.reason_code ? _formatReasonDetail(res.reason_code) : '';
-      var info, tone;
+      var reasonDesc = res.reason_code ? _formatReasonDetail(res.reason_code) : 'No compatible slot found.';
+      var info, toastMsg, tone;
+      var assignedRt = null, pStop = null, dStop = null;
       if (res.decision === 'ACCEPTED') {
-        info = 'Scheduled · Order ' + res.order_id + ' added to route.';
+        if (res.plan && res.plan.routes) {
+          (res.plan.routes || []).some(function (rt) {
+            var stops = rt.stops || [];
+            var ps = stops.find(function (s) { return s.order_id === res.order_id && s.action === 'PICKUP'; });
+            var ds = stops.find(function (s) { return s.order_id === res.order_id && s.action === 'DELIVERY'; });
+            if (ps || ds) { assignedRt = rt; pStop = ps; dStop = ds; return true; }
+            return false;
+          });
+        }
+        var vehLabel = assignedRt ? assignedRt.vehicle_id : 'fleet route';
+        var pEta = (pStop && pStop.arrival) ? String(pStop.arrival).slice(0, 5) : '--';
+        var dEta = (dStop && dStop.arrival) ? String(dStop.arrival).slice(0, 5) : '--';
+        info = 'Order ' + res.order_id + ' assigned to ' + vehLabel + '\nEst. pickup: ' + pEta + ' · Est. drop: ' + dEta;
+        toastMsg = 'Order ' + res.order_id + ' assigned to ' + vehLabel + ' (Pickup ' + pEta + ', Drop ' + dEta + ').';
         tone = 'ok';
       } else if (res.decision === 'DEFERRED') {
-        info = 'Placed on hold · Order ' + res.order_id + (reasonDesc ? ' (' + reasonDesc + ')' : '');
+        var retryStr = res.next_retry_at ? (' (next retry ' + String(res.next_retry_at).slice(0, 5) + ')') : '';
+        info = 'Order ' + res.order_id + ' deferred' + retryStr + '\nReason: ' + reasonDesc;
+        toastMsg = 'Order ' + res.order_id + ' deferred — ' + reasonDesc;
         tone = 'warn';
       } else {
-        info = 'Could not dispatch ' + res.order_id + (reasonDesc ? ': ' + reasonDesc : '');
+        info = 'Order ' + res.order_id + ' rejected\nReason: ' + reasonDesc;
+        toastMsg = 'Order ' + res.order_id + ' rejected — ' + reasonDesc;
         tone = 'err';
       }
       _setUrgentFeedback(info, tone);
-      showToast(info, res.decision === 'REJECTED');
+      showToast(toastMsg, res.decision === 'REJECTED');
+      if (res.decision === 'ACCEPTED' && assignedRt) {
+        state.selectedVehicleId = assignedRt.vehicle_id;
+        state.selectedOrderId = res.order_id;
+      }
       if (res.plan) applyPlanUpdate(res.plan);
-      if (res.decision === 'ACCEPTED') { state.selectedOrderId = res.order_id; renderTruckStage(); }
     }).catch(function () {
       _setUrgentFeedback('Could not schedule order. Please check your details and try again.', 'err');
       showToast('Could not schedule order. Please try again.', true);
