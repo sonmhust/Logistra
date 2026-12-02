@@ -1814,7 +1814,8 @@
 
   var btnPendingApply = document.getElementById('btn-pending-apply');
   if (btnPendingApply) {
-    btnPendingApply.addEventListener('click', function () {
+    btnPendingApply.addEventListener('click', function (e) {
+      e.stopPropagation();
       if (!state.sessionId || !(state.pendingChanges || []).length) return;
       if (pendingPopover) pendingPopover.classList.remove('open');
       var edits = [], deletes = [], adds = [];
