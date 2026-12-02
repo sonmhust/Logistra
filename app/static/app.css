@@ -449,32 +449,14 @@ html, body {
 .delta-pill.lime, .delta-pill.green { background: #B4F03C; color: #111111; }
 .delta-pill.violet, .delta-pill.purple, .delta-pill.amber { background: #6D28D9; color: #FFFFFF; }
 
-/* Borderless Fixed-Scale Hero Truck + Left Vertical Zoom Pill + Cool Gray Cargo Cells */
+/* Borderless Fixed-Large Hero Truck + Cool Gray Cargo Cells */
 .trailer-diagram {
   position: relative; width: 100%;
-  background: transparent; border: none; border-radius: 0; padding: 10px 12px 14px 48px;
-  overflow: auto;
+  background: transparent; border: none; border-radius: 0; padding: 6px 12px 10px;
+  overflow-x: auto;
 }
-.stage-zoom-pill {
-  position: absolute; left: 4px; top: 50%; transform: translateY(-50%); z-index: 12;
-  display: flex; flex-direction: column; gap: 4px; padding: 5px;
-  background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(17, 17, 17, 0.08); border-radius: 9999px;
-  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
-}
-.stage-zoom-btn {
-  width: 28px; height: 28px; border-radius: 9999px; border: none;
-  background: transparent; display: inline-flex; align-items: center; justify-content: center;
-  cursor: pointer; transition: background 0.12s, opacity 0.12s;
-}
-.stage-zoom-btn:hover:not(:disabled) { background: #F2F4F7; }
-.stage-zoom-btn:disabled { opacity: 0.3; cursor: not-allowed; }
 .truck-stage-inner {
-  position: relative; width: 92%; min-width: 720px; max-width: 1260px; margin: 0 auto;
-  transform: scale(var(--stage-scale, 1));
-  transform-origin: center center;
-  transition: transform 200ms ease;
+  position: relative; width: 100%; min-width: 680px; max-width: 1420px; margin: 0 auto;
 }
 .truck-full-img {
   position: relative; z-index: 1;

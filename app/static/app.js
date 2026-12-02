@@ -701,26 +701,6 @@
     } else { lpDet.style.display = 'none'; }
   }
 
-  // ── Hero Truck Canvas Vertical Zoom Pill (scale 0.9 to 1.3, step 0.1) ───
-  var _stageScale = 1.0;
-  var stageInnerEl = document.getElementById('truck-stage-inner');
-  var stageDiagramEl = document.getElementById('trailer-diagram');
-  var stageZoomPillEl = document.getElementById('stage-zoom-pill');
-  var btnStageZoomIn = document.getElementById('btn-stage-zoom-in');
-  var btnStageZoomOut = document.getElementById('btn-stage-zoom-out');
-  function _setStageScale(nextScale) {
-    _stageScale = Math.max(0.9, Math.min(1.3, Math.round(nextScale * 10) / 10));
-    if (stageInnerEl) stageInnerEl.style.setProperty('--stage-scale', String(_stageScale));
-    if (btnStageZoomIn) btnStageZoomIn.disabled = _stageScale >= 1.3;
-    if (btnStageZoomOut) btnStageZoomOut.disabled = _stageScale <= 0.9;
-  }
-  _setStageScale(1.0);
-  if (btnStageZoomIn) btnStageZoomIn.addEventListener('click', function () { _setStageScale(_stageScale + 0.1); });
-  if (btnStageZoomOut) btnStageZoomOut.addEventListener('click', function () { _setStageScale(_stageScale - 0.1); });
-  [stageZoomPillEl, stageDiagramEl].forEach(function (el) {
-    if (el) el.addEventListener('dblclick', function () { _setStageScale(1.0); });
-  });
-
   // ── Horizontal Vehicle Selector Strip ───────────────────────────────────
   function renderVehicleStrip() {
     var strip = document.getElementById('vehicle-strip');
