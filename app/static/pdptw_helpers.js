@@ -9,12 +9,16 @@
   'use strict';
 
   var REASON_DESC = {
-    'CAPACITY_EXCEEDED': 'Vượt tải trọng / thể tích / pallet của mọi xe tương thích.',
-    'TIME_WINDOW_INFEASIBLE': 'Không kịp khung giờ nhận hoặc giao hàng (Time Window).',
-    'INFEASIBLE_TIME_WINDOW': 'Khung giờ nhận và giao tự mâu thuẫn.',
-    'NO_COMPATIBLE_VEHICLE': 'Không có xe nào đáp ứng tính năng yêu cầu.',
-    'UNREACHABLE_PAIR': 'Điểm lấy và giao không thông tuyến trên đồ thị đường.',
-    'UNPROFITABLE_VS_PENALTY': 'Chi phí chèn cao hơn mức phạt không phục vụ.'
+    'CAPACITY_EXCEEDED': 'Exceeds weight, volume, or pallet capacity on all compatible trucks.',
+    'TIME_WINDOW_INFEASIBLE': 'Cannot reach pickup or delivery within the requested time window.',
+    'INFEASIBLE_TIME_WINDOW': 'Pickup and delivery time windows overlap or conflict.',
+    'NO_COMPATIBLE_VEHICLE': 'No available truck matches the required equipment features.',
+    'UNREACHABLE_PAIR': 'No drivable road connection found between pickup and delivery.',
+    'UNPROFITABLE_VS_PENALTY': 'Dispatch cost exceeds the service threshold for this time slot.',
+    'STANDARD_DEFERRED_TO_NEXT_DAY': 'Placed in queue while prioritizing active routes.',
+    'MARGINAL_COST_EXCEEDS_EXPRESS_FEE': 'Additional route cost exceeds the express dispatch limit.',
+    'GEOCODING_REJECTED': 'Pickup or delivery address could not be matched on the map.',
+    'ADDRESS_VERIFY_FAILED': 'Address needs verification before dispatch.'
   };
 
   function explainReasonCode(code, fallbackDetail) {

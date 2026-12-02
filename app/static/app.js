@@ -15,6 +15,71 @@
     t._timer = setTimeout(function () { t.classList.remove('show'); }, 5200);
   }
 
+  var _VERIFY_TIER_LABELS = {
+    EXACT_PROVIDED: 'exact coordinates',
+    DRIVER_CONFIRMED: 'driver-verified spot',
+    EXACT_POI_ADDRESS: 'exact address',
+    T3_PLACES_FTS: 'matched landmark',
+    INTERPOLATED_RANGE: 'street estimate',
+    STREET_MIDPOINT: 'street match'
+  };
+
+  var _VERIFY_REJECT_LABELS = {
+    ZIP_CENTROID_REJECTED: 'include a street name or landmark (ZIP code alone is too broad)',
+    ADDRESS_NOT_FOUND_NO_ZIP_FALLBACK: 'address not found on the Washington service map',
+    OUT_OF_WASHINGTON_SERVICE_AREA: 'outside the Washington State delivery area',
+    GEOCODER_DB_UNAVAILABLE: 'address service temporarily unavailable'
+  };
+
+  var _REASON_BADGE_LABELS = {
+    CAPACITY_EXCEEDED: 'Capacity Full',
+    TIME_WINDOW_INFEASIBLE: 'Time Window',
+    INFEASIBLE_TIME_WINDOW: 'Window Conflict',
+    NO_COMPATIBLE_VEHICLE: 'No Truck Match',
+    UNREACHABLE_PAIR: 'No Route Path',
+    UNPROFITABLE_VS_PENALTY: 'Cost Threshold',
+    STANDARD_DEFERRED_TO_NEXT_DAY: 'Queued',
+    MARGINAL_COST_EXCEEDS_EXPRESS_FEE: 'High Cost',
+    GEOCODING_REJECTED: 'Address Issue',
+    ADDRESS_VERIFY_FAILED: 'Address Issue'
+  };
+
+  function _formatVerifySide(label, vr) {
+    if (!vr) return '';
+    var resolved = vr.resolved || {};
+    if (vr.verified) {
+      var tier = _VERIFY_TIER_LABELS[resolved.tier] || 'confirmed';
+      return label + ' verified (' + tier + ')';
+    }
+    var rawReason = String(resolved.reject_reason || '');
+    var reasonText = _VERIFY_REJECT_LABELS[rawReason];
+    if (!reasonText && rawReason.indexOf('PROVIDED_COORDS_') === 0) {
+      reasonText = 'coordinates could not be matched to a road';
+    }
+    return label + ' needs attention: ' + (reasonText || 'could not verify this address');
+  }
+
+  function _formatReasonBadge(code) {
+    if (!code) return 'Pending';
+    return _REASON_BADGE_LABELS[code] || H.formatFeatureLabel(code);
+  }
+
+  function _formatReasonDetail(code, rawDetail) {
+    var explained = H.explainReasonCode(code);
+    if (explained && explained !== code) return explained;
+    return rawDetail || _formatReasonBadge(code);
+  }
+
+  function _setUrgentFeedback(text, tone) {
+    var el = document.getElementById('add-order-feedback');
+    if (!el) return;
+    el.textContent = text;
+    el.classList.remove('is-ok', 'is-warn', 'is-err');
+    if (tone === 'ok') el.classList.add('is-ok');
+    else if (tone === 'warn') el.classList.add('is-warn');
+    else if (tone === 'err') el.classList.add('is-err');
+  }
+
   function createOsmLightLayer() {
     var tl = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; OpenStreetMap',
@@ -125,7 +190,7 @@
     document.getElementById('orders-xlsx-file').click();
   });
   document.getElementById('btn-export-backlog').addEventListener('click', function () {
-    if (!state.sessionId) { showToast('No active session to export.', true); return; }
+    if (!state.sessionId) { showToast('Run planning first before exporting Next-Day Backlog.', true); return; }
     closeAllMenus();
     if (typeof switchDockTab === 'function') switchDockTab('backlog');
     window.location.href = API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/backlog/export-xlsx';
@@ -331,11 +396,12 @@
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (d.detail) throw new Error(d.detail);
-        if (d.ok === false && d.issues && d.issues.length) throw new Error(d.issues[0].message || 'Invalid XLSX');
-        showToast('Loaded ' + (d.count || 0) + ' vehicle types.');
+        if (d.ok === false && d.issues && d.issues.length) throw new Error(d.issues[0].message || 'Invalid workbook format');
+        var cnt = d.count || 0;
+        showToast('Loaded ' + cnt + ' vehicle ' + (cnt === 1 ? 'type.' : 'types.'));
         loadFleetCatalog(document.getElementById('fleet-search-q').value.trim());
       })
-      .catch(function (err) { showToast('Import failed: ' + err.message, true); });
+      .catch(function (err) { showToast('Could not import file: ' + err.message, true); });
   }
 
   document.getElementById('fleet-xlsx-file').addEventListener('change', function () {
@@ -348,7 +414,7 @@
     var f = this.files[0];
     document.getElementById('orders-file-name').textContent = f ? f.name : 'Select Orders .xlsx';
     updateImportBadge();
-    if (f) showToast('Selected orders file: ' + f.name);
+    if (f) showToast('Ready to plan orders from ' + f.name + '.');
   });
 
   // ── Vehicle Specification Modal ((i) Button) ────────────────────────────
@@ -568,7 +634,7 @@
     hidePlanningOverlay();
     var btn = document.getElementById('btn-run-plan');
     if (btn) { btn.disabled = false; _setBtnLabel(btn, 'Run Planning'); }
-    showToast('Planning cancelled.');
+    showToast('Planning stopped.');
   });
 
   function setRouteSidebarOpen(open) {
@@ -614,9 +680,9 @@
   // ── Planning Execution ──────────────────────────────────────────────────
   document.getElementById('btn-run-plan').addEventListener('click', function () {
     var f = document.getElementById('orders-xlsx-file').files[0];
-    if (!f) { showToast('Please select an Orders List (.xlsx) file first.', true); return; }
+    if (!f) { showToast('Please import an Orders List (.xlsx) before running planning.', true); return; }
     if (!state.catalogTypes || state.catalogTypes.length === 0) {
-      showToast('No trucks in Fleet Catalog. Please Import Trucks (.xlsx) first.', true);
+      showToast('No trucks available yet. Please import Vehicle Types (.xlsx) first.', true);
       return;
     }
     var btn = this;
@@ -664,13 +730,15 @@
             if (el) el.disabled = false;
           });
           applyPlanUpdate(data);
-          showToast('Planned ' + data.summary.served_orders + '/' + data.summary.total_orders + ' orders in ' + data.solve_ms + ' ms.');
+          var msVal = data.solve_ms || 0;
+          var timeLabel = msVal >= 1000 ? (msVal / 1000).toFixed(1) + 's' : (msVal + ' ms');
+          showToast('Scheduled ' + data.summary.served_orders + ' of ' + data.summary.total_orders + ' orders in ' + timeLabel + '.');
         });
       })
       .catch(function (err) {
         if (_planCancelled || (err && err.name === 'AbortError')) return;
         hidePlanningOverlay();
-        showToast('Planning error: ' + err.message, true);
+        showToast('Could not complete planning: ' + err.message, true);
       })
       .finally(function () {
         _planAbortController = null;
@@ -723,9 +791,9 @@
 
   /** Render monochrome PICK/DROP icon + sequence cell shared across drawer and View Map. */
   function _stopTypeCellHtml(isPick, seq, isFrozen) {
-    var actionLabel = isPick ? 'PICK' : 'DROP';
+    var actionLabel = isPick ? 'Pickup' : 'Delivery';
     var iconSrc = isPick ? '/archive-arrow-up.png?v=1' : '/archive-arrow-down.png?v=1';
-    var tip = seq + ' • ' + actionLabel + (isFrozen ? ' (Frozen)' : '');
+    var tip = 'Stop #' + seq + ' · ' + actionLabel + (isFrozen ? ' (Locked)' : '');
     return {
       tip: tip,
       html: '<span class="lp-type-cell" title="' + H.escapeHtml(tip) + '">' +
@@ -765,7 +833,7 @@
         return '<div class="cargo-slot' + selCls + '" data-oid="' + H.escapeHtml(sl.order_id) + '">' +
           '<div class="slot-top tabular"><span>' + H.escapeHtml(sl.order_id) + '</span><span>' + sl.est_weight_kg + ' kg</span></div>' +
           '<div class="slot-sub">' + H.escapeHtml(sl.pickup_label) + ' &rarr; ' + H.escapeHtml(sl.delivery_label) + '</div>' +
-          '<div class="slot-sub tabular">' + H.escapeHtml(sl.arrival.slice(0, 5)) + ' &rarr; ' + H.escapeHtml(sl.delivery_arrival.slice(0, 5)) + (sl.frozen ? ' · LOCKED' : '') + '</div>' +
+          '<div class="slot-sub tabular">' + H.escapeHtml(sl.arrival.slice(0, 5)) + ' &rarr; ' + H.escapeHtml(sl.delivery_arrival.slice(0, 5)) + (sl.frozen ? ' · Locked' : '') + '</div>' +
           '</div>';
       }).join('');
       trailer.querySelectorAll('.cargo-slot').forEach(function (el) {
@@ -778,7 +846,7 @@
     }
 
     document.getElementById('lp-title').textContent = 'Load Planning (' + rt.vehicle_id + ')';
-    document.getElementById('lp-sub').textContent = '30m Freeze until ' + (state.plan.freeze_until || '--');
+    document.getElementById('lp-sub').textContent = 'Stops locked until ' + (state.plan.freeze_until || '--');
     var stops = rt.stops || [];
     var colHead = document.getElementById('lp-col-head');
     if (colHead) colHead.style.display = stops.length ? '' : 'none';
@@ -1021,10 +1089,10 @@
           var ttl = d.ttl_remaining !== undefined ? d.ttl_remaining : 5;
           var maxTtl = d.max_ttl || 5;
           var ttlBadge = d.critical_sla
-            ? '<span class="badge badge-err tabular">' + ttl + '/' + maxTtl + ' CRITICAL_SLA</span>'
+            ? '<span class="badge badge-err tabular">' + ttl + '/' + maxTtl + ' Priority SLA</span>'
             : '<span class="badge badge-neutral tabular">' + ttl + '/' + maxTtl + '</span>';
-          return '<tr><td class="tabular"><b>' + H.escapeHtml(d.order_id) + '</b></td><td>' + ttlBadge + '</td><td><span class="badge badge-warn">' + H.escapeHtml(d.reason_code) + '</span></td>' +
-            '<td>' + H.escapeHtml(d.detail || d.reason_code) + '</td><td class="tabular">' + (d.retry_count || 0) + '</td><td class="tabular">' + H.escapeHtml(d.next_retry_at || '--') + '</td></tr>';
+          return '<tr><td class="tabular"><b>' + H.escapeHtml(d.order_id) + '</b></td><td>' + ttlBadge + '</td><td><span class="badge badge-warn">' + H.escapeHtml(_formatReasonBadge(d.reason_code)) + '</span></td>' +
+            '<td>' + H.escapeHtml(_formatReasonDetail(d.reason_code, d.detail)) + '</td><td class="tabular">' + (d.retry_count || 0) + '</td><td class="tabular">' + H.escapeHtml(d.next_retry_at || '--') + '</td></tr>';
         }).join('') + '</tbody></table>';
     } else if (state.activeDockTab === 'backlog') {
       var bl = (state.plan.next_day_backlog || []).filter(function (b) { return !q || (b.order_id || '').toLowerCase().indexOf(q) !== -1; });
@@ -1034,16 +1102,16 @@
           var ttl = b.ttl_remaining !== undefined ? b.ttl_remaining : 5;
           var carry = b.carryover_days || 1;
           var ord = b.order || b;
-          return '<tr><td class="tabular"><b>' + H.escapeHtml(b.order_id) + '</b></td><td class="tabular"><span class="badge ' + (ttl <= 1 ? 'badge-err' : 'badge-warn') + '">TTL ' + ttl + ' · +' + carry + 'd</span></td><td><span class="badge badge-warn">' + H.escapeHtml(b.reason_code || '') + '</span></td>' +
+          return '<tr><td class="tabular"><b>' + H.escapeHtml(b.order_id) + '</b></td><td class="tabular"><span class="badge ' + (ttl <= 1 ? 'badge-err' : 'badge-warn') + '">TTL ' + ttl + ' · +' + carry + 'd</span></td><td><span class="badge badge-warn">' + H.escapeHtml(_formatReasonBadge(b.reason_code)) + '</span></td>' +
             '<td class="tabular">' + H.escapeHtml(ord.pickup_location_id || b.pickup_id || '') + ' &rarr; ' + H.escapeHtml(ord.delivery_location_id || b.delivery_id || '') + '</td><td class="tabular">' + (ord.weight_kg || 0) + ' kg</td></tr>';
         }).join('') + '</tbody></table>';
     } else {
       var rej = (state.plan.unassigned || []).filter(function (r) { return !q || r.order_id.toLowerCase().indexOf(q) !== -1; });
       if (!rej.length) { body.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text-3);">No rejected orders.</div>'; return; }
-      body.innerHTML = '<table class="ct-table"><thead><tr><th>Order ID</th><th>Reason Code</th><th>Details</th></tr></thead><tbody>' +
+      body.innerHTML = '<table class="ct-table"><thead><tr><th>Order ID</th><th>Reason</th><th>Details</th></tr></thead><tbody>' +
         rej.map(function (r) {
-          return '<tr><td class="tabular"><b>' + H.escapeHtml(r.order_id) + '</b></td><td><span class="badge badge-err">' + H.escapeHtml(r.reason_code) + '</span></td>' +
-            '<td>' + H.escapeHtml(r.detail || r.reason_code) + '</td></tr>';
+          return '<tr><td class="tabular"><b>' + H.escapeHtml(r.order_id) + '</b></td><td><span class="badge badge-err">' + H.escapeHtml(_formatReasonBadge(r.reason_code)) + '</span></td>' +
+            '<td>' + H.escapeHtml(_formatReasonDetail(r.reason_code, r.detail)) + '</td></tr>';
         }).join('') + '</tbody></table>';
     }
   }
@@ -1096,8 +1164,17 @@
 
     var rt = (state.plan.routes || []).find(function (r) { return r.vehicle_id === vehicleId; });
     document.getElementById('map-modal-title').textContent = (state.mapMode === 'all' ? 'All Fleet Live Map · Focus: ' : 'Vehicle Route: ') + vehicleId;
-    var impTxt = (rt && rt.impact && rt.impact.status !== 'UNAFFECTED') ? (' · ' + rt.impact.status + ' (' + rt.impact.drift_min + 'm)') : '';
-    document.getElementById('map-modal-sub').textContent = rt ? (rt.total_dist_km.toFixed(1) + ' km · ' + rt.total_time_min.toFixed(0) + ' min · Freeze ' + rt.frozen_prefix_len + ' stops' + impTxt) : '--';
+    var impTxt = '';
+    if (rt && rt.impact && rt.impact.status !== 'UNAFFECTED') {
+      var driftR = Math.round(rt.impact.drift_min || 0);
+      impTxt = rt.impact.status === 'IMPACTED'
+        ? (' · Delayed +' + driftR + ' min')
+        : (' · ' + H.formatFeatureLabel(rt.impact.status) + (driftR ? ' (' + driftR + ' min)' : ''));
+    }
+    var lockCnt = rt ? (rt.frozen_prefix_len || 0) : 0;
+    document.getElementById('map-modal-sub').textContent = rt
+      ? (rt.total_dist_km.toFixed(1) + ' km · ' + rt.total_time_min.toFixed(0) + ' min · ' + lockCnt + ' locked ' + (lockCnt === 1 ? 'stop' : 'stops') + impTxt)
+      : '--';
 
     _connectVehicleSse(state.sessionId, vehicleId);
 
@@ -1268,7 +1345,9 @@
   }
 
   function _makeStopPopupHtml(wp, isDone, isServing) {
-    return '<b>#' + wp.seq + ' ' + wp.action + (isDone ? ' (DONE)' : (isServing ? ' (ACTIVE)' : '')) + '</b><br>' +
+    var actText = wp.action === 'PICKUP' ? 'Pickup' : (wp.action === 'DELIVERY' ? 'Delivery' : H.formatFeatureLabel(wp.action || 'Stop'));
+    var statusText = isDone ? ' · Completed' : (isServing ? ' · In Progress' : '');
+    return '<b>Stop #' + wp.seq + ' · ' + actText + statusText + '</b><br>' +
       H.escapeHtml(wp.order_id || wp.location_id) +
       (wp.label ? '<br><span style="color:#64748B;font-size:11px;">' + H.escapeHtml(wp.label) + '</span>' : '') +
       '<br>ETA: ' + (wp.arrival || '--') + (wp.departure && wp.departure !== wp.arrival ? ' &rarr; ' + wp.departure : '');
@@ -1579,15 +1658,32 @@
   document.getElementById('btn-verify-addr').addEventListener('click', function () {
     var p = document.getElementById('ao-pickup').value.trim();
     var d = document.getElementById('ao-delivery').value.trim();
-    if (!p && !d) return;
+    if (!p && !d) {
+      _setUrgentFeedback('Enter a pickup or delivery address to verify.', 'warn');
+      return;
+    }
+    _setUrgentFeedback('Checking address details\u2026', 'neutral');
     Promise.all([
       p ? fetch(API_BASE + '/vrp/locations/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ raw_address: p }) }).then(function (r) { return r.json(); }) : Promise.resolve(null),
       d ? fetch(API_BASE + '/vrp/locations/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ raw_address: d }) }).then(function (r) { return r.json(); }) : Promise.resolve(null)
     ]).then(function (res) {
       var msg = [];
-      if (res[0]) msg.push('Pickup: ' + (res[0].verified ? 'VALID (' + res[0].resolved.tier + ')' : 'REJECTED (' + (res[0].resolved.reject_reason || 'INVALID') + ')'));
-      if (res[1]) msg.push('Delivery: ' + (res[1].verified ? 'VALID (' + res[1].resolved.tier + ')' : 'REJECTED (' + (res[1].resolved.reject_reason || 'INVALID') + ')'));
-      document.getElementById('add-order-feedback').textContent = msg.join(' | ');
+      var allOk = true;
+      var anyOk = false;
+      if (res[0]) {
+        msg.push(_formatVerifySide('Pickup', res[0]));
+        if (res[0].verified) anyOk = true;
+        else allOk = false;
+      }
+      if (res[1]) {
+        msg.push(_formatVerifySide('Delivery', res[1]));
+        if (res[1].verified) anyOk = true;
+        else allOk = false;
+      }
+      var tone = allOk ? 'ok' : (anyOk ? 'warn' : 'err');
+      _setUrgentFeedback(msg.join(' · '), tone);
+    }).catch(function () {
+      _setUrgentFeedback('Unable to check addresses right now. Please try again.', 'err');
     });
   });
 
@@ -1595,6 +1691,10 @@
     if (!state.sessionId) return;
     var pVal = document.getElementById('ao-pickup').value.trim();
     var dVal = document.getElementById('ao-delivery').value.trim();
+    if (!pVal || !dVal) {
+      _setUrgentFeedback('Please enter both a pickup and delivery location.', 'warn');
+      return;
+    }
     var featRaw = document.getElementById('ao-features').value.trim();
     var reqFeats = featRaw ? featRaw.split(',').map(function (x) { return x.trim(); }).filter(Boolean) : [];
     var payload = {
@@ -1612,12 +1712,26 @@
     fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/orders/add', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
     }).then(function (r) { return r.json(); }).then(function (res) {
-      var info = (res.decision || 'OK') + ' · ' + res.order_id + (res.reason_code ? ' (' + res.reason_code + ')' : '');
-      document.getElementById('add-order-feedback').textContent = info;
+      var reasonDesc = res.reason_code ? _formatReasonDetail(res.reason_code) : '';
+      var info, tone;
+      if (res.decision === 'ACCEPTED') {
+        info = 'Scheduled · Order ' + res.order_id + ' added to route.';
+        tone = 'ok';
+      } else if (res.decision === 'DEFERRED') {
+        info = 'Placed on hold · Order ' + res.order_id + (reasonDesc ? ' (' + reasonDesc + ')' : '');
+        tone = 'warn';
+      } else {
+        info = 'Could not dispatch ' + res.order_id + (reasonDesc ? ': ' + reasonDesc : '');
+        tone = 'err';
+      }
+      _setUrgentFeedback(info, tone);
       showToast(info, res.decision === 'REJECTED');
       if (res.plan) applyPlanUpdate(res.plan);
       if (res.decision === 'ACCEPTED') { state.selectedOrderId = res.order_id; renderTruckStage(); }
-    }).catch(function () { showToast('Insert order failed.', true); });
+    }).catch(function () {
+      _setUrgentFeedback('Could not schedule order. Please check your details and try again.', 'err');
+      showToast('Could not schedule order. Please try again.', true);
+    });
   });
 
   document.getElementById('btn-retry-deferred').addEventListener('click', function () {
@@ -1626,7 +1740,9 @@
     fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/deferred/retry-due?current_time=' + encodeURIComponent(ct), { method: 'POST' })
       .then(function (r) { return r.json(); })
       .then(function (res) {
-        showToast('Retried ' + (res.retried_count || 0) + ' orders: accepted ' + ((res.accepted_ids || []).length) + '.');
+        var retried = res.retried_count || 0;
+        var accepted = (res.accepted_ids || []).length;
+        showToast(retried === 0 ? 'No deferred orders are ready to retry yet.' : ('Checked ' + retried + ' waiting ' + (retried === 1 ? 'order' : 'orders') + ': ' + accepted + ' scheduled.'));
         if (res.plan) applyPlanUpdate(res.plan);
       });
   });
@@ -1637,7 +1753,7 @@
     fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/reoptimize?current_time=' + encodeURIComponent(ct), { method: 'POST' })
       .then(function (r) { return r.json(); })
       .then(function (res) {
-        showToast('Re-optimized (30m Freeze preserved until ' + (res.freeze_until || '--') + ').');
+        showToast('Routes rebalanced — stops locked until ' + (res.freeze_until || '--') + '.');
         if (res && res.routes) applyPlanUpdate(res);
       });
   });
@@ -1645,7 +1761,10 @@
   var modalEod = document.getElementById('modal-eod');
   document.getElementById('btn-end-of-day').addEventListener('click', function () {
     if (!state.sessionId || !state.plan) return;
-    document.getElementById('eod-summary-text').textContent = 'Session ' + state.sessionId + ' · ' + (state.plan.deferred_queue || []).length + ' DEFERRED orders will be moved to Next-Day Backlog.';
+    var defCnt = (state.plan.deferred_queue || []).length;
+    document.getElementById('eod-summary-text').textContent = defCnt === 0
+      ? 'No deferred orders pending — all active routes will close cleanly.'
+      : (defCnt === 1 ? '1 deferred order will move to Next-Day Backlog.' : (defCnt + ' deferred orders will move to Next-Day Backlog.'));
     modalEod.classList.add('open');
   });
   document.getElementById('btn-close-eod').addEventListener('click', function () { modalEod.classList.remove('open'); });
@@ -1656,7 +1775,8 @@
       .then(function (r) { return r.json(); })
       .then(function (res) {
         modalEod.classList.remove('open');
-        showToast('End of Day complete: moved ' + (res.moved_to_next_day || 0) + ' orders to Next-Day Backlog.');
+        var moved = res.moved_to_next_day || 0;
+        showToast(moved === 0 ? 'End of Day complete. No deferred orders needed carryover.' : ('End of Day complete — moved ' + moved + (moved === 1 ? ' order' : ' orders') + ' to Next-Day Backlog.'));
         if (res.plan) applyPlanUpdate(res.plan);
       });
   });
@@ -1668,12 +1788,12 @@
     fetch(API_BASE + '/health').then(function (r) { return r.json(); }).then(function (d) {
       if (!brandEl) return;
       if (d.cch_loaded && d.snap_loaded) {
-        brandEl.title = 'Logistra · CCH OK · Snap OK · DB OK · v' + (d.metric_version || 1);
+        brandEl.title = 'Logistra · Road network & dispatch engine ready';
       } else {
-        brandEl.title = 'Logistra · Loading CCH data...';
+        brandEl.title = 'Logistra · Warming up road network...';
       }
     }).catch(function () {
-      if (brandEl) brandEl.title = 'Logistra · API disconnected';
+      if (brandEl) brandEl.title = 'Logistra · Unable to reach dispatch server';
     });
   }
   // ── Phase 6.1-D: Unified Simulation (All-Fleet Map + 4-Wave Weather Scenario) ─
@@ -1683,10 +1803,10 @@
   var _simFiredWaves = {};
 
   var SIM_WEATHER_WAVES = [
-    { mins: 8 * 60, hhmm: '08:00', wave: 'light', label: 'Wave 1 — Light Drizzle (minor)' },
-    { mins: 8 * 60 + 30, hhmm: '08:30', wave: 'storm', label: 'Wave 2 — Heavy Storm (major)' },
-    { mins: 9 * 60 + 15, hhmm: '09:15', wave: 'minor_shift', label: 'Wave 3 — Minor Shift (minor)' },
-    { mins: 10 * 60, hhmm: '10:00', wave: 'clear', label: 'Wave 4 — Clear Sky (restore)' }
+    { mins: 8 * 60, hhmm: '08:00', wave: 'light', label: 'Wave 1: Light Drizzle (minor delay)' },
+    { mins: 8 * 60 + 30, hhmm: '08:30', wave: 'storm', label: 'Wave 2: Heavy Storm (major impact)' },
+    { mins: 9 * 60 + 15, hhmm: '09:15', wave: 'minor_shift', label: 'Wave 3: Moderate Traffic Shift' },
+    { mins: 10 * 60, hhmm: '10:00', wave: 'clear', label: 'Wave 4: Clear Sky (normal traffic restored)' }
   ];
 
   function formatMinToHHMMSS(mins) {
@@ -1719,7 +1839,7 @@
     if (mins > 20 * 60) {
       clearInterval(_simTimer); _simTimer = null;
       _setBtnLabel(document.getElementById('btn-sim-toggle'), '\u25B6 Sim');
-      showToast('Simulation reached 20:00 shift end.');
+      showToast('Simulation complete (reached 20:00 shift end).');
       return Promise.resolve();
     }
     var hhmm = formatMinToHHMMSS(mins).slice(0, 5);
@@ -1767,14 +1887,14 @@
           if (res && res.plan) _applySimPlanPreservingClock(res.plan, reqSid);
           if (res && res.metric_sync) {
             var ms = res.metric_sync;
-            showToast(dueWave.label + ': ETA drift ' + ms.max_eta_drift_min + 'm' + (res.reoptimized ? ' -> Re-optimized (30m freeze)!' : ' -> Skipped re-opt'));
+            showToast(dueWave.label + ' — max delay ' + Math.round(ms.max_eta_drift_min || 0) + ' min' + (res.reoptimized ? ' · Routes rebalanced' : ' · Current routes kept'));
           }
           if (mapModal.classList.contains('open') && state.selectedVehicleId) {
             return openMapPopup(state.selectedVehicleId, true).then(function () { return res; });
           }
           return res;
         })
-        .catch(function () { showToast(dueWave.label + ' failed.', true); })
+        .catch(function () { showToast(dueWave.label + ' update failed.', true); })
         .finally(function () { _simNetworkBusy = false; });
     }
 
@@ -1818,7 +1938,7 @@
       state.mapMode = 'all';
       var focusVid = state.selectedVehicleId || ((state.plan.routes && state.plan.routes[0]) ? state.plan.routes[0].vehicle_id : null);
       if (focusVid) openMapPopup(focusVid, false);
-      showToast('Simulation started (All Fleet · 4 Weather Waves: 08:00, 08:30, 09:15, 10:00)');
+      showToast('Live simulation started across the fleet (weather waves at 08:00, 08:30, 09:15, 10:00).');
       stepRollingTick(false);
       _simTimer = setInterval(function () { stepRollingTick(false); }, 400);
     }

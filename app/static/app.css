@@ -1032,7 +1032,10 @@ table.ct-table tr.clickable:hover { background: var(--bg-hover); }
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   border-top: 1px solid #F1F5F9; padding-top: 16px;
 }
-.urgent-feedback-line { font-size: 12px; color: #6B7280; min-width: 0; flex: 1; }
+.urgent-feedback-line { font-size: 12px; color: #6B7280; min-width: 0; flex: 1; line-height: 1.4; }
+.urgent-feedback-line.is-ok { color: #166534; font-weight: 500; }
+.urgent-feedback-line.is-warn { color: #B45309; font-weight: 500; }
+.urgent-feedback-line.is-err { color: #DC2626; font-weight: 500; }
 .urgent-foot-actions { display: flex; align-items: center; gap: 8px; }
 .urgent-btn-ghost {
   background: transparent; border: none; border-radius: 9999px;
