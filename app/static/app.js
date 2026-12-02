@@ -630,6 +630,8 @@
     hidePlanningOverlay();
     var btn = document.getElementById('btn-run-plan');
     if (btn) { btn.disabled = false; _setBtnLabel(btn, 'Run Planning'); }
+    var btnApply = document.getElementById('btn-pending-apply');
+    if (btnApply) { btnApply.disabled = false; btnApply.textContent = 'Apply & Re-plan'; }
     showToast('Planning stopped.');
   });
 
@@ -1814,6 +1816,7 @@
   if (btnPendingApply) {
     btnPendingApply.addEventListener('click', function () {
       if (!state.sessionId || !(state.pendingChanges || []).length) return;
+      if (pendingPopover) pendingPopover.classList.remove('open');
       var edits = [], deletes = [], adds = [];
       state.pendingChanges.forEach(function (c) {
         if (c.type === 'delete') deletes.push(c.order_id);
@@ -1824,7 +1827,15 @@
       var btn = btnPendingApply;
       btn.disabled = true;
       btn.textContent = 'Re-planning\u2026';
-      fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/orders/batch-update', {
+
+      if (_planAbortController) {
+        try { _planAbortController.abort(); } catch (e) {}
+      }
+      _planCancelled = false;
+      _planAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      showPlanningOverlay(15000);
+
+      var fetchOpts = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1835,25 +1846,35 @@
           current_time: ct,
           time_limit_s: 15.0
         })
-      })
-        .then(function (r) { return r.json(); })
+      };
+      if (_planAbortController) fetchOpts.signal = _planAbortController.signal;
+
+      fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/orders/batch-update', fetchOpts)
+        .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.detail || 'Batch update failed'); return j; }); })
         .then(function (res) {
+          if (_planCancelled) return;
           if (!res || !res.ok) throw new Error((res && res.detail) || 'Batch update failed');
-          state.pendingChanges = [];
-          renderPendingTray();
-          if (res.plan) applyPlanUpdate(res.plan);
-          var ap = res.applied || {};
-          var totalApplied = (ap.edits || []).length + (ap.deletes || []).length + (ap.adds || []).length;
-          var lockedCnt = (res.skipped_locked || []).length;
-          var sec = res.solve_ms ? (res.solve_ms / 1000).toFixed(1) + 's' : 'done';
-          var msg = 'Applied ' + totalApplied + (totalApplied === 1 ? ' change' : ' changes') + ' & re-planned in ' + sec + '.';
-          if (lockedCnt > 0) msg += ' (' + lockedCnt + ' locked by 30m freeze — use Pre-shift Full to override.)';
-          showToast(msg, (res.errors || []).length > 0);
+          completePlanningOverlay(function () {
+            if (_planCancelled) return;
+            state.pendingChanges = [];
+            renderPendingTray();
+            if (res.plan) applyPlanUpdate(res.plan);
+            var ap = res.applied || {};
+            var totalApplied = (ap.edits || []).length + (ap.deletes || []).length + (ap.adds || []).length;
+            var lockedCnt = (res.skipped_locked || []).length;
+            var sec = res.solve_ms ? (res.solve_ms / 1000).toFixed(1) + 's' : 'done';
+            var msg = 'Applied ' + totalApplied + (totalApplied === 1 ? ' change' : ' changes') + ' & re-planned in ' + sec + '.';
+            if (lockedCnt > 0) msg += ' (' + lockedCnt + ' locked by 30m freeze — use Pre-shift Full to override.)';
+            showToast(msg, (res.errors || []).length > 0);
+          });
         })
         .catch(function (err) {
+          if (_planCancelled || (err && err.name === 'AbortError')) return;
+          hidePlanningOverlay();
           showToast('Could not apply changes: ' + (err && err.message ? err.message : 'error'), true);
         })
         .finally(function () {
+          _planAbortController = null;
           btn.disabled = false;
           btn.textContent = 'Apply & Re-plan';
         });
@@ -2054,15 +2075,45 @@
       });
   });
 
+  function _runManualReoptimize(url, estMs, doneMsgFn) {
+    if (!state.sessionId) return;
+    if (_planAbortController) {
+      try { _planAbortController.abort(); } catch (e) {}
+    }
+    _planCancelled = false;
+    _planAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    showPlanningOverlay(estMs);
+    var fetchOpts = { method: 'POST' };
+    if (_planAbortController) fetchOpts.signal = _planAbortController.signal;
+
+    fetch(url, fetchOpts)
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.detail || 'Re-optimize failed'); return j; }); })
+      .then(function (res) {
+        if (_planCancelled) return;
+        completePlanningOverlay(function () {
+          if (_planCancelled) return;
+          if (res && res.routes) applyPlanUpdate(res);
+          showToast(doneMsgFn(res));
+        });
+      })
+      .catch(function (err) {
+        if (_planCancelled || (err && err.name === 'AbortError')) return;
+        hidePlanningOverlay();
+        showToast('Could not re-plan: ' + (err && err.message ? err.message : 'error'), true);
+      })
+      .finally(function () {
+        _planAbortController = null;
+      });
+  }
+
   document.getElementById('btn-reoptimize').addEventListener('click', function () {
     if (!state.sessionId) return;
     var ct = document.getElementById('inp-current-time').value.trim() || '07:00';
-    fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/reoptimize?mode=live_freeze&current_time=' + encodeURIComponent(ct), { method: 'POST' })
-      .then(function (r) { return r.json(); })
-      .then(function (res) {
-        showToast('Routes rebalanced — stops locked until ' + (res.freeze_until || '--') + '.');
-        if (res && res.routes) applyPlanUpdate(res);
-      });
+    _runManualReoptimize(
+      API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/reoptimize?mode=live_freeze&current_time=' + encodeURIComponent(ct),
+      5000,
+      function (res) { return 'Routes rebalanced — stops locked until ' + ((res && res.freeze_until) || '--') + '.'; }
+    );
   });
 
   var btnReoptFull = document.getElementById('btn-reoptimize-preshift');
@@ -2070,13 +2121,11 @@
     btnReoptFull.addEventListener('click', function () {
       if (!state.sessionId) return;
       var ct = document.getElementById('inp-current-time').value.trim() || '07:00';
-      showToast('Running full pre-shift re-plan\u2026');
-      fetch(API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/reoptimize?mode=pre_shift&time_limit_s=15&alns_max_iterations=900&current_time=' + encodeURIComponent(ct), { method: 'POST' })
-        .then(function (r) { return r.json(); })
-        .then(function (res) {
-          showToast('Full pre-shift re-plan complete.');
-          if (res && res.routes) applyPlanUpdate(res);
-        });
+      _runManualReoptimize(
+        API_BASE + '/vrp/plan/' + encodeURIComponent(state.sessionId) + '/reoptimize?mode=pre_shift&time_limit_s=15&alns_max_iterations=900&current_time=' + encodeURIComponent(ct),
+        15000,
+        function () { return 'Full pre-shift re-plan complete.'; }
+      );
     });
   }
 
