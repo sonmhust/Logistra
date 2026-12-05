@@ -16,5 +16,8 @@ Thư mục lưu lại quá trình phát triển hệ thống từ bản đồ t�
 | **Phase 7.2** | [phase-7-model.md](./phase-7-model.md) | Huấn luyện & kiểm định mô hình LightGBM dự đoán hệ số thời gian `alpha` có ràng buộc đơn điệu vật lý. |
 | **Phase 7.3** | [phase-7-integration.md](./phase-7-integration.md) | Đưa mô hình `alpha` vào server, sidecar loại đường `cch_arc_class.bin`, nội suy `knn_ridge` 2 lớp, cổng 3 tầng & thang dự phòng B3/B2. |
 | **Phase 7.4** | [phase-7-generalized-cost.md](./phase-7-generalized-cost.md) | Chi phí tổng quát đa hồ sơ xe, cấm tải OSM & phí cầu đường WSDOT, giải nén thưa `< 10 MB`, nhiên liệu phụ thuộc tải trọng `O(1)`. |
+| **Phase 8** | *Đang triển khai (`feat/phase-8`)* | Báo cáo thống kê vận hành & Trợ lý truy vấn ngôn ngữ tự nhiên (LLM + Tool Calling / RAG). |
+| **Phase 9** | *Lên kế hoạch* | Lớp hiệu chỉnh ngắn hạn (**Nowcasting / Incident Override**) từ cảm biến WSDOT / GPS thực tế có TTL `15–30 phút` qua `MetricManager` (`/admin/metric/batch`) song song mô hình thời tiết, kèm kiểm thử. |
+| **Phase 10** | *Lên kế hoạch* | **Bảo mật & Phân quyền**: xác thực, RBAC (Admin / Điều phối viên / Tài xế), bảo vệ API quản trị & rate-limit. |
 
 > Xem thêm tổng hợp số đo hiệu năng tại [`../../bench/`](../../bench/README.md) và danh mục bài báo khoa học tại [`../papers/`](../papers/README.md).
