@@ -47,11 +47,6 @@ npm-debug.log*
 .DS_Store
 Thumbs.db
 
-# Root-level temporary design assets (active sprites live in app/static/)
-/Gemini_Generated_Image_*.png
-/shadow-Photoroom.png
-/truck-remake.png
-
 # CMake / Make artifacts
 CMakeCache.txt
 CMakeFiles/
@@ -64,19 +59,11 @@ compile_commands.json
 .env
 
 # Test directories
-/test
-/test/
-test/
 tests/
-/tests
 
+# Local personal reference & academic papers (not pushed to public repo)
 OptimizationTechnique.md
-structure.md
-DeployRoadmap.md
-laterneed.md
-comments.txt
-
-CICD.txt
-test.py
+docs/papers/*.pdf
+docs/archive/*.pdf
 *.zip
 *.pdf

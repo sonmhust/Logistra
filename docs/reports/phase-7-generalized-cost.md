@@ -61,3 +61,13 @@ Giai đoạn 4 mở rộng hệ thống định tuyến C++ CCH và bộ giải 
    - `POST /route/coords` qua cầu Tacoma Narrows (`profile="van_light"`): chiều Đông EB `toll_usd = 4.5`, chiều Tây WB `toll_usd = 0.0`.
    - `POST /route/matrix` hai đầu cầu Tacoma Narrows (`profile="box_truck"`): `toll_usd[0][1] = 4.5`, `toll_usd[1][0] = 0.0`.
    - Mức tiêu thụ bộ nhớ của container sau toàn bộ chuỗi kiểm thử: **`routing_api: 6.471GiB / 7.621GiB`** (thấp hơn ngưỡng mục tiêu `< 7,0 GiB`).
+
+---
+
+## 4. Giới hạn kỹ thuật & Đánh đổi hiện tại
+
+- **Tính tương đối của mô hình nhiên liệu:** Công thức `L_empty + beta_load * ton` (tham chiếu định mức trung bình EPA/NACFE theo hạng xe) kết hợp hệ số loại đường và mức kẹt xe giúp bộ giải sắp xếp thứ tự giao hàng nặng trước nhẹ sau hợp lý trong `O(1)`, nhưng **chưa đưa vào độ dốc mặt đường (DEM)** và không phản ánh tình trạng kỹ thuật riêng của từng đầu máy.
+- **Lượng tử hóa hồ sơ xe khi tính ma trận:** Để không phải chạy lại CCH 53,28 triệu cung cho từng biển số xe có thông số chênh nhau vài cm hay vài trăm kg, các xe được gom nhóm theo bậc giới hạn vật lý và số trục (`profile_signature_for_vehicle` trong [tolls.py](file:///d:/Project/Google%20Maps/app/routing/tolls.py)). Các khác biệt chi phí riêng của từng xe vẫn được tính chính xác ở bước đánh giá tuyến PDPTW.
+- **Dữ liệu hạn chế phụ thuộc độ đầy đủ của OpenStreetMap:** Các biển cấm tải hoặc chiều cao gầm cầu mới cắm ngoài thực địa nhưng chưa được cộng đồng cập nhật thẻ `maxheight`/`maxweight`/`hgv` trên OSM `washington-261127.osm.pbf` sẽ chưa thể tự động chặn.
+
+> Tổng hợp số đo hiệu năng nằm tại [`../../bench/03-cch-matrix/matrix-and-memory-benchmarks.md`](../../bench/03-cch-matrix/matrix-and-memory-benchmarks.md) và [`../../bench/04-vrp-pdptw/pdptw-solver-benchmarks.md`](../../bench/04-vrp-pdptw/pdptw-solver-benchmarks.md).

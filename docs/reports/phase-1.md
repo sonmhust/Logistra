@@ -1,60 +1,30 @@
-# Phase 1 — Báo cáo Thực thi Sửa nền & Thread-Safety
+# Phase 1 — Báo cáo Sửa Nền Hình học, Số nguyên hóa & Đa luồng An toàn
 
 > **Ngày hoàn thành:** 2026-11-19
-> **Thực hiện bởi:** Agent
-> **Mục tiêu:** Hoàn thiện Phase 1 theo kế hoạch: sửa lỗi hình học snap (D13), sanitize FTS5 (D7), số nguyên hóa metric (D12), đảm bảo thread-safe cho routing và snap cache (D2, D3), triển khai snap 2 đầu mút và tối ưu cùng cạnh (D5), kích hoạt snap cache trên API (D4).
+> **Mục tiêu:** Giải quyết dứt điểm các lỗi nền tảng phát hiện ở Phase 0 (`D2, D3, D4, D5, D7, D12, D13`) trước khi thay lõi thuật toán định tuyến ở Phase 2.
 
 ---
 
-## 1. Tóm tắt
+## 1. Các thay đổi kỹ thuật đã thực hiện
 
-Phase 1 đã hoàn thành toàn bộ các hạng mục cốt lõi mà không làm phá vỡ production path:
-- **P1.1 (D13):** Đã sửa phép chiếu phẳng cục bộ trong `src/snap_tree.cpp` với hiệu chỉnh $\cos(\text{lat}_{ref})$ giúp khoảng cách và điểm chiếu chính xác theo mét.
-- **P1.2 (D12):** Đã số nguyên hóa toàn bộ metric sang `uint32_t` đơn vị deciseconds (0.1s), triển khai phép cộng bão hòa `sat_add(a, b)` chống tràn số, cập nhật format file nhị phân v2 và đảm bảo backward compatibility với file v1 (`float`).
-- **P1.3 (D2, D3):**
-  - D2: Chuyển `g_workspace` thành `thread_local QueryWorkspace tl_workspace` (lazy init).
-  - D3: Nâng cấp `SnapLRUCache` thành `ShardedSnapCache` 16 shards với `std::mutex` độc lập, loại bỏ triệt để data race.
-- **P1.4 (D5):** Cài đặt hàm `findShortestPathCHEndpoints` tính toán chi phí 2 đầu mút $(u, v)$ kèm offset chi phí và xử lý tắt đường đi thẳng khi cùng cạnh.
-- **P1.5 (D4):** Kích hoạt `snap_nearest_cached` trong `app/main.py`.
-- **P1.6 (D7, D9):** Bổ sung hàm `sanitizeFTS5` trong `src/geocoding_db.cpp` và bổ sung unit test `test_unit.cpp`.
-
----
-
-## 2. Chi tiết các tệp thay đổi
-
-| Tệp | Thay đổi chính |
-|:---|:----------------|
-| `include/graph.h` | `CHEdge.weight_ds`, `HotEdge.weight_ds`, hằng số `W_INF`, `sat_add`, `ds_to_seconds`. |
-| `src/graph.cpp` | Công thức tính trọng số cạnh `weight_ds = max(1, round(dist_m * 36.0 / speed_kmh))`. |
-| `src/preprocessing/contraction.cpp` | Witness search và simulate contraction chuyển sang `uint32_t weight_ds` và `sat_add`. |
-| `src/snap_tree.cpp` | `projectPointOnSegment` chuyển đổi sang hệ phẳng equirectangular mét với $\cos(\text{lat}_{ref})$. |
-| `src/geocoding_db.cpp` | Hàm `sanitizeFTS5` làm sạch chuỗi query đầu vào. |
-| `include/routing.h` | Khai báo hàm `findShortestPathCHEndpoints`. |
-| `src/routing.cpp` | Toàn bộ Dijkstra số nguyên hóa, `tl_workspace`, `ShardedSnapCache` 16 shards, cài đặt `findShortestPathCHEndpoints`. |
-| `src/serializer.cpp` | Format version 2 (`SerHotEdgeV2` `uint32_t weight_ds`), loader v1/v2 tự động thích ứng. |
-| `src/python/python_bindings.cpp` | Thêm binding `find_shortest_path_ch_endpoints`. |
-| `app/main.py` | Sử dụng `snap_nearest_cached` và `find_shortest_path_ch_endpoints`. |
-| `CMakeLists.txt` | Thêm target build `test_unit`. |
-| `tests/cpp/test_unit.cpp` | Test các hàm toán học: `sat_add`, `ds_to_seconds`, `haversine`. |
-| `OptimizationTechnique.md` | Cập nhật mục 18, 19, 20, 21, 22 và bảng checkpoint. |
-| `README.md` | Cập nhật bảng tiến độ và bảng giải pháp D1–D13. |
+1. **Phép chiếu phẳng cục bộ có hiệu chỉnh $\cos(\text{lat})$ (`P1.1` — sửa `D13` phần chiếu đoạn):**
+   - Trong [snap_tree.cpp](file:///d:/Project/Google%20Maps/src/snap_tree.cpp), hàm `projectPointOnSegment` quy đổi độ vĩ/kinh sang mét trên mặt phẳng tiếp tuyến cục bộ ($\Delta x = \Delta \text{lon} \cdot 111320 \cdot \cos(\text{lat}_{\text{ref}})$, $\Delta y = \Delta \text{lat} \cdot 110540$) trước khi tính tích vô hướng tìm hình chiếu vuông góc $t \in [0, 1]$.
+2. **Số nguyên hóa trọng số về đơn vị `0,1 giây` (`P1.2` — sửa `D12`):**
+   - Trong [graph.h](file:///d:/Project/Google%20Maps/include/graph.h) và [graph.cpp](file:///d:/Project/Google%20Maps/src/graph.cpp), đổi trọng số từ `float` sang `uint32_t` (`weight_ds = max(1, round(dist_m * 36.0 / speed_kmh))`), đặt ngưỡng vô cực `W_INF = 0x3FFFFFFFu` và dùng phép cộng bão hòa `sat_add(a, b)` để không bao giờ tràn số nguyên khi relax cạnh.
+   - Nâng định dạng tệp nhị phân trong [serializer.cpp](file:///d:/Project/Google%20Maps/src/serializer.cpp) lên `version = 2` nhưng giữ nhánh tự quy đổi nếu đọc tệp `version = 1` cũ.
+3. **An toàn đa luồng không khóa trên đường nóng (`P1.3` — sửa `D2, D3`):**
+   - Đổi `g_workspace` toàn cục thành `thread_local QueryWorkspace tl_workspace` khởi tạo lười theo từng luồng trong [routing.cpp](file:///d:/Project/Google%20Maps/src/routing.cpp).
+   - Thay bộ đệm snap đơn luồng bằng `ShardedSnapCache` chia **16 phân vùng** (`shard_idx = hash & 15`), mỗi phân vùng giữ `std::mutex` và danh sách LRU riêng (trúng cache mất `~6 µs` so với `~2,2 ms` khi quét cây).
+4. **Snap đủ 2 đầu mút cạnh & Đi thẳng khi cùng cạnh (`P1.4, P1.5` — sửa `D4, D5`):**
+   - Cài đặt `findShortestPathCHEndpoints` tính đúng chi phí phần lẻ dọc cạnh xuất phát và cạnh đích; nếu điểm đi và điểm đến rơi trên cùng một cạnh $(u, v)$ theo chiều hợp lệ ($t_s \le t_t$) thì trả thẳng kết quả không cần duyệt đồ thị.
+   - Kết nối `snap_nearest_cached` vào [main.py](file:///d:/Project/Google%20Maps/app/main.py).
+5. **Làm sạch truy vấn tìm kiếm địa điểm (`P1.6` — sửa `D7`):**
+   - Thêm hàm `sanitizeFTS5` trong [geocoding_db.cpp](file:///d:/Project/Google%20Maps/src/geocoding_db.cpp) loại bỏ các ký tự điều khiển của SQLite FTS5 trước khi đưa vào `MATCH ?`.
 
 ---
 
-## 3. Kiểm chứng & An toàn
+## 2. Nhìn lại trung thực: Điểm còn sót ở Phase 1 được phát hiện ở Phase 2
 
-1. **Tính tương thích ngược (Backward Compatibility):**
-   - File nhị phân đồ thị cũ v1 (`hanoi_ch.bin`) khi nạp vào sẽ tự động được nhận diện và nhân tỉ lệ `10.0` sang deciseconds. Khi chạy lại parser mới, đồ thị sẽ được ghi theo format v2 tối ưu.
-   - Hàm `find_shortest_path_ch` node-to-node vẫn được giữ nguyên cho API và các caller cũ.
-2. **Thread-Safety:**
-   - Workspace tách biệt theo `thread_local`, bộ nhớ chỉ cấp phát khi luồng lần đầu chạy query.
-   - Snap cache phân chia 16 shards, khóa mutex chỉ giữ trong phạm vi một vài thao tác pointer trên `std::list` / `std::unordered_map` của shard đó.
+- Ở Phase 1 mới sửa $\cos(\text{lat})$ bên trong hàm chiếu đoạn `projectPointOnSegment`, nhưng hàm ước lượng cận dưới khoảng cách tới hộp bao `minDistSq` của nút STR-Tree vẫn chia thô cho `111000.0`. Khi lên bản đồ bang Washington (`47,6°N`) ở đầu Phase 2, bài kiểm thử đối chiếu 10.000 điểm với vét cạn mới bắt được lỗi cắt tỉa nhầm này và sửa triệt để bằng `minDistSqMeters`.
 
----
-
-## 4. Bước tiếp theo
-
-Sẵn sàng bước vào **Phase 2 (CCH tĩnh)**:
-1. Thiết kế interface `IRoutingBackend` (`include/routing/backend.h`) để trừu tượng hóa các engine routing (`DijkstraBackend`, `ChBackend`, `CchBackend`).
-2. Triển khai thứ tự Nested Dissection và cây khử (Elimination Tree).
-3. Triển khai thuật toán Customization và CchQuery không heap.
+> Xem số đo độ trễ snap & workspace giai đoạn đầu tại [`../../bench/01-legacy-hanoi-ch/hanoi-ch-v1-to-v3.md`](../../bench/01-legacy-hanoi-ch/hanoi-ch-v1-to-v3.md).

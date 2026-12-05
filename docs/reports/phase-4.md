@@ -1,30 +1,28 @@
-# Phase 4 — Báo cáo Nghiệm thu Phục vụ Đồng thời & Continuous Batching
+# Phase 4 — Báo cáo Nhả GIL, Continuous Batching & Tối ưu Tầng Phục vụ
 
 > **Ngày hoàn thành:** 2026-11-29
-> **Nhánh Git:** `p4-concurrency-batching`
-> **Mục tiêu:** Nhả Python GIL (`D1`), triển khai Self-Clocking Continuous Batching, tối ưu serialization & payload (Polyline5, `orjson`, `uvloop`), sửa cấu hình 1-worker Docker (`D10`), và kiểm tra tọa độ 2 lớp.
+> **Nhánh phát triển:** `p4-concurrency-batching`
+> **Mục tiêu:** Khắc phục lỗi giữ khóa Python GIL (`D1`) và nhân bản RAM do đa worker (`D10`), đồng thời giảm kích thước gói tin đường đi dài qua mạng HTTP.
 
 ---
 
-## 1. Các hạng mục đã hoàn thành
+## 1. Các hạng mục kỹ thuật đã triển khai
 
-1. **Nhả GIL & C++ Parallel Batching (`Bước 4.1`):**
-   - Gắn `py::call_guard<py::gil_scoped_release>()` cho các hàm đơn lẻ và `py::gil_scoped_release` trong `route_batch_cch` ([python_bindings.cpp](file:///d:/Project/Google%20Maps/src/python/python_bindings.cpp)).
-   - Triển khai `routeBatchCCH` ([cch_batch.h](file:///d:/Project/Google%20Maps/include/routing/cch_batch.h), [cch_batch.cpp](file:///d:/Project/Google%20Maps/src/routing/cch_batch.cpp)): acquire snapshot 1 lần cho cả lô, Singleflight gộp request trùng, sắp xếp theo ô nguồn tăng cache hit, chạy song song C++ threads với lỗi độc lập từng phần tử.
-2. **Self-Clocking Batcher & Tối ưu Python (`Bước 4.2`):**
-   - `SelfClockingBatcher` ([batcher.py](file:///d:/Project/Google%20Maps/app/batcher.py)): lô $= 1$ khi rảnh (0 ms chờ), tự động gom hàng đợi khi bận (tối đa 64), backpressure `max_queue = 1024` (HTTP `503`), deadline `2.0 s`.
-   - `ORJSONResponse` + hỗ trợ `?format=polyline` / `legacy` ([main.py](file:///d:/Project/Google%20Maps/app/main.py)).
-3. **Kiểm tra vùng bản đồ 2 lớp:**
-   - Lớp 1: Dynamic Bounding Box (`isWithinBounds`, tính tự động từ `cch_topo.bin`, biên `±0.05°`).
-   - Lớp 2: `MAX_SNAP_DIST_M = 5000.0 m`.
-4. **Cấu hình Docker 1 Worker (`Bước 4.3`):**
-   - Cập nhật [requirements.txt](file:///d:/Project/Google%20Maps/requirements.txt) (`orjson`, `uvloop`, `httptools`) và [init-data.sh](file:///d:/Project/Google%20Maps/init-data.sh) (kiểm tra file CCH + chạy `uvicorn --workers 1 --loop uvloop --http httptools`).
+1. **Nhả Python GIL & Chạy Lô Song song trong C++ ([python_bindings.cpp](file:///d:/Project/Google%20Maps/src/python/python_bindings.cpp), [cch_batch.cpp](file:///d:/Project/Google%20Maps/src/routing/cch_batch.cpp)):**
+   - Gắn `py::gil_scoped_release` cho các hàm tìm đường đơn lẻ và hàm chạy lô `route_batch_cch`.
+   - `routeBatchCCH` chỉ lấy `MetricSnapshot` 1 lần cho cả lô, gộp các yêu cầu trùng tọa độ (Singleflight), sắp xếp yêu cầu theo ô địa lý nguồn để tận dụng bộ nhớ đệm CPU và báo lỗi độc lập cho từng phần tử (`out_of_bounds`, `snap_too_far`) mà không làm hỏng cả lô.
+2. **Gom lô tự căn nhịp ở tầng FastAPI ([batcher.py](file:///d:/Project/Google%20Maps/app/batcher.py)):**
+   - `SelfClockingBatcher` không dùng bộ hẹn giờ cố định gây trễ lúc ít người dùng: khi rảnh, request đầu tiên đi thẳng xuống C++ với lô bằng 1 (`0 ms` chờ); trong lúc C++ đang bận xử lý lô trước, các request mới đến tự xếp vào hàng đợi (tối đa 64 request/lô, ngưỡng chặn quá tải `max_queue = 1024` trả HTTP `503`).
+3. **Nén hình học `Polyline5` & Chuẩn hóa 1-Worker Docker ([polyline.cpp](file:///d:/Project/Google%20Maps/src/routing/polyline.cpp), [init-data.sh](file:///d:/Project/Google%20Maps/init-data.sh)):**
+   - Cài đặt chuẩn mã hóa Google Polyline5 ngay trong C++ thay vì đẩy mảng hàng nghìn cặp số thực qua JSON.
+   - Đổi cấu hình container trong `init-data.sh` về `uvicorn --workers 1 --loop uvloop --http httptools` kết hợp `ORJSONResponse`, cắt bỏ hoàn toàn việc nhân 4 lần đồ thị CCH trên RAM.
+   - Bổ sung kiểm tra tọa độ 2 lớp: hộp bao tự động từ `cch_topo.bin` (`isWithinBounds`) + khoảng cách snap tối đa.
 
 ---
 
-## 2. Kết quả Kiểm thử (`tests/cpp/test_phase4_batch.cpp`)
+## 2. Kết quả đo đạc
 
-- **Lệnh chạy:** `.\build\test_phase4_batch.exe` — **PASS 100% (0 warnings, 0 errors):**
-  - `Polyline5 encode/decode roundtrip`: **PASS** (sai số $\le 10^{-5\circ}$).
-  - `Batch CCH (Singleflight + 2-layer bounds + per-item errors)`: **PASS** (`out_of_bounds`, `snap_too_far`, kết quả trùng 100% truy vấn đơn).
-  - `Batch Parallel Benchmark (640 queries)`: 1 luồng `25.01 ms` vs 4 luồng `7.96 ms` (**3.14× speedup**, ~12.4 µs/truy vấn).
+- **C++ Batch (`test_phase4_batch`, 640 truy vấn):** Giảm từ `25,01 ms` (1 luồng) xuống **`7,96 ms`** (4 luồng — tăng tốc **3,14×**, trung bình `~12,4 µs`/truy vấn).
+- **Tuyến đường xuyên bang 818 km (`7.847` điểm hình học, kết hợp Nginx `gzip` + `keepalive`):** Dung lượng phản hồi giảm **91%** (`212,9 KB` → `19,4 KB`), tổng thời gian HTTP E2E giảm từ `64,58–72,86 ms` xuống **`14,52 ms`** (nhanh hơn **4,4–5,0×**).
+
+> Chi tiết bảng đo nằm tại [`../../bench/02-cch-engine/cch-washington-benchmarks.md`](../../bench/02-cch-engine/cch-washington-benchmarks.md).

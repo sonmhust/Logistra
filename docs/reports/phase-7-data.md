@@ -49,3 +49,8 @@
 - **Không rò rỉ đầu vào:** Các cột lưu lượng xe (`veh_count`, `volume`), mật độ, tốc độ tức thời đều đã bị loại bỏ hoàn toàn khỏi `dataset.parquet` (chỉ dùng nội bộ lúc tính đáp án `alpha`).
 - **Chia tập nghiêm ngặt theo thời gian:** `train` (năm 2024), `valid` (6 tháng đầu 2025), `test` (6 tháng cuối 2025) tách rời tuyệt đối theo mốc thời gian thực UTC.
 - **Xử lý múi giờ & DST:** Toàn bộ chuỗi thời gian ghép qua khóa UTC chuẩn trước khi đổi về `America/Los_Angeles`, xử lý chính xác ngày mất giờ tháng 3 và lặp giờ tháng 11.
+
+## 6. Giới hạn dữ liệu cần lưu ý trung thực
+
+- **Độ phủ không gian hẹp:** Chỉ có **27 ô** quanh hành lang đô thị Seattle–Tacoma có trạm cảm biến trên tổng số `2.844` ô lưới toàn bang (`2.292` ô có đường ô tô). Khi dự đoán cho các vùng nông thôn hoặc đèo núi phía đông bang ở Giai đoạn 3, mô hình dựa vào đặc trưng `is_urban`, `road_class` và thời tiết chứ không có lịch sử cảm biến tại chỗ.
+- **Khác biệt bản chất giữa hai nguồn nhãn (`label_source`):** Nhóm `motorway_trunk` (`418.439` dòng) có tốc độ đo thực địa từ vòng từ WSDOT (`measured`), trong khi 3 loại đường phố nội đô (`298.248` dòng `count_based`) được tổng hợp từ lưu lượng xe qua hàm BPR nhân hệ số thời tiết văn liệu trong [phase7_literature_factors.yaml](file:///d:/Project/Google%20Maps/config/phase7_literature_factors.yaml). Vì vậy khi chấm điểm mô hình ở Giai đoạn 2, chỉ nhóm `measured` mới phản ánh sai số thực địa.
