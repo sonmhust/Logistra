@@ -1,0 +1,4049 @@
+{
+ "description": "Phase 7 fallback: mean alpha by road_class x is_urban x day_type x hour, no weather. Used when weather is stale (>60 min) or the model fails.",
+ "key": [
+  "road_class",
+  "is_urban",
+  "day_type",
+  "hour"
+ ],
+ "day_types": [
+  "weekday",
+  "weekend",
+  "holiday"
+ ],
+ "min_count": 30,
+ "rows": [
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 0,
+   "alpha": 1.024677
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 1,
+   "alpha": 1.042734
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 2,
+   "alpha": 1.051581
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 3,
+   "alpha": 1.040798
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 4,
+   "alpha": 1.009446
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 5,
+   "alpha": 0.988331
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 6,
+   "alpha": 0.992576
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 7,
+   "alpha": 0.996101
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 8,
+   "alpha": 0.99757
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 9,
+   "alpha": 1.004694
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 10,
+   "alpha": 1.009884
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 11,
+   "alpha": 1.007854
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 12,
+   "alpha": 1.004025
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 13,
+   "alpha": 1.002394
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 14,
+   "alpha": 1.008461
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 15,
+   "alpha": 1.029877
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 16,
+   "alpha": 1.039643
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 17,
+   "alpha": 1.028405
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 18,
+   "alpha": 1.002388
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 19,
+   "alpha": 0.987064
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 20,
+   "alpha": 0.987142
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 21,
+   "alpha": 0.991256
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 22,
+   "alpha": 0.995559
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 23,
+   "alpha": 1.003647
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 0,
+   "alpha": 1.001212
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 1,
+   "alpha": 1.013115
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 2,
+   "alpha": 1.020044
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 3,
+   "alpha": 1.022085
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 4,
+   "alpha": 1.012483
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 5,
+   "alpha": 0.994569
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 6,
+   "alpha": 0.982076
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 7,
+   "alpha": 0.971529
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 8,
+   "alpha": 0.971211
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 9,
+   "alpha": 0.973339
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 10,
+   "alpha": 0.983164
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 11,
+   "alpha": 0.992619
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 12,
+   "alpha": 0.997624
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 13,
+   "alpha": 1.001618
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 14,
+   "alpha": 1.005133
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 15,
+   "alpha": 1.001115
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 16,
+   "alpha": 0.997608
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 17,
+   "alpha": 0.997073
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 18,
+   "alpha": 0.989737
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 19,
+   "alpha": 0.982596
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 20,
+   "alpha": 0.981328
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 21,
+   "alpha": 0.985218
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 22,
+   "alpha": 0.989596
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 23,
+   "alpha": 0.99439
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 0,
+   "alpha": 1.00282
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 1,
+   "alpha": 1.016717
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 2,
+   "alpha": 1.023056
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 3,
+   "alpha": 1.022773
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 4,
+   "alpha": 1.005529
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 5,
+   "alpha": 0.991766
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 6,
+   "alpha": 0.988811
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 7,
+   "alpha": 0.980029
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 8,
+   "alpha": 0.976256
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 9,
+   "alpha": 0.978118
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 10,
+   "alpha": 0.981844
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 11,
+   "alpha": 1.015389
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 12,
+   "alpha": 0.99737
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 13,
+   "alpha": 0.99521
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 14,
+   "alpha": 0.989871
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 15,
+   "alpha": 0.996262
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 16,
+   "alpha": 1.009561
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 17,
+   "alpha": 1.000019
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 18,
+   "alpha": 0.987242
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 19,
+   "alpha": 0.979285
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 20,
+   "alpha": 0.977684
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 21,
+   "alpha": 0.983706
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 22,
+   "alpha": 0.989041
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 23,
+   "alpha": 0.997299
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 0,
+   "alpha": 1.036741
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 1,
+   "alpha": 1.043756
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 2,
+   "alpha": 1.044642
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 3,
+   "alpha": 1.025027
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 4,
+   "alpha": 1.009222
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 5,
+   "alpha": 1.061106
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 6,
+   "alpha": 1.193867
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 7,
+   "alpha": 1.30267
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 8,
+   "alpha": 1.309663
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 9,
+   "alpha": 1.225102
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 10,
+   "alpha": 1.144494
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 11,
+   "alpha": 1.129781
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 12,
+   "alpha": 1.135937
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 13,
+   "alpha": 1.164523
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 14,
+   "alpha": 1.250527
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 15,
+   "alpha": 1.351319
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 16,
+   "alpha": 1.405492
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 17,
+   "alpha": 1.377886
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 18,
+   "alpha": 1.2218
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 19,
+   "alpha": 1.085041
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 20,
+   "alpha": 1.045927
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 21,
+   "alpha": 1.041589
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 22,
+   "alpha": 1.035556
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 23,
+   "alpha": 1.030769
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 0,
+   "alpha": 1.023484
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 1,
+   "alpha": 1.027521
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 2,
+   "alpha": 1.02943
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 3,
+   "alpha": 1.027163
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 4,
+   "alpha": 1.018363
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 5,
+   "alpha": 1.01034
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 6,
+   "alpha": 1.008559
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 7,
+   "alpha": 1.010658
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 8,
+   "alpha": 1.018573
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 9,
+   "alpha": 1.039071
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 10,
+   "alpha": 1.068358
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 11,
+   "alpha": 1.105023
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 12,
+   "alpha": 1.142407
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 13,
+   "alpha": 1.173037
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 14,
+   "alpha": 1.18391
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 15,
+   "alpha": 1.180612
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 16,
+   "alpha": 1.178947
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 17,
+   "alpha": 1.168903
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 18,
+   "alpha": 1.129786
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 19,
+   "alpha": 1.076673
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 20,
+   "alpha": 1.053488
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 21,
+   "alpha": 1.04461
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 22,
+   "alpha": 1.034322
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 23,
+   "alpha": 1.024236
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 0,
+   "alpha": 1.025642
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 1,
+   "alpha": 1.033887
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 2,
+   "alpha": 1.037688
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 3,
+   "alpha": 1.027077
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 4,
+   "alpha": 1.015515
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 5,
+   "alpha": 1.018229
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 6,
+   "alpha": 1.038748
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 7,
+   "alpha": 1.045149
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 8,
+   "alpha": 1.034427
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 9,
+   "alpha": 1.039684
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 10,
+   "alpha": 1.056766
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 11,
+   "alpha": 1.085593
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 12,
+   "alpha": 1.11275
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 13,
+   "alpha": 1.141735
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 14,
+   "alpha": 1.172406
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 15,
+   "alpha": 1.180068
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 16,
+   "alpha": 1.179239
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 17,
+   "alpha": 1.155808
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 18,
+   "alpha": 1.094992
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 19,
+   "alpha": 1.048609
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 20,
+   "alpha": 1.03353
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 21,
+   "alpha": 1.031989
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 22,
+   "alpha": 1.026035
+  },
+  {
+   "road_class": "motorway_trunk",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 23,
+   "alpha": 1.020941
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 0,
+   "alpha": 1.034088
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 1,
+   "alpha": 1.036401
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 2,
+   "alpha": 1.03903
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 3,
+   "alpha": 1.039426
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 4,
+   "alpha": 1.039918
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 5,
+   "alpha": 1.04066
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 6,
+   "alpha": 1.047142
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 7,
+   "alpha": 1.048389
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 8,
+   "alpha": 1.051785
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 9,
+   "alpha": 1.039665
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 10,
+   "alpha": 1.03586
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 11,
+   "alpha": 1.034369
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 12,
+   "alpha": 1.037493
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 13,
+   "alpha": 1.037901
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 14,
+   "alpha": 1.049699
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 15,
+   "alpha": 1.050961
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 16,
+   "alpha": 1.054025
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 17,
+   "alpha": 1.054906
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 18,
+   "alpha": 1.042151
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 19,
+   "alpha": 1.036059
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 20,
+   "alpha": 1.035154
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 21,
+   "alpha": 1.034101
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 22,
+   "alpha": 1.03469
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 23,
+   "alpha": 1.035355
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 0,
+   "alpha": 1.032195
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 1,
+   "alpha": 1.034167
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 2,
+   "alpha": 1.034746
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 3,
+   "alpha": 1.03703
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 4,
+   "alpha": 1.040111
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 5,
+   "alpha": 1.039458
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 6,
+   "alpha": 1.045747
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 7,
+   "alpha": 1.041185
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 8,
+   "alpha": 1.041071
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 9,
+   "alpha": 1.039064
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 10,
+   "alpha": 1.04022
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 11,
+   "alpha": 1.042786
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 12,
+   "alpha": 1.052397
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 13,
+   "alpha": 1.052289
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 14,
+   "alpha": 1.053374
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 15,
+   "alpha": 1.049853
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 16,
+   "alpha": 1.048835
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 17,
+   "alpha": 1.054556
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 18,
+   "alpha": 1.044445
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 19,
+   "alpha": 1.039289
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 20,
+   "alpha": 1.036822
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 21,
+   "alpha": 1.033157
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 22,
+   "alpha": 1.031647
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 23,
+   "alpha": 1.032968
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 0,
+   "alpha": 1.023618
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 1,
+   "alpha": 1.021635
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 2,
+   "alpha": 1.032857
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 3,
+   "alpha": 1.033338
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 4,
+   "alpha": 1.033057
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 5,
+   "alpha": 1.038291
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 6,
+   "alpha": 1.037032
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 7,
+   "alpha": 1.030694
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 8,
+   "alpha": 1.028263
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 9,
+   "alpha": 1.035566
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 10,
+   "alpha": 1.036776
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 11,
+   "alpha": 1.033032
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 12,
+   "alpha": 1.041008
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 13,
+   "alpha": 1.035936
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 14,
+   "alpha": 1.031795
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 15,
+   "alpha": 1.03085
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 16,
+   "alpha": 1.034302
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 17,
+   "alpha": 1.04002
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 18,
+   "alpha": 1.026931
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 19,
+   "alpha": 1.020671
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 20,
+   "alpha": 1.025469
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 21,
+   "alpha": 1.024881
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 22,
+   "alpha": 1.02751
+  },
+  {
+   "road_class": "other",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 23,
+   "alpha": 1.021774
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 0,
+   "alpha": 1.034088
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 1,
+   "alpha": 1.036401
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 2,
+   "alpha": 1.03903
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 3,
+   "alpha": 1.039426
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 4,
+   "alpha": 1.039918
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 5,
+   "alpha": 1.04066
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 6,
+   "alpha": 1.047142
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 7,
+   "alpha": 1.048389
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 8,
+   "alpha": 1.051785
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 9,
+   "alpha": 1.039665
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 10,
+   "alpha": 1.03586
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 11,
+   "alpha": 1.034369
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 12,
+   "alpha": 1.037493
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 13,
+   "alpha": 1.037901
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 14,
+   "alpha": 1.049699
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 15,
+   "alpha": 1.050961
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 16,
+   "alpha": 1.054025
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 17,
+   "alpha": 1.054906
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 18,
+   "alpha": 1.042151
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 19,
+   "alpha": 1.036059
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 20,
+   "alpha": 1.035154
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 21,
+   "alpha": 1.034101
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 22,
+   "alpha": 1.03469
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 23,
+   "alpha": 1.035355
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 0,
+   "alpha": 1.032195
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 1,
+   "alpha": 1.034167
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 2,
+   "alpha": 1.034746
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 3,
+   "alpha": 1.03703
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 4,
+   "alpha": 1.040111
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 5,
+   "alpha": 1.039458
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 6,
+   "alpha": 1.045747
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 7,
+   "alpha": 1.041185
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 8,
+   "alpha": 1.041071
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 9,
+   "alpha": 1.039064
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 10,
+   "alpha": 1.04022
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 11,
+   "alpha": 1.042786
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 12,
+   "alpha": 1.052397
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 13,
+   "alpha": 1.052289
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 14,
+   "alpha": 1.053374
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 15,
+   "alpha": 1.049853
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 16,
+   "alpha": 1.048835
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 17,
+   "alpha": 1.054556
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 18,
+   "alpha": 1.044445
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 19,
+   "alpha": 1.039289
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 20,
+   "alpha": 1.036822
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 21,
+   "alpha": 1.033157
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 22,
+   "alpha": 1.031647
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 23,
+   "alpha": 1.032968
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 0,
+   "alpha": 1.023618
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 1,
+   "alpha": 1.021635
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 2,
+   "alpha": 1.032857
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 3,
+   "alpha": 1.033338
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 4,
+   "alpha": 1.033057
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 5,
+   "alpha": 1.038291
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 6,
+   "alpha": 1.037032
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 7,
+   "alpha": 1.030694
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 8,
+   "alpha": 1.028263
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 9,
+   "alpha": 1.035566
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 10,
+   "alpha": 1.036776
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 11,
+   "alpha": 1.033032
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 12,
+   "alpha": 1.041008
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 13,
+   "alpha": 1.035936
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 14,
+   "alpha": 1.031795
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 15,
+   "alpha": 1.03085
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 16,
+   "alpha": 1.034302
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 17,
+   "alpha": 1.04002
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 18,
+   "alpha": 1.026931
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 19,
+   "alpha": 1.020671
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 20,
+   "alpha": 1.025469
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 21,
+   "alpha": 1.024881
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 22,
+   "alpha": 1.02751
+  },
+  {
+   "road_class": "other",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 23,
+   "alpha": 1.021774
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 0,
+   "alpha": 1.02717
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 1,
+   "alpha": 1.029473
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 2,
+   "alpha": 1.032176
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 3,
+   "alpha": 1.033435
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 4,
+   "alpha": 1.034007
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 5,
+   "alpha": 1.035282
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 6,
+   "alpha": 1.052544
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 7,
+   "alpha": 1.093446
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 8,
+   "alpha": 1.101001
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 9,
+   "alpha": 1.065439
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 10,
+   "alpha": 1.051562
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 11,
+   "alpha": 1.052976
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 12,
+   "alpha": 1.061098
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 13,
+   "alpha": 1.063388
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 14,
+   "alpha": 1.077271
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 15,
+   "alpha": 1.098541
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 16,
+   "alpha": 1.116711
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 17,
+   "alpha": 1.116695
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 18,
+   "alpha": 1.076178
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 19,
+   "alpha": 1.048213
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 20,
+   "alpha": 1.039237
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 21,
+   "alpha": 1.037193
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 22,
+   "alpha": 1.031146
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 23,
+   "alpha": 1.028511
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 0,
+   "alpha": 1.026552
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 1,
+   "alpha": 1.028512
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 2,
+   "alpha": 1.029203
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 3,
+   "alpha": 1.031235
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 4,
+   "alpha": 1.033413
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 5,
+   "alpha": 1.032722
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 6,
+   "alpha": 1.038997
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 7,
+   "alpha": 1.038593
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 8,
+   "alpha": 1.040763
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 9,
+   "alpha": 1.046885
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 10,
+   "alpha": 1.059662
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 11,
+   "alpha": 1.07377
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 12,
+   "alpha": 1.088492
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 13,
+   "alpha": 1.090119
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 14,
+   "alpha": 1.086362
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 15,
+   "alpha": 1.081042
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 16,
+   "alpha": 1.076445
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 17,
+   "alpha": 1.072181
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 18,
+   "alpha": 1.059706
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 19,
+   "alpha": 1.049016
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 20,
+   "alpha": 1.040019
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 21,
+   "alpha": 1.03561
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 22,
+   "alpha": 1.030108
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 23,
+   "alpha": 1.027634
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 0,
+   "alpha": 1.021167
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 1,
+   "alpha": 1.022768
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 2,
+   "alpha": 1.031357
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 3,
+   "alpha": 1.030135
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 4,
+   "alpha": 1.031105
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 5,
+   "alpha": 1.033006
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 6,
+   "alpha": 1.032419
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 7,
+   "alpha": 1.034543
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 8,
+   "alpha": 1.039257
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 9,
+   "alpha": 1.044478
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 10,
+   "alpha": 1.051475
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 11,
+   "alpha": 1.053922
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 12,
+   "alpha": 1.062942
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 13,
+   "alpha": 1.068867
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 14,
+   "alpha": 1.06667
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 15,
+   "alpha": 1.068546
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 16,
+   "alpha": 1.069088
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 17,
+   "alpha": 1.057163
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 18,
+   "alpha": 1.047782
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 19,
+   "alpha": 1.040042
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 20,
+   "alpha": 1.042856
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 21,
+   "alpha": 1.043023
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 22,
+   "alpha": 1.027171
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 23,
+   "alpha": 1.018501
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 0,
+   "alpha": 1.02717
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 1,
+   "alpha": 1.029473
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 2,
+   "alpha": 1.032176
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 3,
+   "alpha": 1.033435
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 4,
+   "alpha": 1.034007
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 5,
+   "alpha": 1.035282
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 6,
+   "alpha": 1.052544
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 7,
+   "alpha": 1.093446
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 8,
+   "alpha": 1.101001
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 9,
+   "alpha": 1.065439
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 10,
+   "alpha": 1.051562
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 11,
+   "alpha": 1.052976
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 12,
+   "alpha": 1.061098
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 13,
+   "alpha": 1.063388
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 14,
+   "alpha": 1.077271
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 15,
+   "alpha": 1.098541
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 16,
+   "alpha": 1.116711
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 17,
+   "alpha": 1.116695
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 18,
+   "alpha": 1.076178
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 19,
+   "alpha": 1.048213
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 20,
+   "alpha": 1.039237
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 21,
+   "alpha": 1.037193
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 22,
+   "alpha": 1.031146
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 23,
+   "alpha": 1.028511
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 0,
+   "alpha": 1.026552
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 1,
+   "alpha": 1.028512
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 2,
+   "alpha": 1.029203
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 3,
+   "alpha": 1.031235
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 4,
+   "alpha": 1.033413
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 5,
+   "alpha": 1.032722
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 6,
+   "alpha": 1.038997
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 7,
+   "alpha": 1.038593
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 8,
+   "alpha": 1.040763
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 9,
+   "alpha": 1.046885
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 10,
+   "alpha": 1.059662
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 11,
+   "alpha": 1.07377
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 12,
+   "alpha": 1.088492
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 13,
+   "alpha": 1.090119
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 14,
+   "alpha": 1.086362
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 15,
+   "alpha": 1.081042
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 16,
+   "alpha": 1.076445
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 17,
+   "alpha": 1.072181
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 18,
+   "alpha": 1.059706
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 19,
+   "alpha": 1.049016
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 20,
+   "alpha": 1.040019
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 21,
+   "alpha": 1.03561
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 22,
+   "alpha": 1.030108
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 23,
+   "alpha": 1.027634
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 0,
+   "alpha": 1.021167
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 1,
+   "alpha": 1.022768
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 2,
+   "alpha": 1.031357
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 3,
+   "alpha": 1.030135
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 4,
+   "alpha": 1.031105
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 5,
+   "alpha": 1.033006
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 6,
+   "alpha": 1.032419
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 7,
+   "alpha": 1.034543
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 8,
+   "alpha": 1.039257
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 9,
+   "alpha": 1.044478
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 10,
+   "alpha": 1.051475
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 11,
+   "alpha": 1.053922
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 12,
+   "alpha": 1.062942
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 13,
+   "alpha": 1.068867
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 14,
+   "alpha": 1.06667
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 15,
+   "alpha": 1.068546
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 16,
+   "alpha": 1.069088
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 17,
+   "alpha": 1.057163
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 18,
+   "alpha": 1.047782
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 19,
+   "alpha": 1.040042
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 20,
+   "alpha": 1.042856
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 21,
+   "alpha": 1.043023
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 22,
+   "alpha": 1.027171
+  },
+  {
+   "road_class": "primary_secondary",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 23,
+   "alpha": 1.018501
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 0,
+   "alpha": 1.030764
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 1,
+   "alpha": 1.033464
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 2,
+   "alpha": 1.036522
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 3,
+   "alpha": 1.037351
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 4,
+   "alpha": 1.038175
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 5,
+   "alpha": 1.038338
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 6,
+   "alpha": 1.045005
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 7,
+   "alpha": 1.066054
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 8,
+   "alpha": 1.075504
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 9,
+   "alpha": 1.045535
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 10,
+   "alpha": 1.036081
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 11,
+   "alpha": 1.036541
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 12,
+   "alpha": 1.040952
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 13,
+   "alpha": 1.039915
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 14,
+   "alpha": 1.048699
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 15,
+   "alpha": 1.058965
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 16,
+   "alpha": 1.070797
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 17,
+   "alpha": 1.07574
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 18,
+   "alpha": 1.050315
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 19,
+   "alpha": 1.037031
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 20,
+   "alpha": 1.032914
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 21,
+   "alpha": 1.032714
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 22,
+   "alpha": 1.031641
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekday",
+   "hour": 23,
+   "alpha": 1.031825
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 0,
+   "alpha": 1.029126
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 1,
+   "alpha": 1.031755
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 2,
+   "alpha": 1.032369
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 3,
+   "alpha": 1.035413
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 4,
+   "alpha": 1.038666
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 5,
+   "alpha": 1.037441
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 6,
+   "alpha": 1.042637
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 7,
+   "alpha": 1.045604
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 8,
+   "alpha": 1.044764
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 9,
+   "alpha": 1.039209
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 10,
+   "alpha": 1.043009
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 11,
+   "alpha": 1.050837
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 12,
+   "alpha": 1.056644
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 13,
+   "alpha": 1.057153
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 14,
+   "alpha": 1.05533
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 15,
+   "alpha": 1.051527
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 16,
+   "alpha": 1.049749
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 17,
+   "alpha": 1.048753
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 18,
+   "alpha": 1.042335
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 19,
+   "alpha": 1.037458
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 20,
+   "alpha": 1.033648
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 21,
+   "alpha": 1.032219
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 22,
+   "alpha": 1.029581
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "weekend",
+   "hour": 23,
+   "alpha": 1.029899
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 0,
+   "alpha": 1.021048
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 1,
+   "alpha": 1.020461
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 2,
+   "alpha": 1.029273
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 3,
+   "alpha": 1.029981
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 4,
+   "alpha": 1.032538
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 5,
+   "alpha": 1.034888
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 6,
+   "alpha": 1.033288
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 7,
+   "alpha": 1.034539
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 8,
+   "alpha": 1.038087
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 9,
+   "alpha": 1.034054
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 10,
+   "alpha": 1.037557
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 11,
+   "alpha": 1.035519
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 12,
+   "alpha": 1.037908
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 13,
+   "alpha": 1.038816
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 14,
+   "alpha": 1.035948
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 15,
+   "alpha": 1.038404
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 16,
+   "alpha": 1.047848
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 17,
+   "alpha": 1.038846
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 18,
+   "alpha": 1.030037
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 19,
+   "alpha": 1.021736
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 20,
+   "alpha": 1.023515
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 21,
+   "alpha": 1.023103
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 22,
+   "alpha": 1.024641
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 0,
+   "day_type": "holiday",
+   "hour": 23,
+   "alpha": 1.019546
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 0,
+   "alpha": 1.030764
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 1,
+   "alpha": 1.033464
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 2,
+   "alpha": 1.036522
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 3,
+   "alpha": 1.037351
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 4,
+   "alpha": 1.038175
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 5,
+   "alpha": 1.038338
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 6,
+   "alpha": 1.045005
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 7,
+   "alpha": 1.066054
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 8,
+   "alpha": 1.075504
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 9,
+   "alpha": 1.045535
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 10,
+   "alpha": 1.036081
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 11,
+   "alpha": 1.036541
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 12,
+   "alpha": 1.040952
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 13,
+   "alpha": 1.039915
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 14,
+   "alpha": 1.048699
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 15,
+   "alpha": 1.058965
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 16,
+   "alpha": 1.070797
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 17,
+   "alpha": 1.07574
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 18,
+   "alpha": 1.050315
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 19,
+   "alpha": 1.037031
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 20,
+   "alpha": 1.032914
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 21,
+   "alpha": 1.032714
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 22,
+   "alpha": 1.031641
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekday",
+   "hour": 23,
+   "alpha": 1.031825
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 0,
+   "alpha": 1.029126
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 1,
+   "alpha": 1.031755
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 2,
+   "alpha": 1.032369
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 3,
+   "alpha": 1.035413
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 4,
+   "alpha": 1.038666
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 5,
+   "alpha": 1.037441
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 6,
+   "alpha": 1.042637
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 7,
+   "alpha": 1.045604
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 8,
+   "alpha": 1.044764
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 9,
+   "alpha": 1.039209
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 10,
+   "alpha": 1.043009
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 11,
+   "alpha": 1.050837
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 12,
+   "alpha": 1.056644
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 13,
+   "alpha": 1.057153
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 14,
+   "alpha": 1.05533
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 15,
+   "alpha": 1.051527
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 16,
+   "alpha": 1.049749
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 17,
+   "alpha": 1.048753
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 18,
+   "alpha": 1.042335
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 19,
+   "alpha": 1.037458
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 20,
+   "alpha": 1.033648
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 21,
+   "alpha": 1.032219
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 22,
+   "alpha": 1.029581
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "weekend",
+   "hour": 23,
+   "alpha": 1.029899
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 0,
+   "alpha": 1.021048
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 1,
+   "alpha": 1.020461
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 2,
+   "alpha": 1.029273
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 3,
+   "alpha": 1.029981
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 4,
+   "alpha": 1.032538
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 5,
+   "alpha": 1.034888
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 6,
+   "alpha": 1.033288
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 7,
+   "alpha": 1.034539
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 8,
+   "alpha": 1.038087
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 9,
+   "alpha": 1.034054
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 10,
+   "alpha": 1.037557
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 11,
+   "alpha": 1.035519
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 12,
+   "alpha": 1.037908
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 13,
+   "alpha": 1.038816
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 14,
+   "alpha": 1.035948
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 15,
+   "alpha": 1.038404
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 16,
+   "alpha": 1.047848
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 17,
+   "alpha": 1.038846
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 18,
+   "alpha": 1.030037
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 19,
+   "alpha": 1.021736
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 20,
+   "alpha": 1.023515
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 21,
+   "alpha": 1.023103
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 22,
+   "alpha": 1.024641
+  },
+  {
+   "road_class": "tertiary_residential",
+   "is_urban": 1,
+   "day_type": "holiday",
+   "hour": 23,
+   "alpha": 1.019546
+  }
+ ]
+}

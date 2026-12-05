@@ -3,6 +3,7 @@
 #include <limits>
 #include <string>
 #include <vector>
+#include "routing/cch_restrictions.h"
 
 // Transport Mode flags (bitmask)
 enum TransportMode : uint8_t {
@@ -70,6 +71,7 @@ struct CHEdge {
     uint32_t weight_ds;    // P1.2: đơn vị deciseconds (thay float weight)
     uint32_t mid_node;
     uint8_t transport_mode;
+    uint8_t road_class;    // WeatherRoadClass (0..3), 255 for shortcut
     uint32_t next;         // linked list pointer
 
     bool isShortcut() const {
@@ -91,6 +93,7 @@ struct CHGraph {
 
     // Edge Pool (linked list)
     std::vector<CHEdge> fwd_edges;
+    std::vector<EdgeRestrictionMeta> fwd_restrictions; // Parallel to fwd_edges (preprocessing only)
     std::vector<uint32_t> first_fwd;
     std::vector<CHEdge> bwd_edges;
     std::vector<uint32_t> first_bwd;
@@ -106,19 +109,26 @@ struct CHGraph {
         first_fwd.assign(n, NO_EDGE);
         first_bwd.assign(n, NO_EDGE);
         fwd_edges.reserve(n * 4);
+        fwd_restrictions.reserve(n * 4);
         bwd_edges.reserve(n * 4);
         osm_id.resize(n);
     }
 
-    void addFwdEdge(uint32_t u, uint32_t v, uint32_t weight_ds, uint32_t mid, uint8_t mode) {
+    void addFwdEdge(uint32_t u, uint32_t v, uint32_t weight_ds, uint32_t mid, uint8_t mode,
+                    uint8_t road_class = 3, const EdgeRestrictionMeta& meta = EdgeRestrictionMeta{}) {
         uint32_t idx = static_cast<uint32_t>(fwd_edges.size());
-        fwd_edges.push_back({v, weight_ds, mid, mode, first_fwd[u]});
+        fwd_edges.push_back({v, weight_ds, mid, mode, road_class, first_fwd[u]});
+        if (mid == NO_SHORTCUT) {
+            if (fwd_restrictions.size() < idx) fwd_restrictions.resize(idx);
+            fwd_restrictions.push_back(meta);
+        }
         first_fwd[u] = idx;
     }
 
-    void addBwdEdge(uint32_t u, uint32_t v, uint32_t weight_ds, uint32_t mid, uint8_t mode) {
+    void addBwdEdge(uint32_t u, uint32_t v, uint32_t weight_ds, uint32_t mid, uint8_t mode,
+                    uint8_t road_class = 3) {
         uint32_t idx = static_cast<uint32_t>(bwd_edges.size());
-        bwd_edges.push_back({v, weight_ds, mid, mode, first_bwd[u]});
+        bwd_edges.push_back({v, weight_ds, mid, mode, road_class, first_bwd[u]});
         first_bwd[u] = idx;
     }
 

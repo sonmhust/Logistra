@@ -15,9 +15,58 @@ inline SegDesc makeOrderStopSeg(const VrpOrder& o, bool is_pickup) {
         delta[d] = is_pickup ? o.load[d] : -o.load[d];
     }
     if (is_pickup) {
-        return makeNodeSeg(o.pickup_matrix_idx, o.pickup_tw_start_s, o.pickup_tw_end_s, o.service_pickup_s, delta);
+        return makeNodeSeg(
+            o.pickup_matrix_idx, o.pickup_tw_start_s, o.pickup_tw_end_s, o.service_pickup_s, delta,
+            o.pickup_dock_fee_usd, o.handling_fee_usd);
     }
-    return makeNodeSeg(o.delivery_matrix_idx, o.delivery_tw_start_s, o.delivery_tw_end_s, o.service_delivery_s, delta);
+    return makeNodeSeg(
+        o.delivery_matrix_idx, o.delivery_tw_start_s, o.delivery_tw_end_s, o.service_delivery_s, delta,
+        o.delivery_dock_fee_usd, 0.0);
+}
+
+struct RouteCostParts {
+    double total = 0.0;
+    double time_cost = 0.0;
+    double fuel_empty_cost = 0.0;
+    double fuel_load_cost = 0.0;
+    double toll_cost = 0.0;
+    double dock_handling_cost = 0.0;
+};
+
+inline RouteCostParts computeRouteCostParts(
+    const VrpVehicle& veh,
+    size_t num_stops,
+    double duration_s,
+    double dist_m,
+    double late_s,
+    double toll_usd,
+    double energy_dist_m,
+    double weighted_energy_ton_m,
+    double dock_handling_usd,
+    const SolverConfig& cfg)
+{
+    RouteCostParts parts;
+    if (num_stops == 0) return parts;
+    double travel_hours = duration_s / 3600.0;
+    double dist_km = dist_m / 1000.0;
+    double late_min = late_s / 60.0;
+
+    parts.time_cost = (veh.cost_per_hour + veh.reefer_cost_per_hour) * travel_hours;
+    if (veh.fuel_price_per_l_usd > 0.0) {
+        parts.fuel_empty_cost = veh.fuel_price_per_l_usd * veh.empty_fuel_l_per_km * (energy_dist_m / 1000.0);
+        parts.fuel_load_cost  = veh.fuel_price_per_l_usd * veh.load_fuel_l_per_ton_km * (weighted_energy_ton_m / 1000.0);
+        parts.total = veh.fixed_cost + parts.time_cost + veh.cost_per_km * dist_km
+                    + parts.fuel_empty_cost + parts.fuel_load_cost
+                    + toll_usd + dock_handling_usd + cfg.late_penalty_per_min * late_min;
+    } else {
+        parts.fuel_empty_cost = veh.cost_per_km * dist_km;
+        parts.fuel_load_cost  = 0.0;
+        parts.total = veh.fixed_cost + parts.time_cost + parts.fuel_empty_cost
+                    + toll_usd + dock_handling_usd + cfg.late_penalty_per_min * late_min;
+    }
+    parts.toll_cost = toll_usd;
+    parts.dock_handling_cost = dock_handling_usd;
+    return parts;
 }
 
 inline double computeRouteMonetaryCost(
@@ -26,16 +75,15 @@ inline double computeRouteMonetaryCost(
     double duration_s,
     double dist_m,
     double late_s,
+    double toll_usd,
+    double energy_dist_m,
+    double weighted_energy_ton_m,
+    double dock_handling_usd,
     const SolverConfig& cfg)
 {
-    if (num_stops == 0) return 0.0;
-    double travel_hours = duration_s / 3600.0;
-    double dist_km = dist_m / 1000.0;
-    double late_min = late_s / 60.0;
-    return veh.fixed_cost
-         + veh.cost_per_hour * travel_hours
-         + veh.cost_per_km * dist_km
-         + cfg.late_penalty_per_min * late_min;
+    return computeRouteCostParts(
+        veh, num_stops, duration_s, dist_m, late_s,
+        toll_usd, energy_dist_m, weighted_energy_ton_m, dock_handling_usd, cfg).total;
 }
 
 // Tính thời gian trễ tích lũy thực tế khi Soft TW được bật (nếu không cho time-warp lùi thời gian)
@@ -51,28 +99,39 @@ static bool computePropagatedSchedule(
     std::vector<double>* out_arr = nullptr,
     std::vector<double>* out_dep = nullptr,
     std::vector<double>* out_wait = nullptr,
-    std::vector<double>* out_late = nullptr)
+    std::vector<double>* out_late = nullptr,
+    double* out_toll_usd = nullptr,
+    double* out_energy_dist_m = nullptr,
+    double* out_weighted_ton_m = nullptr,
+    double* out_dock_handling_usd = nullptr)
 {
     const size_t k = stops.size();
     out_duration_s = 0.0;
     out_dist_m = 0.0;
     out_late_s = 0.0;
+    if (out_toll_usd) *out_toll_usd = 0.0;
+    if (out_energy_dist_m) *out_energy_dist_m = 0.0;
+    if (out_weighted_ton_m) *out_weighted_ton_m = 0.0;
+    if (out_dock_handling_usd) *out_dock_handling_usd = 0.0;
     if (k == 0) return true;
 
-    // Tính thời điểm xuất phát tối ưu khỏi kho: bắt đầu tại shift_start_s (hoặc đẩy muộn nếu điểm 1 mở muộn - ADW)
-    // Trước hết chạy forward từ shift_start_s để lấy thời điểm đến và độ dư đẩy lùi tại kho
     int32_t prev_idx = veh.depot_matrix_idx;
     double t = veh.shift_start_s;
     double dist = 0.0;
     double late_sum = 0.0;
+    double toll_sum = 0.0;
+    double energy_sum = 0.0;
+    double weighted_ton_m_sum = 0.0;
+    double dock_handling_sum = 0.0;
+    double cur_weight_kg = 0.0;
+    int32_t prev_order_stop_idx = -1;
+    double prev_order_dock = 0.0;
 
     if (out_arr) out_arr->assign(k, 0.0);
     if (out_dep) out_dep->assign(k, 0.0);
     if (out_wait) out_wait->assign(k, 0.0);
     if (out_late) out_late->assign(k, 0.0);
 
-    // Tìm thời điểm xuất phát muộn nhất có thể từ kho (ADW start push) mà không tăng trễ
-    // Giới hạn trên: nếu các điểm đầu chờ sớm, có thể lùi giờ xuất phát để giảm idle tại điểm đầu
     for (size_t i = 0; i < k; ++i) {
         const auto& st = stops[i];
         const auto& o = orders[st.order_idx];
@@ -81,7 +140,24 @@ static bool computePropagatedSchedule(
 
         double tt = mat.getTime(prev_idx, cur_idx);
         double dd = mat.getDist(prev_idx, cur_idx);
+        double ed = mat.getEnergyDist(prev_idx, cur_idx);
+        double tl = mat.getToll(prev_idx, cur_idx);
         dist += dd;
+        energy_sum += ed;
+        toll_sum += tl;
+        weighted_ton_m_sum += ed * (cur_weight_kg / 1000.0);
+
+        double dock_fee = st.is_pickup ? o.pickup_dock_fee_usd : o.delivery_dock_fee_usd;
+        double h_fee = st.is_pickup ? o.handling_fee_usd : 0.0;
+        if (prev_order_stop_idx == cur_idx && prev_order_dock > 0.0 && dock_fee > 0.0) {
+            dock_handling_sum += std::max(0.0, dock_fee - prev_order_dock);
+        } else {
+            dock_handling_sum += dock_fee;
+        }
+        dock_handling_sum += h_fee;
+        prev_order_stop_idx = cur_idx;
+        prev_order_dock = dock_fee;
+
         double arr = t + tt;
 
         double tw_s = st.is_pickup ? o.pickup_tw_start_s : o.delivery_tw_start_s;
@@ -95,6 +171,7 @@ static bool computePropagatedSchedule(
 
         late_sum += late;
         double dep = start_srv + srv;
+        cur_weight_kg += (st.is_pickup ? o.load[0] : -o.load[0]);
 
         if (out_arr) (*out_arr)[i] = arr;
         if (out_wait) (*out_wait)[i] = wait;
@@ -109,7 +186,16 @@ static bool computePropagatedSchedule(
     if (!mat.isReachable(prev_idx, veh.depot_matrix_idx)) return false;
     double tt_ret = mat.getTime(prev_idx, veh.depot_matrix_idx);
     double dd_ret = mat.getDist(prev_idx, veh.depot_matrix_idx);
+    double ed_ret = mat.getEnergyDist(prev_idx, veh.depot_matrix_idx);
+    double tl_ret = mat.getToll(prev_idx, veh.depot_matrix_idx);
     dist += dd_ret;
+    energy_sum += ed_ret;
+    toll_sum += tl_ret;
+    weighted_ton_m_sum += ed_ret * (cur_weight_kg / 1000.0);
+    if (out_toll_usd) *out_toll_usd = toll_sum;
+    if (out_energy_dist_m) *out_energy_dist_m = energy_sum;
+    if (out_weighted_ton_m) *out_weighted_ton_m = weighted_ton_m_sum;
+    if (out_dock_handling_usd) *out_dock_handling_usd = dock_handling_sum;
     double end_time = t + tt_ret;
     if (end_time > veh.shift_end_s + cfg.max_late_s + EPS) return false;
     if (dist > veh.max_distance_km * 1000.0 + EPS) return false;
@@ -158,7 +244,9 @@ SegDesc makeNodeSeg(
     double tw_open_s,
     double tw_close_s,
     double service_s,
-    const std::array<double, NUM_LOAD_DIMS>& load_delta)
+    const std::array<double, NUM_LOAD_DIMS>& load_delta,
+    double dock_fee_usd,
+    double handling_fee_usd)
 {
     SegDesc s;
     s.empty = false;
@@ -170,6 +258,12 @@ SegDesc makeNodeSeg(
     s.latest = tw_close_s;
     s.time_warp = 0.0;
     s.dist_m = 0.0;
+    s.toll_usd = 0.0;
+    s.energy_dist_m = 0.0;
+    s.weighted_energy_ton_m = 0.0;
+    s.dock_handling_usd = dock_fee_usd + handling_fee_usd;
+    s.first_dock_usd = dock_fee_usd;
+    s.last_dock_usd = dock_fee_usd;
     s.q_net = load_delta;
     for (int d = 0; d < NUM_LOAD_DIMS; ++d) {
         s.q_max[d] = std::max(0.0, load_delta[d]);
@@ -194,7 +288,26 @@ SegDesc concatSeg(const SegDesc& a, const SegDesc& b, const VrpMatrixView& mat) 
     res.reachable = true;
     double tau = mat.getTime(a.last_idx, b.first_idx);
     double d_m = mat.getDist(a.last_idx, b.first_idx);
+    double e_m = mat.getEnergyDist(a.last_idx, b.first_idx);
+    double tl  = mat.getToll(a.last_idx, b.first_idx);
+
     res.dist_m = a.dist_m + d_m + b.dist_m;
+    res.toll_usd = a.toll_usd + tl + b.toll_usd;
+    res.energy_dist_m = a.energy_dist_m + e_m + b.energy_dist_m;
+
+    double load_ton_a = a.q_net[0] / 1000.0;
+    res.weighted_energy_ton_m = a.weighted_energy_ton_m
+                              + load_ton_a * e_m
+                              + b.weighted_energy_ton_m
+                              + load_ton_a * b.energy_dist_m;
+
+    // Gộp phí vào cổng nếu hai điểm dừng đơn hàng liên tiếp trùng cùng một kho/địa điểm
+    double dock_dedup = (a.last_idx == b.first_idx && a.last_dock_usd > 0.0 && b.first_dock_usd > 0.0)
+                      ? std::min(a.last_dock_usd, b.first_dock_usd)
+                      : 0.0;
+    res.dock_handling_usd = a.dock_handling_usd + b.dock_handling_usd - dock_dedup;
+    res.first_dock_usd = a.first_dock_usd;
+    res.last_dock_usd = b.last_dock_usd;
 
     double delta = a.duration - a.time_warp + tau;
     double d_wt = std::max(0.0, b.earliest - delta - a.latest);
@@ -273,11 +386,15 @@ void buildRoutePrecomp(
         out.current_dist_m = out.full.dist_m;
         out.current_late_s = 0.0;
         out.current_cost = computeRouteMonetaryCost(
-            veh, k, out.current_duration_s, out.current_dist_m, 0.0, cfg);
+            veh, k, out.current_duration_s, out.current_dist_m, 0.0,
+            out.full.toll_usd, out.full.energy_dist_m, out.full.weighted_energy_ton_m,
+            out.full.dock_handling_usd, cfg);
     } else {
         // Soft TW: tính trễ tích lũy chính xác O(k)
         double dur = 0.0, dist = 0.0, late = 0.0;
-        if (!computePropagatedSchedule(veh, stops, orders, mat, cfg, dur, dist, late)) {
+        double tl = 0.0, ed = 0.0, wt = 0.0, dh = 0.0;
+        if (!computePropagatedSchedule(veh, stops, orders, mat, cfg, dur, dist, late,
+                                       nullptr, nullptr, nullptr, nullptr, &tl, &ed, &wt, &dh)) {
             out.feasible = false;
             out.current_cost = 1e18;
         } else {
@@ -285,7 +402,7 @@ void buildRoutePrecomp(
             out.current_duration_s = dur;
             out.current_dist_m = dist;
             out.current_late_s = late;
-            out.current_cost = computeRouteMonetaryCost(veh, k, dur, dist, late, cfg);
+            out.current_cost = computeRouteMonetaryCost(veh, k, dur, dist, late, tl, ed, wt, dh, cfg);
         }
     }
 }
@@ -397,7 +514,10 @@ InsertEvalResult evalInsertAt(
         }
     }
 
-    double new_cost = computeRouteMonetaryCost(veh, stops.size() + 2, new_dur, new_dist, new_late, cfg);
+    double new_cost = computeRouteMonetaryCost(
+        veh, stops.size() + 2, new_dur, new_dist, new_late,
+        full.toll_usd, full.energy_dist_m, full.weighted_energy_ton_m,
+        full.dock_handling_usd, cfg);
     double delta_cost = new_cost - pre.current_cost;
 
     // Double-Horizon lookahead: phạt nhẹ mức mất slack (L - E) ở vùng ngoài cam kết
@@ -511,7 +631,10 @@ InsertEvalResult findBestInsertInRoute(
                 }
             }
 
-            double new_cost = computeRouteMonetaryCost(veh, stops.size() + 2, new_dur, new_dist, new_late, cfg);
+            double new_cost = computeRouteMonetaryCost(
+                veh, stops.size() + 2, new_dur, new_dist, new_late,
+                full.toll_usd, full.energy_dist_m, full.weighted_energy_ton_m,
+                full.dock_handling_usd, cfg);
             double delta_cost = new_cost - pre.current_cost;
 
             double old_slack = std::max(0.0, pre.full.latest - pre.full.earliest);
@@ -552,18 +675,39 @@ void finalizeRouteSchedule(
         route.total_dist_m = 0.0;
         route.total_late_s = 0.0;
         route.route_cost = 0.0;
+        route.time_cost = 0.0;
+        route.fuel_empty_cost = 0.0;
+        route.fuel_load_cost = 0.0;
+        route.toll_cost = 0.0;
+        route.dock_handling_cost = 0.0;
+        route.ton_km = 0.0;
         route.feasible = true;
         return;
     }
 
     std::vector<double> arr, dep, wait, late;
     double dur = 0.0, dist = 0.0, late_sum = 0.0;
-    bool ok = computePropagatedSchedule(veh, route.stops, orders, mat, cfg, dur, dist, late_sum, &arr, &dep, &wait, &late);
+    double tl = 0.0, ed = 0.0, wt = 0.0, dh = 0.0;
+    bool ok = computePropagatedSchedule(
+        veh, route.stops, orders, mat, cfg, dur, dist, late_sum,
+        &arr, &dep, &wait, &late, &tl, &ed, &wt, &dh);
     route.feasible = ok;
     route.total_time_s = dur;
     route.total_dist_m = dist;
     route.total_late_s = late_sum;
-    route.route_cost = ok ? computeRouteMonetaryCost(veh, route.stops.size(), dur, dist, late_sum, cfg) : 1e18;
+    if (ok) {
+        RouteCostParts parts = computeRouteCostParts(
+            veh, route.stops.size(), dur, dist, late_sum, tl, ed, wt, dh, cfg);
+        route.route_cost = parts.total;
+        route.time_cost = parts.time_cost;
+        route.fuel_empty_cost = parts.fuel_empty_cost;
+        route.fuel_load_cost = parts.fuel_load_cost;
+        route.toll_cost = parts.toll_cost;
+        route.dock_handling_cost = parts.dock_handling_cost;
+        route.ton_km = wt / 1000.0;
+    } else {
+        route.route_cost = 1e18;
+    }
 
     std::array<double, NUM_LOAD_DIMS> cur_load{};
     for (size_t i = 0; i < route.stops.size(); ++i) {
@@ -647,16 +791,23 @@ NaiveCheckResult naiveEvaluateRoute(
     }
 
     double dur = 0.0, dist = 0.0, late = 0.0;
-    if (!computePropagatedSchedule(veh, stops, orders, mat, cfg, dur, dist, late)) {
+    double tl = 0.0, ed = 0.0, wt = 0.0, dh = 0.0;
+    if (!computePropagatedSchedule(veh, stops, orders, mat, cfg, dur, dist, late,
+                                   nullptr, nullptr, nullptr, nullptr, &tl, &ed, &wt, &dh)) {
         out.fail_reason = UnservedReasonCode::TIME_WINDOW_INFEASIBLE;
         return out;
     }
 
+    RouteCostParts parts = computeRouteCostParts(veh, stops.size(), dur, dist, late, tl, ed, wt, dh, cfg);
     out.feasible = true;
     out.total_duration_s = dur;
     out.total_dist_m = dist;
     out.total_late_s = late;
-    out.total_cost = computeRouteMonetaryCost(veh, stops.size(), dur, dist, late, cfg);
+    out.total_toll_usd = parts.toll_cost;
+    out.total_fuel_empty_usd = parts.fuel_empty_cost;
+    out.total_fuel_load_usd = parts.fuel_load_cost;
+    out.total_dock_handling_usd = parts.dock_handling_cost;
+    out.total_cost = parts.total;
     return out;
 }
 

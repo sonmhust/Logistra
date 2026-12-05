@@ -17,8 +17,10 @@ data/
 osmium-tool-master/
 libosmium-2.23.1/
 
-# Python cache
+# Python cache & offline dev tools
 __pycache__/
+.pytest_cache/
+tools/
 *.pyc
 *.pyd
 

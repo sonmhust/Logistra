@@ -52,6 +52,10 @@ struct VrpOrder {
     bool must_go = false;
     // Nếu đơn đã được lấy hàng và đang nằm trong vùng đóng băng của một xe, pinned_vehicle_idx >= 0
     int32_t pinned_vehicle_idx = -1;
+    // Stage 4: Phí bến bãi & bốc xếp
+    double pickup_dock_fee_usd = 0.0;
+    double delivery_dock_fee_usd = 0.0;
+    double handling_fee_usd = 0.0;
 };
 
 struct VrpVehicle {
@@ -68,6 +72,12 @@ struct VrpVehicle {
     double cost_per_km = 1.2;
     double cost_per_hour = 35.0;
     double max_distance_km = 1e9;
+    // Stage 4: Hồ sơ ma trận & nhiên liệu theo tải trọng
+    int32_t routing_profile_idx = 0;
+    double fuel_price_per_l_usd = 0.0;     // <= 0.0 -> dùng công thức phẳng cost_per_km
+    double empty_fuel_l_per_km = 0.0;
+    double load_fuel_l_per_ton_km = 0.0;
+    double reefer_cost_per_hour = 0.0;
 };
 
 struct RouteStop {
@@ -92,6 +102,12 @@ struct VehicleRoute {
     double total_dist_m = 0.0;
     double total_late_s = 0.0;
     double route_cost = 0.0;
+    double time_cost = 0.0;
+    double fuel_empty_cost = 0.0;
+    double fuel_load_cost = 0.0;
+    double toll_cost = 0.0;
+    double dock_handling_cost = 0.0;
+    double ton_km = 0.0;
     bool feasible = true;
 };
 
@@ -126,6 +142,8 @@ struct VrpMatrixView {
     const double* time_s = nullptr;
     const double* dist_m = nullptr;
     const uint8_t* reachable = nullptr;
+    const double* toll_usd = nullptr;      // Optional (nullptr = 0)
+    const double* energy_dist_m = nullptr; // Optional (nullptr = dist_m)
 
     inline bool isReachable(int32_t i, int32_t j) const {
         if (i < 0 || j < 0 || static_cast<size_t>(i) >= n || static_cast<size_t>(j) >= n) return false;
@@ -137,7 +155,25 @@ struct VrpMatrixView {
     inline double getDist(int32_t i, int32_t j) const {
         return dist_m[static_cast<size_t>(i) * n + static_cast<size_t>(j)];
     }
+    inline double getToll(int32_t i, int32_t j) const {
+        return toll_usd ? toll_usd[static_cast<size_t>(i) * n + static_cast<size_t>(j)] : 0.0;
+    }
+    inline double getEnergyDist(int32_t i, int32_t j) const {
+        return energy_dist_m ? energy_dist_m[static_cast<size_t>(i) * n + static_cast<size_t>(j)]
+                             : getDist(i, j);
+    }
 };
+
+inline const VrpMatrixView& selectVehicleMatrix(
+    const std::vector<VrpMatrixView>& mats,
+    const VrpVehicle& veh)
+{
+    int32_t pidx = veh.routing_profile_idx;
+    if (pidx >= 0 && static_cast<size_t>(pidx) < mats.size()) {
+        return mats[static_cast<size_t>(pidx)];
+    }
+    return mats[0];
+}
 
 struct VrpSolution {
     std::vector<VehicleRoute> routes;
@@ -145,6 +181,10 @@ struct VrpSolution {
     double total_cost = 0.0;
     double fixed_cost_sum = 0.0;
     double travel_cost_sum = 0.0;
+    double toll_cost_sum = 0.0;
+    double fuel_empty_cost_sum = 0.0;
+    double fuel_load_cost_sum = 0.0;
+    double dock_handling_cost_sum = 0.0;
     double late_penalty_sum = 0.0;
     double unserved_penalty_sum = 0.0;
     double solve_ms = 0.0;

@@ -1,0 +1,115 @@
+# Phase 7 — Hệ số nghiên cứu chuẩn Mỹ (FHWA & HCM/BPR) cho đường phố không có cảm biến tốc độ trực tiếp
+# Dùng ở bước build_street_labels.py để tính đáp án `alpha` (label_source = "count_based")
+# cho các cấp đường ngoài cao tốc: primary_secondary, tertiary_residential, other.
+#
+# Nguồn học thuật & tiêu chuẩn kỹ thuật:
+# 1. Công thức độ trễ theo lưu lượng BPR cho đường đô thị có nút giao tín hiệu:
+#    - Bureau of Public Roads (1964), Traffic Assignment Manual;
+#    - TRB NCHRP Report 365 ("Travel Estimation Techniques for Urban Planning", Chapter 9, Table 29)
+#      & FHWA Travel Model Improvement Program (TMIP): đường trục đô thị có đèn tín hiệu có hệ số trễ
+#      cao hơn cao tốc thông suốt (a = 0.25 - 0.30, b = 4.0).
+#    alpha_congestion = (1.0 + a * (V / C) ** b) / (1.0 + a * (V_night / C) ** b)
+#
+# 2. Sức chứa tối thiểu 1 làn có đèn tín hiệu / giao cắt (HCM 6th Edition, Ch. 18 & 20, g/C ~ 0.40-0.45):
+#    - Principal / Minor Arterial (primary_secondary): sàn 1 làn ~450 veh/h; C_station = max(450, p98 / 0.92)
+#    - Collector / Local Residential (tertiary_residential): sàn ~200 veh/h; C_station = max(200, p98 / 0.85)
+#    - Non-designated / Minor Industrial / Other (other): sàn ~120 veh/h; C_station = max(120, p98 / 0.80)
+#
+# 3. Hệ số giảm tốc độ do thời tiết (Mưa / Tuyết / Đóng băng / Đường ướt) —
+#    U.S. DOT Federal Highway Administration (FHWA) Road Weather Management Program:
+#    - Goodwin, L.C. (2002), "Weather Impacts on Arterial Traffic Flow", Mitretek Systems / FHWA.
+#      * Mưa nhẹ (Light Rain, 0.1 - 2.5 mm/h): giảm tốc 6% - 10% trên đường trục đô thị (speed factor ~0.92)
+#      * Mưa vừa (Moderate Rain, 2.5 - 7.6 mm/h): giảm tốc 10% - 15% (speed factor ~0.87)
+#      * Mưa to (Heavy Rain, >= 7.6 mm/h): giảm tốc 14% - 20% (speed factor ~0.82)
+#      * Mưa cực đoan (>= 25.0 mm/h): giảm tốc 22% - 30% (speed factor ~0.74)
+#    - Hranac, R. et al. (2006), "Empirical Studies on Traffic Flow in Inclement Weather",
+#      FHWA-HOP-07-073, U.S. Department of Transportation:
+#      * Tuyết rơi nhẹ (< 1.0 cm/h): giảm tốc 11% - 15%
+#      * Tuyết rơi dày (>= 1.0 cm/h): giảm tốc 25% - 38%
+#      * Đường đóng băng (icy: temp <= 0°C & có mưa/tuyết/ẩm ướt): giảm tốc 30% - 42%
+#      * Mặt đường còn ướt sau mưa (rain_last_3h >= 1.5 mm dù giờ hiện tại khô): giảm tốc ~3% - 5%
+#      * Sương mù / gió giật mạnh (>= 50 km/h): giảm tốc phụ ~2% - 5%
+
+sources:
+  bpr_reference: "U.S. Bureau of Public Roads (1964), Traffic Assignment Manual; TRB HCM 6th Ed."
+  fhwa_arterial_weather: "Goodwin, L.C. (2002), Weather Impacts on Arterial Traffic Flow, FHWA Road Weather Management Program."
+  fhwa_empirical_inclement: "Hranac, R. et al. (2006), Empirical Studies on Traffic Flow in Inclement Weather, Report FHWA-HOP-07-073."
+
+alpha_bounds:
+  min_alpha: 0.50
+  max_alpha: 5.00
+
+bpr_parameters:
+  primary_secondary:
+    a: 0.28
+    b: 4.0
+    default_directional_capacity_vph: 450.0
+    p98_utilization_ratio: 0.92
+  tertiary_residential:
+    a: 0.24
+    b: 4.0
+    default_directional_capacity_vph: 200.0
+    p98_utilization_ratio: 0.85
+  other:
+    a: 0.22
+    b: 4.0
+    default_directional_capacity_vph: 120.0
+    p98_utilization_ratio: 0.80
+
+# Ánh xạ mã ARTCLASS của Seattle Street Network Database (SDOT) -> road_class chuẩn Phase 5/7
+sdot_artclass_mapping:
+  5: "motorway_trunk"        # Interstate/Freeway
+  4: "motorway_trunk"        # State Route/Freeway
+  1: "primary_secondary"     # Principal Arterial
+  2: "primary_secondary"     # Minor Arterial
+  9: "primary_secondary"     # County Arterial
+  3: "tertiary_residential"  # Collector Arterial
+  0: "other"                 # Not Designated (Local / Non-arterial / Alley; tách local residential theo tốc độ/bề rộng ở bước xử lý)
+
+rain_thresholds_mm_h:
+  light: 0.1
+  moderate: 2.5
+  heavy: 7.6
+  extreme: 25.0
+
+# Hệ số tốc độ thời tiết (speed_factor <= 1.0; alpha_weather = 1.0 / speed_factor)
+# Theo Goodwin (2002) & Hranac et al. (2006) FHWA-HOP-07-073
+fhwa_speed_factors:
+  primary_secondary:
+    dry: 1.00
+    wet_pavement_residual: 0.965   # rain == 0 nhưng rain_last_3h >= 1.5 mm
+    rain_light: 0.93               # -7% tốc độ (FHWA arterial range 6-10%)
+    rain_moderate: 0.88            # -12% tốc độ (FHWA arterial range 10-15%)
+    rain_heavy: 0.83               # -17% tốc độ (FHWA arterial range 14-20%)
+    rain_extreme: 0.75             # -25% tốc độ
+    snow_light: 0.87               # -13% tốc độ (FHWA snow arterial 11-15%)
+    snow_heavy: 0.68               # -32% tốc độ (FHWA heavy snow 25-38%)
+    icy: 0.65                      # -35% tốc độ khi đóng băng
+  tertiary_residential:
+    dry: 1.00
+    wet_pavement_residual: 0.960
+    rain_light: 0.92
+    rain_moderate: 0.86
+    rain_heavy: 0.80
+    rain_extreme: 0.71
+    snow_light: 0.84
+    snow_heavy: 0.64
+    icy: 0.60
+  other:
+    dry: 1.00
+    wet_pavement_residual: 0.955
+    rain_light: 0.91
+    rain_moderate: 0.85
+    rain_heavy: 0.78
+    rain_extreme: 0.68
+    snow_light: 0.82
+    snow_heavy: 0.62
+    icy: 0.58
+
+secondary_weather_penalties:
+  high_wind_gust_kmh_threshold: 50.0
+  high_wind_speed_factor: 0.97
+  fog_dewpoint_spread_c: 1.0
+  fog_humidity_min_pct: 95.0
+  fog_speed_factor: 0.96
+  dark_wet_extra_factor: 0.985

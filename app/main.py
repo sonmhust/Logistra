@@ -51,7 +51,7 @@ from app.vrp.session_store import DispatchSessionManager, export_next_day_backlo
 from app.vrp.us_address import parse_us_address
 from app.vrp.xlsx_importer import import_vrp_workbook
 from app.weather.provider import OpenMeteoProvider, FixtureProvider
-from app.weather.rules import WeatherRuleEngine
+from app.weather.service import Phase7WeatherService
 
 DATA_DIR = os.environ.get("DATA_DIR", "/app/data")
 ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
@@ -104,42 +104,62 @@ cache: redis.Redis = None
 admin_overrides: dict = {}
 next_override_id: int = 1
 weather_grid = None
-weather_engine = WeatherRuleEngine()
+weather_service: Optional[Phase7WeatherService] = None
 WEATHER_FIXTURE_PATH = os.environ.get(
     "WEATHER_FIXTURE",
     os.path.join(os.path.dirname(__file__), "weather", "fixtures", "seattle_heavy_rain.json"),
 )
 WEATHER_PROVIDER_MODE = os.environ.get("WEATHER_PROVIDER", "openmeteo")
+PHASE7_BG_ENABLED = os.environ.get("PHASE7_BG_ENABLED", "1") != "0"
 
 
-def _refresh_weather_internal(provider_mode: Optional[str] = None) -> dict:
+def _build_default_weather_provider(mode: Optional[str] = None):
+    m = (mode or WEATHER_PROVIDER_MODE).strip().lower()
+    if m == "fixture":
+        return FixtureProvider(WEATHER_FIXTURE_PATH)
+    return OpenMeteoProvider()
+
+
+def _ensure_weather_service() -> Phase7WeatherService:
+    global weather_service
+    if weather_service is None:
+        weather_service = Phase7WeatherService(
+            routing_engine_mod=routing_engine,
+            cch_ctx=cch_ctx,
+            weather_grid=weather_grid,
+            session_manager_getter=lambda: vrp_session_manager,
+            provider=_build_default_weather_provider(),
+            live_log_dir=os.path.join(DATA_DIR, "phase7", "live_log"),
+        )
+    else:
+        weather_service.bind_engine(
+            routing_engine_mod=routing_engine,
+            cch_ctx=cch_ctx,
+            weather_grid=weather_grid,
+            session_manager_getter=lambda: vrp_session_manager,
+        )
+    return weather_service
+
+
+def _refresh_weather_internal(
+    provider_mode: Optional[str] = None,
+    force_lattice: bool = True,
+    force_active: bool = True,
+) -> dict:
     if weather_grid is None:
         return {"ok": False, "reason": "weather_grid_not_ready"}
-    mode = provider_mode or WEATHER_PROVIDER_MODE
+    svc = _ensure_weather_service()
+    prov_ovr = _build_default_weather_provider(provider_mode) if provider_mode else None
     try:
-        if mode == "fixture":
-            prov = FixtureProvider(WEATHER_FIXTURE_PATH)
-        else:
-            prov = OpenMeteoProvider(timeout_s=5.0, max_retries=1)
-
-        # Lấy tối đa 150 ô quanh tâm để đảm bảo latency < 5s khi demo
-        n_cells = weather_grid.num_cells()
-        centers = []
-        for cid in range(min(n_cells, 150)):
-            b = weather_grid.get_cell_bbox(cid)
-            centers.append((cid, b.center_lat, b.center_lon))
-
-        mm_map = prov.fetch_precipitation(centers)
-        changed = weather_engine.update(mm_map)
-        if mode == "fixture":
-            # Force-apply heavy rain immediately in simulation mode bypassing 2-cycle hysteresis
-            changed = weather_engine.update(mm_map) or changed
-        if changed or mode == "fixture":
-            weather_engine.metric_bump = getattr(weather_engine, "metric_bump", 0) + 1
-        return {"ok": True, "cells": len(mm_map), "changed": changed, "metric_bump": getattr(weather_engine, "metric_bump", 0), "stale": False}
+        return svc.run_cycle(
+            force_lattice=force_lattice,
+            force_active=force_active,
+            provider_override=prov_ovr,
+            customize_cch=True,
+        )
     except Exception as exc:
-        weather_engine.check_stale()
-        return {"ok": False, "error": str(exc), "stale": weather_engine.stale}
+        st = svc.status_dict()
+        return {"ok": False, "error": str(exc), "stale": st.get("weather_stale", True)}
 
 
 @app.on_event("startup")
@@ -234,6 +254,24 @@ def load_data():
     except Exception as e:
         print(f"[startup] Lỗi khởi tạo WA5TierGeocoder: {e}")
         vrp_geocoder = None
+
+    # --- Khởi tạo dịch vụ thời tiết Phase 7 (mô hình LightGBM + 2 lớp Open-Meteo) ---
+    try:
+        svc = _ensure_weather_service()
+        print(
+            f"[startup] Phase7WeatherService ready: mode={svc.model.mode}, "
+            f"model={svc.model.model_version}, has_arc_classes={getattr(cch_ctx, 'has_arc_classes', False)}"
+        )
+        if PHASE7_BG_ENABLED and cch_ctx is not None and weather_grid is not None:
+            svc.start_background()
+    except Exception as e:
+        print(f"[startup] Lỗi khởi tạo Phase7WeatherService: {e}")
+
+
+@app.on_event("shutdown")
+def shutdown_services():
+    if weather_service is not None:
+        weather_service.stop_background()
 
 
 # ──────────────────────────────────────────────
@@ -409,19 +447,82 @@ async def compute_route(
     return out
 
 
-# ──────────────────────────────────────────────
-# Endpoint 1: Nhận toạ độ trực tiếp (System2System / click bản đồ)
-# ──────────────────────────────────────────────
+from app.routing.tolls import WsdotTollSchedule, build_cpp_routing_profile
 class CoordsRouteRequest(BaseModel):
     lat_a: float
     lon_a: float
     lat_b: float
     lon_b: float
     mode: int = 1  # 1 = MODE_CAR
+    profile: Optional[str] = None
+    weight_kg: Optional[float] = None
+    height_m: Optional[float] = None
+    length_m: Optional[float] = None
+    axles: Optional[int] = None
+    hazmat: bool = False
+    avoid_tolls: bool = False
+    payment_method: Optional[str] = None
 
 @app.post("/route/coords", summary="Tìm đường từ toạ độ GPS")
 async def route_from_coords(req: CoordsRouteRequest, response: Response, format: str = "legacy", metric: str = "current"):
-    return await compute_route(req.lat_a, req.lon_a, req.lat_b, req.lon_b, req.mode, format, response, metric)
+    has_prof_ovr = any([
+        req.profile is not None,
+        req.weight_kg is not None,
+        req.height_m is not None,
+        req.length_m is not None,
+        req.axles is not None,
+        req.hazmat,
+        req.avoid_tolls,
+        req.payment_method is not None,
+    ])
+    if not has_prof_ovr:
+        return await compute_route(req.lat_a, req.lon_a, req.lat_b, req.lon_b, req.mode, format, response, metric)
+
+    if not cch_ctx or not snap:
+        raise HTTPException(status_code=503, detail="CCH Routing engine chưa sẵn sàng")
+    use_base = (metric or "current").lower() == "base"
+    sched = WsdotTollSchedule()
+    prof = build_cpp_routing_profile(
+        routing_engine,
+        sched,
+        profile_name=req.profile,
+        height_m=req.height_m,
+        gross_weight_kg=req.weight_kg,
+        length_m=req.length_m,
+        axles=req.axles,
+        is_hazmat=req.hazmat,
+        avoid_tolls=req.avoid_tolls,
+        payment_method=req.payment_method,
+    )
+    snap_from = routing_engine.snap_nearest_cch_for_profile(snap, cch_ctx, prof, req.lat_a, req.lon_a)
+    snap_to = routing_engine.snap_nearest_cch_for_profile(snap, cch_ctx, prof, req.lat_b, req.lon_b)
+    if not snap_from.valid or not snap_to.valid or snap_from.dist_m > MAX_SNAP_DIST_M or snap_to.dist_m > MAX_SNAP_DIST_M:
+        raise HTTPException(status_code=400, detail="Toạ độ không hợp lệ hoặc nằm ngoài mạng đường cho loại xe này.")
+    route = routing_engine.find_shortest_path_cch_profile(cch_ctx, snap_from, snap_to, prof, use_base)
+    if not route.valid:
+        raise HTTPException(status_code=404, detail="Không tìm thấy đường đi hợp lệ cho loại xe này.")
+    if response is not None:
+        response.headers["X-Metric-Version"] = str(route.metric_version)
+        response.headers["Cache-Control"] = "no-store"
+    out = {
+        "success": True,
+        "metric_version": route.metric_version,
+        "distance_m": round(route.distance_m, 2),
+        "distance_km": round(route.distance_m / 1000.0, 3),
+        "time_s": round(route.time_s, 2),
+        "time_min": round(route.time_s / 60.0, 2),
+        "toll_usd": round(float(route.toll_usd), 2),
+        "tolls_crossed": sched.describe_gantries(list(route.gantries_crossed), axles=prof.axles, payment_method=req.payment_method),
+        "estimated_fuel_usd": round(float(route.estimated_fuel_usd), 2),
+        "generalized_cost_usd": round(float(route.generalized_cost_usd), 2),
+        "snap_from": {"lat": snap_from.proj_lat, "lon": snap_from.proj_lon, "dist_m": round(snap_from.dist_m, 1), "t": round(snap_from.t, 4)},
+        "snap_to": {"lat": snap_to.proj_lat, "lon": snap_to.proj_lon, "dist_m": round(snap_to.dist_m, 1), "t": round(snap_to.t, 4)},
+    }
+    if (format or "legacy").lower() == "polyline" and hasattr(routing_engine, "encode_polyline"):
+        out["polyline"] = routing_engine.encode_polyline(route.path_coords)
+    else:
+        out["path_coords"] = route.path_coords
+    return out
 
 
 # ──────────────────────────────────────────────
@@ -542,17 +643,29 @@ def force_metric_rebuild(authorization: Optional[str] = Header(default=None)):
     return {"status": "scheduled", "version": cch_ctx.metric_version() if cch_ctx else 0}
 
 
-@app.get("/weather/cells", summary="GeoJSON lưới ô thời tiết & hệ số tốc độ (P5.4)")
-def get_weather_cells():
+@app.get("/weather/status", summary="Trạng thái dịch vụ thời tiết & mô hình Phase 7")
+def get_weather_status(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return _ensure_weather_service().status_dict()
+
+
+@app.get("/weather/cells", summary="GeoJSON lưới ô thời tiết, nguồn dữ liệu, alpha theo 4 loại đường & hệ số đã áp")
+def get_weather_cells(response: Response, active_only: bool = Query(default=False)):
+    response.headers["Cache-Control"] = "no-store"
     if weather_grid is None:
         return {"type": "FeatureCollection", "features": []}
-    return weather_engine.to_geojson(weather_grid)
+    return _ensure_weather_service().to_geojson(weather_grid, active_only=active_only)
 
 
-@app.post("/admin/weather/refresh", summary="Cập nhật dữ liệu mưa ngay lập tức (OpenMeteo/Fixture)")
-def refresh_weather(provider: Optional[str] = None, authorization: Optional[str] = Header(default=None)):
+@app.post("/admin/weather/refresh", summary="Chạy ngay 1 chu kỳ lấy thời tiết & cập nhật hệ số Phase 7")
+def refresh_weather(
+    provider: Optional[str] = None,
+    force_lattice: bool = Query(default=True),
+    force_active: bool = Query(default=True),
+    authorization: Optional[str] = Header(default=None),
+):
     _verify_admin(authorization)
-    return _refresh_weather_internal(provider)
+    return _refresh_weather_internal(provider, force_lattice=force_lattice, force_active=force_active)
 
 
 from collections import OrderedDict
@@ -575,6 +688,14 @@ class MatrixRequest(BaseModel):
     metric: str = "current"
     flat: bool = False
     store_session: bool = True
+    profile: Optional[str] = None
+    weight_kg: Optional[float] = None
+    height_m: Optional[float] = None
+    length_m: Optional[float] = None
+    axles: Optional[int] = None
+    hazmat: bool = False
+    avoid_tolls: bool = False
+    payment_method: Optional[str] = None
 
 
 def _serialize_matrix_result(mat, point_ids: List[Optional[str]], matrix_id: Optional[str], flat: bool) -> dict:
@@ -591,21 +712,27 @@ def _serialize_matrix_result(mat, point_ids: List[Optional[str]], matrix_id: Opt
             "snap_dist_m": round(sm.snap_dist_m, 1) if sm.valid else None,
         })
 
+    has_tolls = hasattr(mat, "toll_usd") and len(mat.toll_usd) == n * n
     if flat:
         time_out = [None if r == 0 else round(t, 2) for r, t in zip(mat.reachable, mat.time_s)]
         dist_out = [None if r == 0 else round(d, 2) for r, d in zip(mat.reachable, mat.dist_m)]
+        toll_out = [None if r == 0 else round(tl, 2) for r, tl in zip(mat.reachable, mat.toll_usd)] if has_tolls else None
     else:
         time_out = []
         dist_out = []
+        toll_out = [] if has_tolls else None
         reach = mat.reachable
         ts = mat.time_s
         dm = mat.dist_m
+        tlm = mat.toll_usd if has_tolls else None
         for i in range(n):
             base = i * n
             time_out.append([None if reach[base + j] == 0 else round(ts[base + j], 2) for j in range(n)])
             dist_out.append([None if reach[base + j] == 0 else round(dm[base + j], 2) for j in range(n)])
+            if has_tolls:
+                toll_out.append([None if reach[base + j] == 0 else round(tlm[base + j], 2) for j in range(n)])
 
-    return {
+    res = {
         "success": bool(mat.valid),
         "matrix_id": matrix_id,
         "n": n,
@@ -616,13 +743,26 @@ def _serialize_matrix_result(mat, point_ids: List[Optional[str]], matrix_id: Opt
         "time_s": time_out,
         "dist_m": dist_out,
     }
+    if toll_out is not None:
+        res["toll_usd"] = toll_out
+    return res
 
 
-@app.post("/route/matrix", summary="Ma trận CCH 2 kênh (time_s, dist_m) & mở rộng động (N+m)x(N+m)")
+@app.post("/route/matrix", summary="Ma trận CCH đa kênh (time_s, dist_m, toll_usd) & mở rộng động (N+m)x(N+m)")
 def compute_route_matrix(req: MatrixRequest, response: Response):
     if not cch_ctx or not snap or not hasattr(routing_engine, "compute_cch_matrix"):
         raise HTTPException(status_code=503, detail="CCH Matrix Engine chưa sẵn sàng.")
     use_base = (req.metric == "base")
+    has_prof_ovr = any([
+        req.profile is not None,
+        req.weight_kg is not None,
+        req.height_m is not None,
+        req.length_m is not None,
+        req.axles is not None,
+        req.hazmat,
+        req.avoid_tolls,
+        req.payment_method is not None,
+    ])
 
     if req.matrix_id:
         entry = matrix_sessions.get(req.matrix_id)
@@ -644,9 +784,27 @@ def compute_route_matrix(req: MatrixRequest, response: Response):
         if len(req.points) > 2500:
             raise HTTPException(status_code=400, detail="Số điểm vượt quá giới hạn an toàn (2500 điểm).")
         inputs = [routing_engine.MatrixStopInput(p.lat, p.lon) for p in req.points]
-        mat = routing_engine.compute_cch_matrix(
-            cch_ctx, snap, inputs, MATRIX_THREADS, MAX_INTERIOR_SNAP_DIST_M, use_base
-        )
+        if has_prof_ovr and hasattr(routing_engine, "compute_cch_matrix_for_profile"):
+            sched = WsdotTollSchedule()
+            prof = build_cpp_routing_profile(
+                routing_engine,
+                sched,
+                profile_name=req.profile,
+                height_m=req.height_m,
+                gross_weight_kg=req.weight_kg,
+                length_m=req.length_m,
+                axles=req.axles,
+                is_hazmat=req.hazmat,
+                avoid_tolls=req.avoid_tolls,
+                payment_method=req.payment_method,
+            )
+            mat = routing_engine.compute_cch_matrix_for_profile(
+                cch_ctx, snap, inputs, prof, MATRIX_THREADS, MAX_INTERIOR_SNAP_DIST_M, use_base
+            )
+        else:
+            mat = routing_engine.compute_cch_matrix(
+                cch_ctx, snap, inputs, MATRIX_THREADS, MAX_INTERIOR_SNAP_DIST_M, use_base
+            )
         all_ids = [p.id for p in req.points]
         mid = None
         if req.store_session:
@@ -1171,7 +1329,7 @@ def vrp_rolling_tick_session(
         routing_engine_mod=routing_engine,
         cch_ctx=cch_ctx,
         snap_tree=snap,
-        weather_engine=weather_engine,
+        weather_engine=None,
         weather_grid=weather_grid,
         current_time_str=current_time,
         force_reopt=force_reopt,
@@ -1184,11 +1342,12 @@ def vrp_rolling_tick_session(
     return res
 
 
-@app.post("/vrp/plan/{session_id}/simulate-storm", summary="Bật/tắt bão mưa (Fixture P5) trên vùng hoạt động + đồng bộ CCH metric & Rolling Tick")
+@app.post("/vrp/plan/{session_id}/simulate-storm", summary="Bật/tắt bão mưa qua mô hình Phase 7 trên vùng hoạt động + đồng bộ CCH & Rolling Tick")
 def vrp_simulate_storm(
     session_id: str,
     current_time: Optional[str] = Query(default=None),
     action: str = Query(default="toggle", pattern="^(toggle|storm|clear)$"),
+    immediate: bool = Query(default=False),
 ):
     if not hasattr(routing_engine, "solve_pdptw_hybrid"):
         raise HTTPException(status_code=503, detail="C++ Hybrid Solver chưa sẵn sàng.")
@@ -1197,7 +1356,8 @@ def vrp_simulate_storm(
     if sess is None:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
 
-    currently_storm = bool(getattr(weather_engine, "storm_active", False))
+    svc = _ensure_weather_service()
+    currently_storm = bool(svc.storm_active)
     want_storm = (not currently_storm) if action == "toggle" else (action == "storm")
     return _apply_weather_wave_to_session(
         sess=sess,
@@ -1205,15 +1365,63 @@ def vrp_simulate_storm(
         current_time=current_time,
         target_cells=None,
         customize_cch=True,
+        bypass_improve_hysteresis=immediate,
     )
 
 
 class WeatherWaveReq(BaseModel):
-    wave: str = "light"  # light | storm | minor_shift | clear
+    wave: str = "light"  # light | storm | minor_shift | clear | moderate | heavy | snow_ice
     current_time: Optional[str] = None
     target_cells: Optional[List[int]] = None
     target_vehicle_id: Optional[str] = None
     customize_cch: bool = True
+
+
+def _collect_wave_cells(
+    svc: Phase7WeatherService,
+    sess: Any,
+    target_cells: Optional[List[int]],
+    target_vehicle_id: Optional[str],
+) -> Set[int]:
+    if target_cells:
+        return {int(c) for c in target_cells}
+    if weather_grid is None:
+        return set()
+
+    seed_cids: List[int] = []
+    if target_vehicle_id:
+        for v_idx, r in enumerate(sess.cpp_routes):
+            if sess.vehicles[v_idx].vehicle_id == target_vehicle_id:
+                dep_lid = sess.depot_loc_by_id.get(sess.vehicles[v_idx].depot_id)
+                if dep_lid and dep_lid in sess.loc_by_id:
+                    dgl = sess.loc_by_id[dep_lid]
+                    seed_cids.append(int(weather_grid.get_cell_id(float(dgl.snapped_lat), float(dgl.snapped_lon))))
+                for st in r.stops:
+                    ord_obj = sess.orders[st.order_idx]
+                    lid = ord_obj.pickup_location_id if st.is_pickup else ord_obj.delivery_location_id
+                    gl = sess.loc_by_id[lid]
+                    seed_cids.append(int(weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon))))
+    if not seed_cids:
+        for lid in sess.active_loc_ids:
+            gl = sess.loc_by_id[lid]
+            seed_cids.append(int(weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon))))
+
+    if not seed_cids:
+        return set()
+
+    cols = svc.grid_cols
+    rows = svc.grid_rows
+    rs = [c // cols for c in seed_cids]
+    cs = [c % cols for c in seed_cids]
+    r0, r1 = max(0, min(rs) - 1), min(rows - 1, max(rs) + 1)
+    c0, c1 = max(0, min(cs) - 1), min(cols - 1, max(cs) + 1)
+    chosen: Set[int] = set()
+    for rr in range(r0, r1 + 1):
+        for cc in range(c0, c1 + 1):
+            cand = rr * cols + cc
+            if not svc.road_cells_set or cand in svc.road_cells_set:
+                chosen.add(cand)
+    return chosen
 
 
 def _apply_weather_wave_to_session(
@@ -1224,63 +1432,25 @@ def _apply_weather_wave_to_session(
     target_cells: Optional[List[int]] = None,
     target_vehicle_id: Optional[str] = None,
     customize_cch: bool = True,
+    bypass_improve_hysteresis: bool = False,
 ) -> dict:
     wave = wave.strip().lower()
-    if weather_grid is not None:
-        chosen_cells: Set[int] = set(int(c) for c in (target_cells or []))
-        if not chosen_cells and target_vehicle_id:
-            for v_idx, r in enumerate(sess.cpp_routes):
-                if sess.vehicles[v_idx].vehicle_id == target_vehicle_id:
-                    for st in r.stops:
-                        ord_obj = sess.orders[st.order_idx]
-                        lid = ord_obj.pickup_location_id if st.is_pickup else ord_obj.delivery_location_id
-                        gl = sess.loc_by_id[lid]
-                        chosen_cells.add(int(weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon))))
-        if not chosen_cells:
-            for lid in sess.active_loc_ids:
-                gl = sess.loc_by_id[lid]
-                chosen_cells.add(int(weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon))))
+    svc = _ensure_weather_service()
+    chosen_cells = _collect_wave_cells(svc, sess, target_cells, target_vehicle_id)
+    wave_res = svc.apply_simulation_wave(
+        wave=wave,
+        target_cells=chosen_cells,
+        current_time_str=current_time,
+        customize_cch=customize_cch,
+        bypass_improve_hysteresis=bypass_improve_hysteresis,
+    )
 
-        if wave == "light":
-            clear_mm = {cid: 0.0 for cid in list(weather_engine.cell_level.keys())}
-            light_mm = {**clear_mm, **{cid: 1.8 for cid in chosen_cells}}
-            weather_engine.update(light_mm)
-            weather_engine.update(light_mm)
-            weather_engine.ml_cell_multipliers = {}
-            weather_engine.ml_location_multipliers = {}
-            weather_engine.ml_global_multiplier = 0.96
-            weather_engine.storm_active = False
-        elif wave == "storm":
-            clear_mm = {cid: 0.0 for cid in list(weather_engine.cell_level.keys())}
-            storm_mm = {**clear_mm, **{cid: 38.0 for cid in chosen_cells}}
-            weather_engine.update(storm_mm)
-            weather_engine.update(storm_mm)
-            weather_engine.ml_cell_multipliers = {cid: 0.45 for cid in chosen_cells}
-            weather_engine.ml_location_multipliers = {}
-            weather_engine.ml_global_multiplier = 1.0
-            weather_engine.storm_active = True
-        elif wave == "minor_shift":
-            # Dao động nhỏ ngay sau wave trước để kiểm chứng không re-optimize liên tục
-            if getattr(weather_engine, "storm_active", False):
-                weather_engine.ml_global_multiplier = 0.97
-            else:
-                weather_engine.ml_global_multiplier = 0.98
-        else:  # clear
-            clear_mm = {cid: 0.0 for cid in list(weather_engine.cell_level.keys())}
-            weather_engine.update(clear_mm)
-            weather_engine.update(clear_mm)
-            weather_engine.ml_cell_multipliers = {}
-            weather_engine.ml_location_multipliers = {}
-            weather_engine.ml_global_multiplier = 1.0
-            weather_engine.storm_active = False
-
-    weather_engine.metric_bump = getattr(weather_engine, "metric_bump", 0) + 1
     res = rolling_tick_session(
         session=sess,
         routing_engine_mod=routing_engine,
         cch_ctx=cch_ctx,
         snap_tree=snap,
-        weather_engine=weather_engine,
+        weather_engine=None,
         weather_grid=weather_grid,
         current_time_str=current_time,
         force_reopt=False,
@@ -1289,12 +1459,13 @@ def _apply_weather_wave_to_session(
         allow_cch_customize=customize_cch,
     )
     res["wave"] = wave
-    res["storm_active"] = bool(getattr(weather_engine, "storm_active", False))
+    res["storm_active"] = bool(wave_res.get("storm_active", False))
+    res["weather_cycle"] = wave_res
     _publish_changed_vehicles(sess.session_id, res, f"WEATHER_WAVE_{wave.upper()}")
     return res
 
 
-@app.post("/vrp/plan/{session_id}/weather-wave", summary="Kích hoạt wave thời tiết (light / storm / minor_shift / clear) trong Simulation")
+@app.post("/vrp/plan/{session_id}/weather-wave", summary="Kích hoạt wave thời tiết qua mô hình Phase 7 trong Simulation")
 def vrp_weather_wave(session_id: str, req: WeatherWaveReq):
     if not hasattr(routing_engine, "solve_pdptw_hybrid"):
         raise HTTPException(status_code=503, detail="C++ Hybrid Solver chưa sẵn sàng.")
@@ -1302,8 +1473,9 @@ def vrp_weather_wave(session_id: str, req: WeatherWaveReq):
     sess = sm.get_session(session_id)
     if sess is None:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy session {session_id}")
-    if req.wave.strip().lower() not in ("light", "storm", "minor_shift", "clear"):
-        raise HTTPException(status_code=400, detail="wave phải là một trong: light, storm, minor_shift, clear")
+    allowed_waves = ("light", "moderate", "heavy", "storm", "snow_ice", "minor_shift", "clear")
+    if req.wave.strip().lower() not in allowed_waves:
+        raise HTTPException(status_code=400, detail=f"wave phải là một trong: {', '.join(allowed_waves)}")
     return _apply_weather_wave_to_session(
         sess=sess,
         wave=req.wave,
@@ -1315,7 +1487,7 @@ def vrp_weather_wave(session_id: str, req: WeatherWaveReq):
 
 
 class Phase7SpeedMultipliersReq(BaseModel):
-    model_version: str = "phase7-v1"
+    model_version: str = "phase7-admin-override"
     cell_multipliers: dict[str, float] = {}
     location_multipliers: dict[str, float] = {}
     global_multiplier: float = 1.0
@@ -1323,7 +1495,7 @@ class Phase7SpeedMultipliersReq(BaseModel):
     trigger_tick: bool = True
 
 
-@app.post("/vrp/plan/{session_id}/apply-speed-multipliers", summary="Phase 7 ML Hook: nhận hệ số tốc độ dự báo theo cell/location và đồng bộ PDPTW")
+@app.post("/vrp/plan/{session_id}/apply-speed-multipliers", summary="Công cụ ghi đè thủ công hệ số tốc độ cho kiểm thử (Admin Override)")
 def vrp_apply_phase7_speed_multipliers(session_id: str, req: Phase7SpeedMultipliersReq):
     if not hasattr(routing_engine, "solve_pdptw_hybrid"):
         raise HTTPException(status_code=503, detail="C++ Hybrid Solver chưa sẵn sàng.")
@@ -1335,11 +1507,22 @@ def vrp_apply_phase7_speed_multipliers(session_id: str, req: Phase7SpeedMultipli
     def _clamp_sp(val: float) -> float:
         return max(0.2, min(1.5, float(val)))
 
-    weather_engine.ml_model_version = req.model_version
-    weather_engine.ml_cell_multipliers = {int(k): _clamp_sp(v) for k, v in req.cell_multipliers.items()}
-    weather_engine.ml_location_multipliers = {str(k): _clamp_sp(v) for k, v in req.location_multipliers.items()}
-    weather_engine.ml_global_multiplier = _clamp_sp(req.global_multiplier)
-    weather_engine.metric_bump = getattr(weather_engine, "metric_bump", 0) + 1
+    svc = _ensure_weather_service()
+    cell_ov = {int(k): _clamp_sp(v) for k, v in req.cell_multipliers.items()}
+    loc_ov = {str(k): _clamp_sp(v) for k, v in req.location_multipliers.items()}
+    glob_sp = _clamp_sp(req.global_multiplier)
+
+    prev_loc_ov = getattr(sess, "admin_location_multipliers", {}) or {}
+    if loc_ov != prev_loc_ov:
+        sess.admin_location_multipliers = loc_ov
+        sess._force_admin_loc_sync = True
+
+    if cell_ov or abs(glob_sp - 1.0) > 1e-4 or svc.admin_override_active:
+        svc.apply_admin_override(
+            model_version=req.model_version,
+            cell_multipliers=cell_ov,
+            global_multiplier=glob_sp,
+        )
 
     if req.trigger_tick:
         res = rolling_tick_session(
@@ -1347,7 +1530,7 @@ def vrp_apply_phase7_speed_multipliers(session_id: str, req: Phase7SpeedMultipli
             routing_engine_mod=routing_engine,
             cch_ctx=cch_ctx,
             snap_tree=snap,
-            weather_engine=weather_engine,
+            weather_engine=None,
             weather_grid=weather_grid,
             current_time_str=req.current_time,
             force_reopt=False,
@@ -1360,7 +1543,7 @@ def vrp_apply_phase7_speed_multipliers(session_id: str, req: Phase7SpeedMultipli
             routing_engine_mod=routing_engine,
             cch_ctx=cch_ctx,
             snap_tree=snap,
-            weather_engine=weather_engine,
+            weather_engine=None,
             weather_grid=weather_grid,
             max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
             matrix_threads=MATRIX_THREADS,
@@ -1368,7 +1551,7 @@ def vrp_apply_phase7_speed_multipliers(session_id: str, req: Phase7SpeedMultipli
         res = {"ok": True, "metric_sync": sync_info, "reoptimized": False}
 
     res["model_version"] = req.model_version
-    _publish_changed_vehicles(session_id, res, f"ML_MODEL_{req.model_version}")
+    _publish_changed_vehicles(session_id, res, f"ADMIN_OVERRIDE_{req.model_version}")
     return res
 
 
@@ -1574,6 +1757,7 @@ def health():
         "backend": "cch",
         "metric_version": cch_ctx.metric_version() if cch_ctx else 0,
         "cch_loaded": cch_ctx is not None,
+        "has_arc_restrictions": bool(getattr(cch_ctx, "has_arc_restrictions", False)) if cch_ctx else False,
         "snap_loaded": snap is not None,
         "geocoder_loaded": geocoder is not None,
         "redis_connected": cache is not None,

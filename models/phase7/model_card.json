@@ -1,0 +1,389 @@
+{
+  "model_name": "phase7_alpha_lgbm",
+  "model_version": "v1",
+  "created_at_utc": "2026-12-04T17:04:26+00:00",
+  "lightgbm_version": "4.7.0",
+  "target": "log(alpha); prediction = clip(exp(raw), 0.5, 5.0); alpha = free-flow speed / actual speed",
+  "features": {
+    "columns": [
+      "precipitation",
+      "rain",
+      "snowfall",
+      "rain_last_3h",
+      "temperature_2m",
+      "relative_humidity_2m",
+      "dew_point_2m",
+      "dew_point_spread",
+      "wind_speed_10m",
+      "wind_gusts_10m",
+      "cloud_cover",
+      "weather_code",
+      "is_dark",
+      "icy",
+      "hour",
+      "day_of_week",
+      "month",
+      "is_holiday",
+      "road_class",
+      "is_urban"
+    ],
+    "categorical": [
+      "weather_code",
+      "road_class"
+    ],
+    "road_class_codes": {
+      "motorway_trunk": 0,
+      "primary_secondary": 1,
+      "tertiary_residential": 2,
+      "other": 3
+    },
+    "monotone_increasing": [
+      "precipitation",
+      "rain",
+      "rain_last_3h",
+      "snowfall",
+      "wind_gusts_10m",
+      "icy"
+    ],
+    "monotone_constraints_vector": [
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "clip_ranges": {
+      "precipitation": [
+        0.0,
+        13.0
+      ],
+      "rain": [
+        0.0,
+        13.0
+      ],
+      "snowfall": [
+        0.0,
+        4.760000228881836
+      ],
+      "rain_last_3h": [
+        0.0,
+        23.100000381469727
+      ],
+      "temperature_2m": [
+        -17.5,
+        36.099998474121094
+      ],
+      "relative_humidity_2m": [
+        11.0,
+        100.0
+      ],
+      "dew_point_2m": [
+        -33.400001525878906,
+        24.100000381469727
+      ],
+      "dew_point_spread": [
+        -0.10000038146972656,
+        33.69999923557043
+      ],
+      "wind_speed_10m": [
+        0.0,
+        53.400001525878906
+      ],
+      "wind_gusts_10m": [
+        0.699999988079071,
+        111.19999694824219
+      ],
+      "cloud_cover": [
+        0.0,
+        100.0
+      ],
+      "is_dark": [
+        0.0,
+        1.0
+      ],
+      "icy": [
+        0.0,
+        1.0
+      ],
+      "hour": [
+        0.0,
+        23.0
+      ],
+      "day_of_week": [
+        0.0,
+        6.0
+      ],
+      "month": [
+        1.0,
+        12.0
+      ],
+      "is_holiday": [
+        0.0,
+        1.0
+      ],
+      "is_urban": [
+        0.0,
+        1.0
+      ]
+    },
+    "derived": {
+      "dew_point_spread": "temperature_2m - dew_point_2m"
+    }
+  },
+  "training": {
+    "dataset_path": "data/phase7/dataset.parquet",
+    "dataset_sha256": "1040616b6376e525c1a655aa64b0e7e3fd324cb33f5e91c5fc7dc44a92c24c21",
+    "final_fit_splits": [
+      "train",
+      "valid"
+    ],
+    "final_fit_rows": 535694,
+    "row_weights": {
+      "measured": 1.0,
+      "count_based": 0.5
+    },
+    "seed": 42,
+    "num_threads": 8,
+    "deterministic": true
+  },
+  "selection": {
+    "search_fit_split": "train",
+    "selection_split": "valid (label_source == measured)",
+    "selection_metric": "MAE of alpha",
+    "latency_budget_ms_p95_1thread": 100.0,
+    "latency_rows": 11376,
+    "n_trials": 24,
+    "test_split_used": false
+  },
+  "params": {
+    "num_leaves": 255,
+    "learning_rate": 0.12,
+    "min_data_in_leaf": 200,
+    "feature_fraction": 1.0,
+    "bagging_fraction": 0.7,
+    "lambda_l2": 0.0,
+    "max_depth": 12,
+    "bagging_freq": 1,
+    "num_boost_round": 29,
+    "monotone_constraints_method": "intermediate"
+  },
+  "search_result": {
+    "trial": 14,
+    "valid_mae_measured": 0.0902087355986059,
+    "valid_mae_all": 0.05910198871147542,
+    "latency_p95_ms_search": 70.11507999704918
+  },
+  "evaluation": {
+    "test_split_rows": 180993,
+    "by_label_source": [
+      {
+        "label_source": "count_based",
+        "n": 75089,
+        "alpha_mean": 1.0411080121994019,
+        "Model_mae": 0.011517582515044898,
+        "Model_mape": 1.0734725064370323,
+        "Model_p90": 0.025929768437584808,
+        "Model_bias": 0.0006727720597728712,
+        "B1_mae": 0.030511607807210833,
+        "B1_mape": 2.771531808246062,
+        "B1_p90": 0.08115839958190918,
+        "B1_bias": -0.03050889106935244,
+        "B2_mae": 0.040322723086257256,
+        "B2_mape": 3.785726506898633,
+        "B2_p90": 0.07548804427252871,
+        "B2_bias": 0.0059083946770729975,
+        "B3_mae": 0.030327986213551397,
+        "B3_mape": 2.9114965919896623,
+        "B3_p90": 0.04869990105099142,
+        "B3_bias": 0.017017270839550184
+      },
+      {
+        "label_source": "measured",
+        "n": 105904,
+        "alpha_mean": 1.1334614753723145,
+        "Model_mae": 0.10177615504060766,
+        "Model_mape": 7.907590923404717,
+        "Model_p90": 0.2686746414472824,
+        "Model_bias": -0.022614386296405435,
+        "B1_mae": 0.13544613609147146,
+        "B1_mape": 9.781299838003603,
+        "B1_p90": 0.41639738082885736,
+        "B1_bias": -0.12633818282200604,
+        "B2_mae": 0.10534604808938598,
+        "B2_mape": 8.225526148636206,
+        "B2_p90": 0.2774837168365191,
+        "B2_bias": -0.020815662870346245,
+        "B3_mae": 0.10633086619170451,
+        "B3_mape": 8.379119783818762,
+        "B3_p90": 0.27700743797571153,
+        "B3_bias": -0.012864660953132783
+      }
+    ],
+    "monotonic": {
+      "precipitation": {
+        "contexts": 10000,
+        "grid_points": 31,
+        "pct_monotone": 100.0,
+        "worst_drop": 0.0,
+        "mean_uplift_full_range": 0.03706271772537589
+      },
+      "rain": {
+        "contexts": 10000,
+        "grid_points": 31,
+        "pct_monotone": 100.0,
+        "worst_drop": 0.0,
+        "mean_uplift_full_range": 0.036571875786366226
+      },
+      "precipitation+rain": {
+        "contexts": 10000,
+        "grid_points": 31,
+        "pct_monotone": 100.0,
+        "worst_drop": 0.0,
+        "mean_uplift_full_range": 0.04012920390333233
+      },
+      "rain_last_3h": {
+        "contexts": 10000,
+        "grid_points": 26,
+        "pct_monotone": 100.0,
+        "worst_drop": 0.0,
+        "mean_uplift_full_range": 0.01733641243258782
+      },
+      "snowfall": {
+        "contexts": 10000,
+        "grid_points": 21,
+        "pct_monotone": 100.0,
+        "worst_drop": 0.0,
+        "mean_uplift_full_range": 0.04466116983912673
+      },
+      "wind_gusts_10m": {
+        "contexts": 10000,
+        "grid_points": 31,
+        "pct_monotone": 100.0,
+        "worst_drop": 0.0,
+        "mean_uplift_full_range": 0.00925292472174838
+      },
+      "icy": {
+        "contexts": 10000,
+        "grid_points": 2,
+        "pct_monotone": 100.0,
+        "worst_drop": 0.0,
+        "mean_uplift_full_range": 0.09154913719464793
+      }
+    },
+    "peak_check_gate_urban_all_classes": "48/48",
+    "peak_check_rural_freeway_info": "0/12",
+    "peak_check_pass_all": "83/96",
+    "latency": {
+      "rows": 11376,
+      "model_only_p95_ms": 49.87790500454139,
+      "end_to_end_p95_ms": 31.591354997362938,
+      "budget_ms": 100.0,
+      "pass": true
+    },
+    "leave_cells_out": [
+      {
+        "label_source": "measured",
+        "n": 103836,
+        "seen_mae": 0.0902087355986059,
+        "unseen_mae": 0.09392405264092286,
+        "b3_unseen_mae": 0.10169551991839498,
+        "degradation_pct": 4.118577893441156
+      },
+      {
+        "label_source": "count_based",
+        "n": 73831,
+        "seen_mae": 0.015353425509404746,
+        "unseen_mae": 0.016394751125510497,
+        "b3_unseen_mae": 0.03545362060227723,
+        "degradation_pct": 6.782366680763758
+      }
+    ],
+    "corridor_eta": [
+      {
+        "subset": "T\u1ea5t c\u1ea3",
+        "corridor_hours": 1564,
+        "Model_mae_min": 1.1815270954498107,
+        "Model_mape": 7.092244693689184,
+        "B1_mae_min": 1.4431765273039852,
+        "B1_mape": 7.873242666716976,
+        "B2_mae_min": 1.2121861912422718,
+        "B2_mape": 7.337705551961508,
+        "B3_mae_min": 1.2294132443536558,
+        "B3_mape": 7.458363122621947,
+        "Oracle_mae_min": 1.3485524239942364,
+        "Oracle_mape": 8.382505526572757
+      },
+      {
+        "subset": "Gi\u1edd cao \u0111i\u1ec3m",
+        "corridor_hours": 491,
+        "Model_mae_min": 1.8835479643683473,
+        "Model_mape": 10.50119738719608,
+        "B1_mae_min": 3.066320469587837,
+        "B1_mape": 15.671034481056411,
+        "B2_mae_min": 2.1104128198684475,
+        "B2_mape": 12.100539729327963,
+        "B3_mae_min": 2.113110542253467,
+        "B3_mape": 12.141610063344215,
+        "Oracle_mae_min": 1.749791124940082,
+        "Oracle_mape": 10.235316576146465
+      },
+      {
+        "subset": "Th\u1ea5p \u0111i\u1ec3m",
+        "corridor_hours": 1073,
+        "Model_mae_min": 0.8602854862801916,
+        "Model_mape": 5.532323190882207,
+        "B1_mae_min": 0.7004331203502371,
+        "B1_mape": 4.305008015420926,
+        "B2_mae_min": 0.8011617041449258,
+        "B2_mape": 5.15825393864657,
+        "B3_mae_min": 0.82503731400062,
+        "B3_mape": 5.315330272766743,
+        "Oracle_mae_min": 1.1649473893582534,
+        "Oracle_mape": 7.534667478724959
+      },
+      {
+        "subset": "C\u00f3 m\u01b0a",
+        "corridor_hours": 93,
+        "Model_mae_min": 1.2757818290829994,
+        "Model_mape": 7.313060565170823,
+        "B1_mae_min": 1.7758372957988067,
+        "B1_mape": 9.245095668195209,
+        "B2_mae_min": 1.1465003545810046,
+        "B2_mape": 6.411378263402296,
+        "B3_mae_min": 1.3291171457647053,
+        "B3_mape": 7.709783970836666,
+        "Oracle_mae_min": 1.7043560421956556,
+        "Oracle_mape": 10.234430334842584
+      },
+      {
+        "subset": "Kh\u00f4",
+        "corridor_hours": 1471,
+        "Model_mae_min": 1.1755680946150817,
+        "Model_mape": 7.078284206912983,
+        "B1_mae_min": 1.4221449491462568,
+        "B1_mape": 7.786510967779195,
+        "B2_mae_min": 1.2163390007660637,
+        "B2_mape": 7.396270091618888,
+        "B3_mae_min": 1.2231097346111488,
+        "B3_mape": 7.442467718893892,
+        "Oracle_mae_min": 1.3260577017014208,
+        "Oracle_mape": 8.265422584921437
+      }
+    ]
+  }
+}

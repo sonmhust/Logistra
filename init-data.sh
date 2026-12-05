@@ -3,6 +3,7 @@ set -e
 
 DATA_DIR="/app/data"
 REQUIRED_FILES=("cch_topo.bin" "cch_metric.bin" "snap_tree.bin" "database.sqlite")
+OPTIONAL_PHASE7_FILE="cch_arc_class.bin"
 
 echo "[init] Kiểm tra dữ liệu bản đồ..."
 
@@ -37,6 +38,16 @@ else
         echo "[init] Khi deploy: set DATA_URL trong file .env"
         echo "[init] Khởi động API mà không có dữ liệu (sẽ lỗi khi gọi endpoint routing)..."
     fi
+fi
+
+if [ -f "$DATA_DIR/$OPTIONAL_PHASE7_FILE" ]; then
+    echo "[init] Đã tìm thấy $OPTIONAL_PHASE7_FILE (Phase 7 per-road-class CCH)."
+else
+    echo "[init] Chưa có $OPTIONAL_PHASE7_FILE — CCH chạy ở chế độ dự phòng theo ô."
+fi
+
+if [ -f "$DATA_DIR/cch_arc_restrictions.bin" ]; then
+    echo "[init] Đã tìm thấy cch_arc_restrictions.bin (Phase 7 Stage 4 truck restrictions & WSDOT tolls)."
 fi
 
 echo "[init] Khởi động FastAPI (1 worker + uvloop + httptools + C++ ThreadPool) trên cổng 8000..."

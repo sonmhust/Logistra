@@ -60,6 +60,16 @@ class VehicleRow(BaseModel):
     cost_per_km: float = 1.2
     cost_per_hour: float = 35.0
     max_distance_km: Optional[float] = None
+    # Stage 4: Physical dimensions, axles, tolls & load-based fuel (optional, auto-inferred if None)
+    height_m: Optional[float] = None
+    length_m: Optional[float] = None
+    empty_weight_kg: Optional[float] = None
+    max_gross_weight_kg: Optional[float] = None
+    axles: Optional[int] = None
+    empty_fuel_l_per_km: Optional[float] = None
+    load_fuel_l_per_ton_km: Optional[float] = None
+    reefer_cost_per_hour: float = 0.0
+    allow_tolls: bool = True
 
 
 class OrderRow(BaseModel):
@@ -83,6 +93,9 @@ class OrderRow(BaseModel):
     required_features: List[str] = Field(default_factory=list)
     priority: int = 1
     penalty_unserved: float = 500.0
+    pickup_dock_fee_usd: float = 0.0
+    delivery_dock_fee_usd: float = 0.0
+    handling_fee_usd: float = 0.0
 
 
 class OrderItemRow(BaseModel):
@@ -102,6 +115,9 @@ class RulesConfig(BaseModel):
     late_penalty_per_min: float = 5.0
     stability_penalty: float = 20.0
     auto_approve_delta_pct: float = 2.0
+    fuel_price_per_l_usd: float = 1.15
+    toll_payment_method: str = "good_to_go"
+    legacy_cost_mode: bool = False
     raw: Dict[str, str] = Field(default_factory=dict)
 
 

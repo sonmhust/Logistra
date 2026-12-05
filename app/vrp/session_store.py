@@ -123,6 +123,11 @@ class DispatchSession:
     cpp_orders: List[Any]
     cpp_routes: List[Any]
     last_solution: Any
+    profile_matrices: List[Any] = field(default_factory=list)
+    routing_profiles: List[Any] = field(default_factory=list)
+    weather_cch_updates: int = 0
+    weather_reopt_count: int = 0
+    baseline_dry_time_s: Dict[str, float] = field(default_factory=dict)
     fleet_summary: Dict[str, Any] = field(default_factory=dict)
     deferred_queue: BucketedDeferredQueue = field(default_factory=BucketedDeferredQueue)
     rejected_orders: List[Dict[str, Any]] = field(default_factory=list)
@@ -133,6 +138,7 @@ class DispatchSession:
     vehicle_route_sigs: Dict[str, Tuple[Any, ...]] = field(default_factory=dict)
     last_applied_cell_mults: Dict[int, float] = field(default_factory=dict)
     last_cch_cell_mults: Dict[int, float] = field(default_factory=dict)
+    admin_location_multipliers: Dict[str, float] = field(default_factory=dict)
     last_per_vehicle_impact: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     last_changed_vehicles: List[Dict[str, Any]] = field(default_factory=list)
 
@@ -214,6 +220,10 @@ class DispatchSessionManager:
             if s is not None:
                 self._sessions.move_to_end(session_id)
             return s
+
+    def list_sessions(self) -> List[DispatchSession]:
+        with self._lock:
+            return list(self._sessions.values())
 
     def save_next_day_orders(self, session: DispatchSession, entries: List[DeferredOrderEntry]) -> int:
         if not entries:

@@ -5,6 +5,12 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from app.routing.tolls import (
+    WsdotTollSchedule,
+    build_cpp_routing_profile,
+    infer_vehicle_defaults,
+    profile_signature_for_vehicle,
+)
 from app.vrp.address_verifier import verify_and_resolve_address
 from app.vrp.fleet_store import FleetTypeCatalogStore, VehicleOffOverride
 from app.vrp.geocoder import WA5TierGeocoder
@@ -128,6 +134,15 @@ def _serialize_routes_and_summary(
             "total_late_min": round(r.total_late_s / 60.0, 1),
             "peak_load_pct": round(100.0 * max(peak_kg / max(1e-6, veh_meta.cap_weight_kg), peak_m3 / max(1e-6, veh_meta.cap_volume_m3)), 1),
             "route_cost": round(r.route_cost, 2),
+            "cost_breakdown": {
+                "fixed_cost": round(float(veh_meta.fixed_cost), 2),
+                "time_cost": round(float(getattr(r, "time_cost", 0.0)), 2),
+                "fuel_empty_cost": round(float(getattr(r, "fuel_empty_cost", 0.0)), 2),
+                "fuel_load_cost": round(float(getattr(r, "fuel_load_cost", 0.0)), 2),
+                "toll_cost": round(float(getattr(r, "toll_cost", 0.0)), 2),
+                "dock_handling_cost": round(float(getattr(r, "dock_handling_cost", 0.0)), 2),
+                "ton_km": round(float(getattr(r, "ton_km", 0.0)), 2),
+            },
             "stops": stops_out,
         })
 
@@ -184,6 +199,10 @@ def _serialize_routes_and_summary(
             "total_cost": round(float(sol.total_cost), 2),
             "fixed_cost_sum": round(float(sol.fixed_cost_sum), 2),
             "travel_cost_sum": round(float(sol.travel_cost_sum), 2),
+            "toll_cost_sum": round(float(getattr(sol, "toll_cost_sum", 0.0)), 2),
+            "fuel_empty_cost_sum": round(float(getattr(sol, "fuel_empty_cost_sum", 0.0)), 2),
+            "fuel_load_cost_sum": round(float(getattr(sol, "fuel_load_cost_sum", 0.0)), 2),
+            "dock_handling_cost_sum": round(float(getattr(sol, "dock_handling_cost_sum", 0.0)), 2),
             "late_penalty_sum": round(float(sol.late_penalty_sum), 2),
             "unserved_penalty_sum": round(float(sol.unserved_penalty_sum), 2),
         },
@@ -192,6 +211,119 @@ def _serialize_routes_and_summary(
         "next_day_backlog": session.next_day_backlog,
         "unassigned": unassigned_out,
     }
+
+
+def _compute_profile_matrices(
+    routing_engine_mod: Any,
+    cch_ctx: Any,
+    snap_tree: Any,
+    stops_in: List[Any],
+    vehicles: List[VehicleRow],
+    rules: Any,
+    matrix_threads: int,
+    max_snap_dist_m: float,
+) -> Tuple[List[Any], List[Any], List[int]]:
+    """Gom các xe có cùng giới hạn vật lý/cầu đường và tính ma trận N x N riêng theo từng hồ sơ."""
+    use_gen = (
+        not bool(getattr(rules, "legacy_cost_mode", False))
+        and bool(getattr(cch_ctx, "has_arc_restrictions", False))
+        and hasattr(routing_engine_mod, "compute_cch_matrix_for_profile")
+    )
+    if not use_gen:
+        mat_res = routing_engine_mod.compute_cch_matrix(
+            cch_ctx, snap_tree, stops_in, matrix_threads, max_snap_dist_m, False
+        )
+        return [mat_res], [], [0] * len(vehicles)
+
+    fuel_price = float(getattr(rules, "fuel_price_per_l_usd", 1.15))
+    pay_method = str(getattr(rules, "toll_payment_method", "good_to_go"))
+    toll_sched = WsdotTollSchedule()
+    if not vehicles:
+        def_prof = build_cpp_routing_profile(
+            routing_engine_mod, toll_sched, fuel_price_per_l_usd=fuel_price, payment_method=pay_method
+        )
+        mat_res = routing_engine_mod.compute_cch_matrix_for_profile(
+            cch_ctx, snap_tree, stops_in, def_prof, matrix_threads, max_snap_dist_m, False
+        )
+        return [mat_res], [def_prof], []
+    sig_to_pidx: Dict[Tuple[Any, ...], int] = {}
+    profiles: List[Any] = []
+    mats: List[Any] = []
+    veh_pidx: List[int] = []
+
+    for v in vehicles:
+        sig = profile_signature_for_vehicle(v, fuel_price_per_l_usd=fuel_price)
+        if sig not in sig_to_pidx:
+            pidx = len(profiles)
+            sig_to_pidx[sig] = pidx
+            defaults = infer_vehicle_defaults(v.cap_weight_kg, v.features)
+            h_m = float(v.height_m if v.height_m is not None else defaults["height_m"])
+            l_m = float(v.length_m if v.length_m is not None else defaults["length_m"])
+            empty_kg = float(v.empty_weight_kg if v.empty_weight_kg is not None else defaults["empty_weight_kg"])
+            gross_kg = float(v.max_gross_weight_kg if v.max_gross_weight_kg is not None else (empty_kg + v.cap_weight_kg))
+            axles = int(v.axles if v.axles is not None else defaults["axles"])
+            empty_fuel = float(v.empty_fuel_l_per_km if v.empty_fuel_l_per_km is not None else defaults["empty_fuel_l_per_km"])
+            prof = build_cpp_routing_profile(
+                routing_engine_mod,
+                toll_sched,
+                height_m=h_m,
+                gross_weight_kg=gross_kg,
+                length_m=l_m,
+                axles=axles,
+                is_hgv=bool(defaults["is_hgv"] or gross_kg > 3500.0),
+                is_hazmat=bool(defaults["is_hazmat"] or ("hazmat" in [f.lower() for f in v.features])),
+                avoid_tolls=not bool(getattr(v, "allow_tolls", True)),
+                cost_per_hour_usd=float(v.cost_per_hour),
+                empty_fuel_l_per_km=empty_fuel,
+                fuel_price_per_l_usd=fuel_price,
+                wear_cost_per_km_usd=float(defaults["wear_cost_per_km_usd"]),
+                payment_method=pay_method,
+                profile_id=pidx,
+            )
+            profiles.append(prof)
+            mats.append(
+                routing_engine_mod.compute_cch_matrix_for_profile(
+                    cch_ctx, snap_tree, stops_in, prof, matrix_threads, max_snap_dist_m, False
+                )
+            )
+        veh_pidx.append(sig_to_pidx[sig])
+
+    return mats, profiles, veh_pidx
+
+
+def _solve_hybrid_session(
+    routing_engine_mod: Any,
+    session_or_none: Optional[DispatchSession],
+    cpp_vehicles: List[Any],
+    cpp_orders: List[Any],
+    profile_matrices: List[Any],
+    mat_res: Any,
+    cfg: Any,
+    initial_routes: Optional[List[Any]] = None,
+) -> Any:
+    if len(profile_matrices) > 1 and hasattr(routing_engine_mod, "solve_pdptw_hybrid_multi"):
+        return routing_engine_mod.solve_pdptw_hybrid_multi(
+            cpp_vehicles, cpp_orders, profile_matrices, cfg, initial_routes
+        )
+    return routing_engine_mod.solve_pdptw_hybrid(
+        cpp_vehicles, cpp_orders, profile_matrices[0] if profile_matrices else mat_res, cfg, initial_routes
+    )
+
+
+def _insert_fast_session(
+    routing_engine_mod: Any,
+    session: DispatchSession,
+    cfg: Any,
+    order_indices: List[int],
+) -> Any:
+    pmats = getattr(session, "profile_matrices", None) or [session.mat_res]
+    if len(pmats) > 1 and hasattr(routing_engine_mod, "insert_orders_fast_multi"):
+        return routing_engine_mod.insert_orders_fast_multi(
+            session.cpp_vehicles, session.cpp_orders, pmats, cfg, session.cpp_routes, order_indices
+        )
+    return routing_engine_mod.insert_orders_fast(
+        session.cpp_vehicles, session.cpp_orders, pmats[0], cfg, session.cpp_routes, order_indices
+    )
 
 
 def compute_frozen_prefixes(session: DispatchSession, current_time_s: float) -> None:
@@ -346,12 +478,15 @@ def plan_day_start_from_workbook(
         )
         for lid in active_loc_ids
     ]
-    mat_res = routing_engine_mod.compute_cch_matrix(
-        cch_ctx, snap_tree, stops_in, matrix_threads, max_snap_dist_m, False
+    profile_matrices, routing_profiles, veh_pidx = _compute_profile_matrices(
+        routing_engine_mod, cch_ctx, snap_tree, stops_in, vehicles_used, imp.rules, matrix_threads, max_snap_dist_m
     )
+    mat_res = profile_matrices[0]
 
     tag_map = _build_feature_bitmask_map(valid_orders, vehicles_used)
     type_group_map: Dict[Tuple[str, str, int, int], int] = {}
+    legacy_mode = bool(getattr(imp.rules, "legacy_cost_mode", False))
+    fuel_price = float(getattr(imp.rules, "fuel_price_per_l_usd", 1.15))
 
     cpp_vehicles = []
     for idx, v in enumerate(vehicles_used):
@@ -373,30 +508,24 @@ def plan_day_start_from_workbook(
         cv.shift_start_s = float(v.shift_start_s)
         cv.shift_end_s = float(v.shift_end_s)
         cv.fixed_cost = v.fixed_cost
-        cv.cost_per_km = v.cost_per_km
         cv.cost_per_hour = v.cost_per_hour
         cv.max_distance_km = float(v.max_distance_km) if v.max_distance_km is not None else 1e9
+        cv.routing_profile_idx = veh_pidx[idx] if idx < len(veh_pidx) else 0
+        if legacy_mode:
+            cv.cost_per_km = v.cost_per_km
+            cv.fuel_price_per_l_usd = 0.0
+        else:
+            defaults = infer_vehicle_defaults(v.cap_weight_kg, v.features)
+            cv.cost_per_km = float(defaults["wear_cost_per_km_usd"])
+            cv.fuel_price_per_l_usd = fuel_price
+            cv.empty_fuel_l_per_km = float(v.empty_fuel_l_per_km if v.empty_fuel_l_per_km is not None else defaults["empty_fuel_l_per_km"])
+            cv.load_fuel_l_per_ton_km = float(v.load_fuel_l_per_ton_km if v.load_fuel_l_per_ton_km is not None else defaults["load_fuel_l_per_ton_km"])
+            cv.reefer_cost_per_hour = float(getattr(v, "reefer_cost_per_hour", 0.0))
         cpp_vehicles.append(cv)
 
     cpp_orders = []
     for idx, o in enumerate(valid_orders):
-        co = routing_engine_mod.VrpOrder()
-        co.order_idx = idx
-        co.order_id = o.order_id
-        co.pickup_matrix_idx = loc_to_mat_idx[o.pickup_location_id]
-        co.delivery_matrix_idx = loc_to_mat_idx[o.delivery_location_id]
-        co.load = [o.weight_kg, o.volume_m3, o.pallets, o.units]
-        co.pickup_tw_start_s = float(o.pickup_tw_start_s)
-        co.pickup_tw_end_s = float(o.pickup_tw_end_s)
-        co.delivery_tw_start_s = float(o.delivery_tw_start_s)
-        co.delivery_tw_end_s = float(o.delivery_tw_end_s)
-        co.service_pickup_s = float(o.service_pickup_min * 60.0)
-        co.service_delivery_s = float(o.service_delivery_min * 60.0)
-        co.required_features_mask = _mask_for(o.required_features, tag_map)
-        co.priority = o.priority
-        co.penalty_unserved = o.penalty_unserved
-        co.must_go = False
-        co.pinned_vehicle_idx = -1
+        co = _build_cpp_order(routing_engine_mod, idx, o, loc_to_mat_idx, tag_map)
         cpp_orders.append(co)
 
     cfg = routing_engine_mod.VrpSolverConfig()
@@ -408,7 +537,7 @@ def plan_day_start_from_workbook(
     cfg.time_limit_s = time_limit_s
     cfg.num_starts = max(1, int(num_starts))
 
-    sol = routing_engine_mod.solve_pdptw_hybrid(cpp_vehicles, cpp_orders, mat_res, cfg, None)
+    sol = _solve_hybrid_session(routing_engine_mod, None, cpp_vehicles, cpp_orders, profile_matrices, mat_res, cfg, None)
 
     sess = DispatchSession(
         session_id=uuid.uuid4().hex[:12],
@@ -431,6 +560,12 @@ def plan_day_start_from_workbook(
         cpp_orders=cpp_orders,
         cpp_routes=list(sol.routes),
         last_solution=sol,
+        profile_matrices=profile_matrices,
+        routing_profiles=routing_profiles,
+        baseline_dry_time_s={
+            vehicles_used[i].vehicle_id: float(r.total_time_s)
+            for i, r in enumerate(sol.routes) if r.stops
+        },
         fleet_summary=fleet_summary,
         rejected_orders=pre_rejected_orders,
         order_id_set={o.order_id.strip().upper() for o in valid_orders},
@@ -624,9 +759,25 @@ def add_order_to_session(
                 session.active_loc_ids.append(lid)
                 dedup_new.append(routing_engine_mod.MatrixStopInput(la, lo))
         if dedup_new:
-            session.mat_res = routing_engine_mod.expand_cch_matrix(
-                cch_ctx, snap_tree, session.mat_res, dedup_new, matrix_threads, max_snap_dist_m, False
-            )
+            if getattr(session, "routing_profiles", None):
+                all_stops_in = [
+                    routing_engine_mod.MatrixStopInput(
+                        float(session.loc_by_id[lid].snapped_lat),
+                        float(session.loc_by_id[lid].snapped_lon),
+                    )
+                    for lid in session.active_loc_ids
+                ]
+                new_pmats, _, _ = _compute_profile_matrices(
+                    routing_engine_mod, cch_ctx, snap_tree, all_stops_in,
+                    session.vehicles, session.rules, matrix_threads, max_snap_dist_m
+                )
+                session.profile_matrices = new_pmats
+                session.mat_res = new_pmats[0]
+            else:
+                session.mat_res = routing_engine_mod.expand_cch_matrix(
+                    cch_ctx, snap_tree, session.mat_res, dedup_new, matrix_threads, max_snap_dist_m, False
+                )
+                session.profile_matrices = [session.mat_res]
 
     new_idx = len(session.orders)
     session.orders.append(new_order)
@@ -649,6 +800,9 @@ def add_order_to_session(
     co.penalty_unserved = new_order.penalty_unserved
     co.must_go = False
     co.pinned_vehicle_idx = -1
+    co.pickup_dock_fee_usd = float(order_payload.get("pickup_dock_fee_usd", 0.0))
+    co.delivery_dock_fee_usd = float(order_payload.get("delivery_dock_fee_usd", 0.0))
+    co.handling_fee_usd = float(order_payload.get("handling_fee_usd", 0.0))
     session.cpp_orders.append(co)
 
     # Nghiệp vụ trong ngày: đơn thường đẩy sang Next-Day Backlog, chỉ đơn Urgent/Express mới chèn ngay
@@ -679,9 +833,7 @@ def add_order_to_session(
     compute_frozen_prefixes(session, session.current_time_s)
     prev_routes_cost = sum(float(r.route_cost) for r in session.cpp_routes)
     cfg = _build_solver_cfg(routing_engine_mod, session, alns_iters=0, time_limit_s=1.0)
-    sol = routing_engine_mod.insert_orders_fast(
-        session.cpp_vehicles, session.cpp_orders, session.mat_res, cfg, session.cpp_routes, [new_idx]
-    )
+    sol = _insert_fast_session(routing_engine_mod, session, cfg, [new_idx])
 
     if len(sol.unassigned) == 0:
         new_routes_cost = sum(float(r.route_cost) for r in sol.routes)
@@ -779,9 +931,7 @@ def retry_due_deferred(
             session.cpp_orders[oidx].penalty_unserved = float(ent.order.penalty_unserved) * esc_factor
 
         prev_cost = sum(float(r.route_cost) for r in session.cpp_routes)
-        sol = routing_engine_mod.insert_orders_fast(
-            session.cpp_vehicles, session.cpp_orders, session.mat_res, cfg, session.cpp_routes, [oidx]
-        )
+        sol = _insert_fast_session(routing_engine_mod, session, cfg, [oidx])
         if len(sol.unassigned) == 0:
             new_cost = sum(float(r.route_cost) for r in sol.routes)
             marginal_cost = new_cost - prev_cost
@@ -825,7 +975,11 @@ def sync_session_metric_and_check_drift(
     redis_client: Any = None,
     allow_cch_customize: bool = True,
 ) -> Dict[str, Any]:
-    """Kiểm tra metric_version + Cell Delta-Gate -> re-customize C++ CCH khi biến động lớn -> đo Per-Vehicle Impact."""
+    """
+    Phase 7 Stage 3: Đồng bộ ma trận phiên khi `cch_ctx.metric_version()` toàn cục đổi
+    (CCH đã được `Phase7WeatherService` cập nhật tập trung 1 lần cho toàn server — không tự gọi
+    `apply_weather_grid_overrides`, không đọc bảng Phase 5, không co giãn phần dư theo điểm dừng).
+    """
     if cch_ctx is None or snap_tree is None:
         return {
             "metric_changed": False,
@@ -839,10 +993,9 @@ def sync_session_metric_and_check_drift(
         }
 
     live_ver = int(cch_ctx.metric_version())
-    if weather_engine is not None:
-        live_ver += int(getattr(weather_engine, "metric_bump", 0))
     sess_ver = int(getattr(session, "_applied_metric_ver", session.mat_res.metric_version))
-    if live_ver == sess_ver:
+    force_admin_loc = bool(getattr(session, "_force_admin_loc_sync", False))
+    if live_ver == sess_ver and not force_admin_loc:
         return {
             "metric_changed": False,
             "metric_version": sess_ver,
@@ -854,61 +1007,8 @@ def sync_session_metric_and_check_drift(
             "impacted_vehicle_ids": [],
         }
 
-    ml_cell = getattr(weather_engine, "ml_cell_multipliers", {}) if weather_engine is not None else {}
-    ml_loc = getattr(weather_engine, "ml_location_multipliers", {}) if weather_engine is not None else {}
-    ml_global = float(getattr(weather_engine, "ml_global_multiplier", 1.0)) if weather_engine is not None else 1.0
-    has_weather_cells = weather_engine is not None and weather_grid is not None and bool(getattr(weather_engine, "cell_level", None))
-
-    # Tổng hợp hệ số tốc độ mong muốn theo từng cell WeatherGrid (P5 rules + Phase 7 ML)
-    target_cell_mults: Dict[int, float] = {}
-    if weather_grid is not None:
-        active_cids: Set[int] = set()
-        for lid in session.active_loc_ids:
-            gl = session.loc_by_id[lid]
-            active_cids.add(int(weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon))))
-        if has_weather_cells:
-            active_cids.update(int(c) for c in weather_engine.cell_level.keys())
-        active_cids.update(int(c) for c in ml_cell.keys())
-
-        for cid in active_cids:
-            sp = ml_global
-            if cid in ml_cell:
-                sp = min(sp, float(ml_cell[cid]))
-            if has_weather_cells:
-                lvl = weather_engine.cell_level.get(cid, "none")
-                w_sp, is_closed = weather_engine.get_speed_multiplier("primary_secondary", lvl)
-                sp = min(sp, 0.4 if is_closed else w_sp)
-            sp = max(0.2, min(1.5, sp))
-            if abs(sp - 1.0) > 1e-4:
-                target_cell_mults[cid] = sp
-
-    # Cell Delta-Gate: chỉ re-customize C++ CCH khi biến động cell lớn (>= 0.15) hoặc khôi phục từ trạng thái CCH đã override
-    prev_cch = getattr(session, "last_cch_cell_mults", {})
-    all_cch_cids = set(target_cell_mults.keys()) | set(prev_cch.keys())
-    max_cch_delta = max(
-        (abs(target_cell_mults.get(c, 1.0) - prev_cch.get(c, 1.0)) for c in all_cch_cids),
-        default=0.0,
-    )
-    cch_customized = False
-    if (
-        allow_cch_customize
-        and weather_grid is not None
-        and hasattr(routing_engine_mod, "apply_weather_grid_overrides")
-        and (max_cch_delta >= 0.15 or (bool(prev_cch) and not target_cell_mults))
-    ):
-        routing_engine_mod.apply_weather_grid_overrides(
-            cch_ctx,
-            weather_grid,
-            target_cell_mults,
-            "weather-p61d",
-            0,
-        )
-        session.last_cch_cell_mults = dict(target_cell_mults)
-        cch_customized = True
-
-    live_ver = int(cch_ctx.metric_version())
-    if weather_engine is not None:
-        live_ver += int(getattr(weather_engine, "metric_bump", 0))
+    session._force_admin_loc_sync = False
+    cch_customized = bool(live_ver != sess_ver)
 
     stops_in = [
         routing_engine_mod.MatrixStopInput(
@@ -917,43 +1017,42 @@ def sync_session_metric_and_check_drift(
         )
         for lid in session.active_loc_ids
     ]
-    new_mat = routing_engine_mod.compute_cch_matrix(
-        cch_ctx, snap_tree, stops_in, matrix_threads, max_snap_dist_m, False
+    new_pmats, new_profs, _ = _compute_profile_matrices(
+        routing_engine_mod, cch_ctx, snap_tree, stops_in,
+        getattr(session, "vehicles", []), getattr(session, "rules", None),
+        matrix_threads, max_snap_dist_m
     )
-
-    # Scale phần chênh lệch mịn (< 0.15) hoặc location_multipliers vào new_mat.time_s
-    applied_cch = getattr(session, "last_cch_cell_mults", {})
+    new_mat = new_pmats[0]
+    session.profile_matrices = new_pmats
+    if new_profs:
+        session.routing_profiles = new_profs
+    if cch_customized:
+        session.weather_cch_updates = int(getattr(session, "weather_cch_updates", 0)) + 1
     n = int(new_mat.n)
-    residual_mult = []
-    need_residual = False
-    for lid in session.active_loc_ids:
-        gl = session.loc_by_id[lid]
-        target_sp = ml_global
-        if lid in ml_loc:
-            target_sp = min(target_sp, float(ml_loc[lid]))
-        applied_sp = 1.0
-        if weather_grid is not None:
-            cid = int(weather_grid.get_cell_id(float(gl.snapped_lat), float(gl.snapped_lon)))
-            if cid in target_cell_mults:
-                target_sp = min(target_sp, target_cell_mults[cid])
-            applied_sp = float(applied_cch.get(cid, 1.0))
-        target_sp = max(0.2, min(1.5, target_sp))
-        ratio = max(0.2, min(5.0, applied_sp / target_sp))
-        if abs(ratio - 1.0) > 1e-4:
-            need_residual = True
-        residual_mult.append(ratio)
 
-    if need_residual:
-        scaled_times = list(new_mat.time_s)
-        for i in range(n):
-            mi = residual_mult[i]
-            for j in range(n):
-                m_avg = 0.5 * (mi + residual_mult[j])
-                if abs(m_avg - 1.0) > 1e-4:
-                    scaled_times[i * n + j] = scaled_times[i * n + j] * m_avg
-        new_mat.time_s = scaled_times
+    # Chỉ áp dụng khi admin gọi công cụ test thủ công `apply-speed-multipliers` với `location_multipliers`
+    admin_loc = getattr(session, "admin_location_multipliers", None) or {}
+    if admin_loc:
+        loc_ratios = []
+        any_loc = False
+        for lid in session.active_loc_ids:
+            sp = max(0.2, min(1.5, float(admin_loc.get(lid, 1.0))))
+            r = max(0.2, min(5.0, 1.0 / sp))
+            if abs(r - 1.0) > 1e-4:
+                any_loc = True
+            loc_ratios.append(r)
+        if any_loc:
+            for pm in new_pmats:
+                scaled_times = list(pm.time_s)
+                for i in range(n):
+                    mi = loc_ratios[i]
+                    for j in range(n):
+                        m_avg = 0.5 * (mi + loc_ratios[j])
+                        if abs(m_avg - 1.0) > 1e-4:
+                            scaled_times[i * n + j] = scaled_times[i * n + j] * m_avg
+                pm.time_s = scaled_times
 
-    # Đo Per-Vehicle Impact trực tiếp từ new_mat.time_s (không cần lưu mảng cell/xe)
+    # Đo Per-Vehicle Impact trực tiếp từ new_mat.time_s
     old_mat = session.mat_res
     n_old = int(old_mat.n) if old_mat is not None else 0
     max_drift_s = 0.0
@@ -973,7 +1072,6 @@ def sync_session_metric_and_check_drift(
             if (old_mat is not None and 0 <= dep_mat < n_old and 0 <= first_mat < n_old)
             else 0.0
         )
-        # Bảo toàn ADW start push của C++ khi xuất phát từ kho để không tính nhầm thành drift
         t_cur = max(float(veh.shift_start_s), float(rt.stops[0].arrival_s) - old_tt_0)
         prev_mat = dep_mat
         v_max_drift_s = 0.0
@@ -987,8 +1085,7 @@ def sync_session_metric_and_check_drift(
             tw_e = float(ord_obj.pickup_tw_end_s if st.is_pickup else ord_obj.delivery_tw_end_s)
             srv_s = float(ord_obj.service_pickup_min if st.is_pickup else ord_obj.service_delivery_min) * 60.0
             if st_i < rt.frozen_prefix_len:
-                # Điểm đã đóng băng giữ nguyên departure thực tế làm mốc truyền cho chặng tiếp theo
-                t_cur = max(float(st.departure_s), max(arr_new, tw_s) + srv_s) if st_i < rt.frozen_prefix_len else max(arr_new, tw_s) + srv_s
+                t_cur = max(float(st.departure_s), max(arr_new, tw_s) + srv_s)
             else:
                 drift = abs(arr_new - float(st.arrival_s))
                 if drift > v_max_drift_s:
@@ -1018,7 +1115,6 @@ def sync_session_metric_and_check_drift(
 
     session.mat_res = new_mat
     session._applied_metric_ver = live_ver
-    session.last_applied_cell_mults = dict(target_cell_mults)
     session.last_per_vehicle_impact = per_vehicle_impact
 
     max_drift_min = round(max_drift_s / 60.0, 2)
@@ -1099,9 +1195,13 @@ def reoptimize_session(
                         co.must_go = True
 
     init_routes = [] if is_pre_shift else session.cpp_routes
-    sol = routing_engine_mod.solve_pdptw_hybrid(
-        session.cpp_vehicles, session.cpp_orders, session.mat_res, cfg, init_routes
+    sol = _solve_hybrid_session(
+        routing_engine_mod, session, session.cpp_vehicles, session.cpp_orders,
+        getattr(session, "profile_matrices", None) or [session.mat_res],
+        session.mat_res, cfg, init_routes
     )
+    if scoped_vehicle_ids is not None:
+        session.weather_reopt_count = int(getattr(session, "weather_reopt_count", 0)) + 1
     session.cpp_routes = list(sol.routes)
     session.last_solution = sol
 
@@ -1490,6 +1590,9 @@ def _build_cpp_order(routing_engine_mod: Any, idx: int, o: OrderRow, loc_to_mat_
     co.penalty_unserved = o.penalty_unserved
     co.must_go = False
     co.pinned_vehicle_idx = -1
+    co.pickup_dock_fee_usd = float(getattr(o, "pickup_dock_fee_usd", 0.0))
+    co.delivery_dock_fee_usd = float(getattr(o, "delivery_dock_fee_usd", 0.0))
+    co.handling_fee_usd = float(getattr(o, "handling_fee_usd", 0.0))
     return co
 
 
@@ -1736,9 +1839,25 @@ def batch_update_orders(
                 session.active_loc_ids.append(lid)
                 dedup_new.append(routing_engine_mod.MatrixStopInput(la, lo))
         if dedup_new:
-            session.mat_res = routing_engine_mod.expand_cch_matrix(
-                cch_ctx, snap_tree, session.mat_res, dedup_new, matrix_threads, max_snap_dist_m, False
-            )
+            if getattr(session, "routing_profiles", None):
+                all_stops_in = [
+                    routing_engine_mod.MatrixStopInput(
+                        float(session.loc_by_id[lid].snapped_lat),
+                        float(session.loc_by_id[lid].snapped_lon),
+                    )
+                    for lid in session.active_loc_ids
+                ]
+                new_pmats, _, _ = _compute_profile_matrices(
+                    routing_engine_mod, cch_ctx, snap_tree, all_stops_in,
+                    session.vehicles, session.rules, matrix_threads, max_snap_dist_m
+                )
+                session.profile_matrices = new_pmats
+                session.mat_res = new_pmats[0]
+            else:
+                session.mat_res = routing_engine_mod.expand_cch_matrix(
+                    cch_ctx, snap_tree, session.mat_res, dedup_new, matrix_threads, max_snap_dist_m, False
+                )
+                session.profile_matrices = [session.mat_res]
 
     old_orders = list(session.orders)
     kept_orders: List[OrderRow] = []
@@ -1780,8 +1899,10 @@ def batch_update_orders(
         init_routes = session.cpp_routes
 
     cfg = _build_solver_cfg(routing_engine_mod, session, alns_iters=alns_iters, time_limit_s=time_limit_s)
-    sol = routing_engine_mod.solve_pdptw_hybrid(
-        session.cpp_vehicles, session.cpp_orders, session.mat_res, cfg, init_routes
+    sol = _solve_hybrid_session(
+        routing_engine_mod, session, session.cpp_vehicles, session.cpp_orders,
+        getattr(session, "profile_matrices", None) or [session.mat_res],
+        session.mat_res, cfg, init_routes
     )
     session.cpp_routes = list(sol.routes)
     session.last_solution = sol

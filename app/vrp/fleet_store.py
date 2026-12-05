@@ -32,6 +32,15 @@ class VehicleTypeSpec(BaseModel):
     cost_per_km: float = 1.2
     cost_per_hour: float = 35.0
     max_distance_km: Optional[float] = None
+    height_m: Optional[float] = None
+    length_m: Optional[float] = None
+    empty_weight_kg: Optional[float] = None
+    max_gross_weight_kg: Optional[float] = None
+    axles: Optional[int] = None
+    empty_fuel_l_per_km: Optional[float] = None
+    load_fuel_l_per_ton_km: Optional[float] = None
+    reefer_cost_per_hour: float = 0.0
+    allow_tolls: bool = True
     notes: str = ""
     updated_at: str = ""
 
@@ -78,11 +87,36 @@ class FleetTypeCatalogStore:
                     cost_per_km         REAL NOT NULL DEFAULT 1.2,
                     cost_per_hour       REAL NOT NULL DEFAULT 35.0,
                     max_distance_km     REAL,
+                    height_m            REAL,
+                    length_m            REAL,
+                    empty_weight_kg     REAL,
+                    max_gross_weight_kg REAL,
+                    axles               INTEGER,
+                    empty_fuel_l_per_km REAL,
+                    load_fuel_l_per_ton_km REAL,
+                    reefer_cost_per_hour REAL NOT NULL DEFAULT 0.0,
+                    allow_tolls         INTEGER NOT NULL DEFAULT 1,
                     notes               TEXT NOT NULL DEFAULT '',
                     updated_at          TEXT NOT NULL
                 );
                 """
             )
+            existing_cols = {
+                r["name"] for r in self._conn.execute("PRAGMA table_info(vehicle_types);").fetchall()
+            }
+            for col_name, col_def in [
+                ("height_m", "REAL"),
+                ("length_m", "REAL"),
+                ("empty_weight_kg", "REAL"),
+                ("max_gross_weight_kg", "REAL"),
+                ("axles", "INTEGER"),
+                ("empty_fuel_l_per_km", "REAL"),
+                ("load_fuel_l_per_ton_km", "REAL"),
+                ("reefer_cost_per_hour", "REAL NOT NULL DEFAULT 0.0"),
+                ("allow_tolls", "INTEGER NOT NULL DEFAULT 1"),
+            ]:
+                if col_name not in existing_cols:
+                    self._conn.execute(f"ALTER TABLE vehicle_types ADD COLUMN {col_name} {col_def};")
             self._conn.commit()
 
     def close(self) -> None:
@@ -107,6 +141,15 @@ class FleetTypeCatalogStore:
             cost_per_km=float(row["cost_per_km"]),
             cost_per_hour=float(row["cost_per_hour"]),
             max_distance_km=row["max_distance_km"],
+            height_m=row["height_m"] if "height_m" in row.keys() else None,
+            length_m=row["length_m"] if "length_m" in row.keys() else None,
+            empty_weight_kg=row["empty_weight_kg"] if "empty_weight_kg" in row.keys() else None,
+            max_gross_weight_kg=row["max_gross_weight_kg"] if "max_gross_weight_kg" in row.keys() else None,
+            axles=row["axles"] if "axles" in row.keys() else None,
+            empty_fuel_l_per_km=row["empty_fuel_l_per_km"] if "empty_fuel_l_per_km" in row.keys() else None,
+            load_fuel_l_per_ton_km=row["load_fuel_l_per_ton_km"] if "load_fuel_l_per_ton_km" in row.keys() else None,
+            reefer_cost_per_hour=float(row["reefer_cost_per_hour"]) if "reefer_cost_per_hour" in row.keys() else 0.0,
+            allow_tolls=bool(row["allow_tolls"]) if "allow_tolls" in row.keys() else True,
             notes=row["notes"],
             updated_at=row["updated_at"],
         )
@@ -121,8 +164,10 @@ class FleetTypeCatalogStore:
                     type_id, name, total_owned_count, cap_weight_kg, cap_volume_m3,
                     cap_pallets, cap_units, features_json, default_depot_id,
                     default_shift_start, default_shift_end, fixed_cost, cost_per_km,
-                    cost_per_hour, max_distance_km, notes, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    cost_per_hour, max_distance_km, height_m, length_m, empty_weight_kg,
+                    max_gross_weight_kg, axles, empty_fuel_l_per_km, load_fuel_l_per_ton_km,
+                    reefer_cost_per_hour, allow_tolls, notes, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(type_id) DO UPDATE SET
                     name=excluded.name,
                     total_owned_count=excluded.total_owned_count,
@@ -138,6 +183,15 @@ class FleetTypeCatalogStore:
                     cost_per_km=excluded.cost_per_km,
                     cost_per_hour=excluded.cost_per_hour,
                     max_distance_km=excluded.max_distance_km,
+                    height_m=excluded.height_m,
+                    length_m=excluded.length_m,
+                    empty_weight_kg=excluded.empty_weight_kg,
+                    max_gross_weight_kg=excluded.max_gross_weight_kg,
+                    axles=excluded.axles,
+                    empty_fuel_l_per_km=excluded.empty_fuel_l_per_km,
+                    load_fuel_l_per_ton_km=excluded.load_fuel_l_per_ton_km,
+                    reefer_cost_per_hour=excluded.reefer_cost_per_hour,
+                    allow_tolls=excluded.allow_tolls,
                     notes=excluded.notes,
                     updated_at=excluded.updated_at;
                 """,
@@ -157,6 +211,15 @@ class FleetTypeCatalogStore:
                     float(spec.cost_per_km),
                     float(spec.cost_per_hour),
                     spec.max_distance_km,
+                    spec.height_m,
+                    spec.length_m,
+                    spec.empty_weight_kg,
+                    spec.max_gross_weight_kg,
+                    spec.axles,
+                    spec.empty_fuel_l_per_km,
+                    spec.load_fuel_l_per_ton_km,
+                    float(spec.reefer_cost_per_hour),
+                    1 if spec.allow_tolls else 0,
                     spec.notes,
                     now_iso,
                 ),
@@ -253,6 +316,15 @@ class FleetTypeCatalogStore:
                         cost_per_km=spec.cost_per_km,
                         cost_per_hour=spec.cost_per_hour,
                         max_distance_km=spec.max_distance_km,
+                        height_m=spec.height_m,
+                        length_m=spec.length_m,
+                        empty_weight_kg=spec.empty_weight_kg,
+                        max_gross_weight_kg=spec.max_gross_weight_kg,
+                        axles=spec.axles,
+                        empty_fuel_l_per_km=spec.empty_fuel_l_per_km,
+                        load_fuel_l_per_ton_km=spec.load_fuel_l_per_ton_km,
+                        reefer_cost_per_hour=spec.reefer_cost_per_hour,
+                        allow_tolls=spec.allow_tolls,
                     )
                 )
 

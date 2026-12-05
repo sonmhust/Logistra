@@ -1,10 +1,15 @@
 #define NOMINMAX
 #include "osm_parser.h"
+#include "routing/cch_restrictions.h"
 #include "geocoding_db.h"
 #include "address_parser.h"
 #include <iostream>
 #include <chrono>
 #include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
 
 #include <osmium/handler.hpp>
 #include <osmium/io/pbf_input.hpp>
@@ -26,6 +31,31 @@ struct PendingStreetPOI {
     POIData poi;
     int64_t rep_node_id = 0;
 };
+
+namespace {
+
+bool tagIsNo(const char* v) {
+    if (!v) return false;
+    std::string s(v);
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s == "no" || s == "false" || s == "agricultural" || s == "forestry";
+}
+
+bool tagIsDest(const char* v) {
+    if (!v) return false;
+    std::string s(v);
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s == "destination" || s == "delivery" || s == "customers" || s == "private";
+}
+
+bool tagIsYes(const char* v) {
+    if (!v) return false;
+    std::string s(v);
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s == "yes" || s == "true" || s == "1" || s == "designated";
+}
+
+} // namespace
 
 // ============================================================
 // Pass 1: Scan Ways — collect highway ways and their node IDs
@@ -103,6 +133,69 @@ public:
             wd.oneway = true;
         }
 
+        // Collect physical & legal restrictions from OSM tags
+        const char* mh = way.tags().get_value_by_key("maxheight");
+        if (!mh) mh = way.tags().get_value_by_key("maxheight:physical");
+        wd.max_height_cm = parseOsmHeightCm(mh);
+
+        const char* mw = way.tags().get_value_by_key("maxweight");
+        if (!mw) mw = way.tags().get_value_by_key("maxweightrating");
+        wd.max_weight_100kg = parseOsmWeight100Kg(mw);
+
+        const char* ml = way.tags().get_value_by_key("maxlength");
+        wd.max_length_cm = parseOsmLengthCm(ml);
+
+        uint16_t common_flags = 0;
+        const char* hgv = way.tags().get_value_by_key("hgv");
+        const char* goods = way.tags().get_value_by_key("goods");
+        const char* access = way.tags().get_value_by_key("access");
+        const char* motor_veh = way.tags().get_value_by_key("motor_vehicle");
+
+        if (tagIsNo(hgv) || (!hgv && tagIsNo(goods)) ||
+            (!hgv && !tagIsYes(hgv) && (tagIsNo(access) || tagIsNo(motor_veh)))) {
+            common_flags |= ARC_RESTR_HGV_NO;
+        } else if (tagIsDest(hgv) || (!hgv && (tagIsDest(access) || tagIsDest(motor_veh) || tagIsDest(goods)))) {
+            common_flags |= ARC_RESTR_HGV_DEST;
+        }
+
+        const char* hazmat = way.tags().get_value_by_key("hazmat");
+        const char* hazmat_water = way.tags().get_value_by_key("hazmat:water");
+        if (tagIsNo(hazmat) || tagIsNo(hazmat_water)) {
+            common_flags |= ARC_RESTR_HAZMAT_NO;
+        }
+
+        const char* toll = way.tags().get_value_by_key("toll");
+        const char* toll_hgv = way.tags().get_value_by_key("toll:hgv");
+        if (tagIsYes(toll) || tagIsYes(toll_hgv)) {
+            common_flags |= ARC_RESTR_TOLL;
+        }
+
+        const char* hov = way.tags().get_value_by_key("hov");
+        const char* express = way.tags().get_value_by_key("expressway");
+        if ((common_flags & ARC_RESTR_TOLL) && (hov || express || hw_type == "motorway")) {
+            // I-405 / SR-167 ETL/HOT lanes are tagged toll=yes + hov/express
+            if (hov && std::string(hov) == "designated") {
+                common_flags |= ARC_RESTR_ETL_10K_LB;
+            }
+        }
+
+        const char* bridge = way.tags().get_value_by_key("bridge");
+        if (bridge && std::string(bridge) != "no") common_flags |= ARC_RESTR_BRIDGE;
+        const char* tunnel = way.tags().get_value_by_key("tunnel");
+        if (tunnel && std::string(tunnel) != "no") common_flags |= ARC_RESTR_TUNNEL;
+
+        uint16_t f_flags = common_flags;
+        uint16_t b_flags = common_flags;
+
+        if (tagIsNo(way.tags().get_value_by_key("hgv:forward"))) f_flags |= ARC_RESTR_HGV_NO;
+        if (tagIsNo(way.tags().get_value_by_key("hgv:backward"))) b_flags |= ARC_RESTR_HGV_NO;
+        if (tagIsDest(way.tags().get_value_by_key("hgv:forward"))) f_flags |= ARC_RESTR_HGV_DEST;
+        if (tagIsDest(way.tags().get_value_by_key("hgv:backward"))) b_flags |= ARC_RESTR_HGV_DEST;
+        if (tagIsNo(way.tags().get_value_by_key("hazmat:forward"))) f_flags |= ARC_RESTR_HAZMAT_NO;
+        if (tagIsNo(way.tags().get_value_by_key("hazmat:backward"))) b_flags |= ARC_RESTR_HAZMAT_NO;
+        if (tagIsYes(way.tags().get_value_by_key("toll:forward"))) f_flags |= ARC_RESTR_TOLL;
+        if (tagIsYes(way.tags().get_value_by_key("toll:backward"))) b_flags |= ARC_RESTR_TOLL;
+
         // Collect node IDs
         for (const auto& node_ref : way.nodes()) {
             int64_t nid = node_ref.ref();
@@ -110,10 +203,13 @@ public:
             valid_nodes.push_back(nid);
         }
 
-        // Reverse if oneway=-1
+        // Reverse if oneway=-1 (swap directional flags as well)
         if (is_reverse) {
             std::reverse(wd.node_ids.begin(), wd.node_ids.end());
+            std::swap(f_flags, b_flags);
         }
+        wd.fwd_flags = f_flags;
+        wd.bwd_flags = b_flags;
 
         int64_t rep_node_id = wd.node_ids[wd.node_ids.size() / 2];
         ways.push_back(std::move(wd));

@@ -147,21 +147,62 @@ PYBIND11_MODULE(routing_engine, m) {
             auto s = ctx.store.acquire();
             return s ? s->created_unix_ms : 0LL;
         })
+        .def("customize_ms", [](const CCHEngineContext& ctx) {
+            auto s = ctx.store.acquire();
+            return s ? s->customize_ms : 0.0;
+        })
         .def_readonly("largest_scc_nodes", &CCHEngineContext::largest_scc_nodes)
+        .def_readonly("has_arc_classes", &CCHEngineContext::has_arc_classes)
+        .def_readonly("arc_class_error", &CCHEngineContext::arc_class_error)
+        .def_readonly("has_arc_restrictions", &CCHEngineContext::has_arc_restrictions)
+        .def_readonly("arc_restrictions_error", &CCHEngineContext::arc_restrictions_error)
         .def("num_nodes", [](const CCHEngineContext& ctx) {
             return ctx.topo ? ctx.topo->num_nodes : 0u;
         });
+
+    py::class_<RoutingVehicleProfile>(m, "RoutingVehicleProfile")
+        .def(py::init<>())
+        .def_readwrite("profile_id", &RoutingVehicleProfile::profile_id)
+        .def_readwrite("height_cm", &RoutingVehicleProfile::height_cm)
+        .def_readwrite("gross_weight_100kg", &RoutingVehicleProfile::gross_weight_100kg)
+        .def_readwrite("length_cm", &RoutingVehicleProfile::length_cm)
+        .def_readwrite("axles", &RoutingVehicleProfile::axles)
+        .def_readwrite("is_hgv", &RoutingVehicleProfile::is_hgv)
+        .def_readwrite("is_hazmat", &RoutingVehicleProfile::is_hazmat)
+        .def_readwrite("avoid_tolls", &RoutingVehicleProfile::avoid_tolls)
+        .def_readwrite("allow_dest_only", &RoutingVehicleProfile::allow_dest_only)
+        .def_readwrite("cost_per_hour_usd", &RoutingVehicleProfile::cost_per_hour_usd)
+        .def_readwrite("empty_fuel_l_per_km", &RoutingVehicleProfile::empty_fuel_l_per_km)
+        .def_readwrite("fuel_price_per_l_usd", &RoutingVehicleProfile::fuel_price_per_l_usd)
+        .def_readwrite("wear_cost_per_km_usd", &RoutingVehicleProfile::wear_cost_per_km_usd)
+        .def_readwrite("dest_only_penalty_usd", &RoutingVehicleProfile::dest_only_penalty_usd)
+        .def_readwrite("gantry_2axle_cents", &RoutingVehicleProfile::gantry_2axle_cents);
 
     py::class_<CCHRouteResult>(m, "CCHRouteResult")
         .def_readonly("valid", &CCHRouteResult::valid)
         .def_readonly("distance_m", &CCHRouteResult::distance_m)
         .def_readonly("time_s", &CCHRouteResult::time_s)
+        .def_readonly("toll_usd", &CCHRouteResult::toll_usd)
+        .def_readonly("estimated_fuel_usd", &CCHRouteResult::estimated_fuel_usd)
+        .def_readonly("generalized_cost_usd", &CCHRouteResult::generalized_cost_usd)
         .def_readonly("metric_version", &CCHRouteResult::metric_version)
         .def_readonly("path_coords", &CCHRouteResult::path_coords)
-        .def_readonly("path_nodes", &CCHRouteResult::path_nodes);
+        .def_readonly("path_nodes", &CCHRouteResult::path_nodes)
+        .def_readonly("gantries_crossed", &CCHRouteResult::gantries_crossed);
 
-    m.def("load_cch_context", &loadCCHContext, "Load CCH topology and metric into CCHEngineContext",
+    m.def("load_cch_context", &loadCCHContext, "Load CCH topology, metric, and optional arc classes/restrictions into CCHEngineContext",
           py::arg("ctx"), py::arg("topo_path"), py::arg("metric_path"),
+          py::arg("arc_class_path") = "", py::arg("arc_restr_path") = "",
+          py::call_guard<py::gil_scoped_release>());
+
+    m.def("load_cch_arc_classes", &loadCCHArcClassesContext,
+          "Load cch_arc_class.bin into an already-initialized CCHEngineContext",
+          py::arg("ctx"), py::arg("arc_class_path"),
+          py::call_guard<py::gil_scoped_release>());
+
+    m.def("load_cch_arc_restrictions", &loadCCHArcRestrictionsContext,
+          "Load cch_arc_restrictions.bin into an already-initialized CCHEngineContext",
+          py::arg("ctx"), py::arg("arc_restr_path"),
           py::call_guard<py::gil_scoped_release>());
 
     m.def("snap_nearest_cch_cached", &snapNearestCCHCached,
@@ -169,9 +210,20 @@ PYBIND11_MODULE(routing_engine, m) {
           py::arg("tree"), py::arg("ctx"), py::arg("lat"), py::arg("lon"),
           py::call_guard<py::gil_scoped_release>());
 
+    m.def("snap_nearest_cch_for_profile", &snapNearestCCHForProfile,
+          "Snap GPS point to nearest edge legal for RoutingVehicleProfile (GIL released)",
+          py::arg("tree"), py::arg("ctx"), py::arg("profile"), py::arg("lat"), py::arg("lon"),
+          py::call_guard<py::gil_scoped_release>());
+
     m.def("find_shortest_path_cch_endpoints", &findShortestPathCCHEndpoints,
           "Find shortest path between 2 snap endpoints using CCH + atomic MetricStore (GIL released)",
           py::arg("ctx"), py::arg("snap_from"), py::arg("snap_to"),
+          py::arg("use_base_metric") = false,
+          py::call_guard<py::gil_scoped_release>());
+
+    m.def("find_shortest_path_cch_profile", &findShortestPathCCHProfile,
+          "Find minimum generalized-cost legal path for RoutingVehicleProfile (GIL released)",
+          py::arg("ctx"), py::arg("snap_from"), py::arg("snap_to"), py::arg("profile"),
           py::arg("use_base_metric") = false,
           py::call_guard<py::gil_scoped_release>());
 
@@ -250,18 +302,49 @@ PYBIND11_MODULE(routing_engine, m) {
              const py::dict& py_cell_mult, const std::string& source,
              uint32_t num_threads) {
               uint32_t n_cells = grid.numCells();
-              std::vector<double> cell_mult(n_cells, 1.0);
+              std::vector<double> slot_mult(n_cells * 4u, 1.0);
+
+              auto parse_rc = [](const py::handle& h) -> int {
+                  if (py::isinstance<py::int_>(h)) {
+                      long v = py::cast<long>(h);
+                      if (v >= 0 && v < 4) return static_cast<int>(v);
+                      throw py::value_error("road_class int must be in 0..3");
+                  }
+                  std::string s = py::cast<std::string>(h);
+                  if (s == "motorway_trunk" || s == "motorway") return 0;
+                  if (s == "primary_secondary" || s == "primary") return 1;
+                  if (s == "tertiary_residential" || s == "residential") return 2;
+                  if (s == "other") return 3;
+                  throw py::value_error("unknown road_class: " + s);
+              };
+
               for (auto item : py_cell_mult) {
-                  long cid = py::cast<long>(item.first);
                   double val = py::cast<double>(item.second);
-                  if (cid >= 0 && static_cast<uint32_t>(cid) < n_cells) {
-                      cell_mult[static_cast<uint32_t>(cid)] = val;
+                  if (py::isinstance<py::tuple>(item.first)) {
+                      py::tuple tup = py::reinterpret_borrow<py::tuple>(item.first);
+                      if (tup.size() != 2) {
+                          throw py::value_error("tuple key must be (cell_id, road_class)");
+                      }
+                      long cid = py::cast<long>(tup[0]);
+                      int rc = parse_rc(tup[1]);
+                      if (cid >= 0 && static_cast<uint32_t>(cid) < n_cells) {
+                          slot_mult[static_cast<uint32_t>(cid) * 4u + static_cast<uint32_t>(rc)] = val;
+                      }
+                  } else {
+                      long cid = py::cast<long>(item.first);
+                      if (cid >= 0 && static_cast<uint32_t>(cid) < n_cells) {
+                          uint32_t base = static_cast<uint32_t>(cid) * 4u;
+                          slot_mult[base + 0u] = val;
+                          slot_mult[base + 1u] = val;
+                          slot_mult[base + 2u] = val;
+                          slot_mult[base + 3u] = val;
+                      }
                   }
               }
               py::gil_scoped_release release;
-              return applyWeatherGridOverrides(ctx, grid, cell_mult, source, num_threads);
+              return applyWeatherGridOverrides(ctx, grid, slot_mult, source, num_threads);
           },
-          "Apply WeatherGrid cell speed multipliers to CCH road weights and publish atomic MetricSnapshot",
+          "Apply WeatherGrid speed multipliers by (cell_id, road_class) or cell_id and publish atomic MetricSnapshot",
           py::arg("ctx"), py::arg("grid"), py::arg("cell_speed_mult"),
           py::arg("source") = "weather", py::arg("num_threads") = 0);
 
@@ -294,8 +377,32 @@ PYBIND11_MODULE(routing_engine, m) {
         .def_readwrite("stops", &CCHMatrixResult::stops)
         .def_readwrite("time_s", &CCHMatrixResult::time_s)
         .def_readwrite("dist_m", &CCHMatrixResult::dist_m)
+        .def_readwrite("toll_usd", &CCHMatrixResult::toll_usd)
+        .def_readwrite("energy_dist_m", &CCHMatrixResult::energy_dist_m)
         .def_readwrite("reachable", &CCHMatrixResult::reachable)
         .def_readwrite("compute_ms", &CCHMatrixResult::compute_ms);
+
+    m.def("compute_cch_matrix_for_profile",
+          [](const CCHEngineContext& ctx, const SnapTree& tree,
+             const py::list& py_stops, const RoutingVehicleProfile& profile,
+             uint32_t num_threads, double max_snap_dist_m, bool use_base_metric) {
+              std::vector<MatrixStopInput> stops;
+              stops.reserve(py_stops.size());
+              for (const auto& obj : py_stops) {
+                  if (py::isinstance<MatrixStopInput>(obj)) {
+                      stops.push_back(obj.cast<MatrixStopInput>());
+                  } else {
+                      auto tup = obj.cast<std::pair<double, double>>();
+                      stops.push_back(MatrixStopInput{tup.first, tup.second});
+                  }
+              }
+              py::gil_scoped_release release;
+              return computeCCHMatrixForProfile(ctx, tree, stops, profile, num_threads, max_snap_dist_m, use_base_metric);
+          },
+          "Compute N x N multi-channel generalized-cost matrix for a RoutingVehicleProfile (GIL released)",
+          py::arg("ctx"), py::arg("tree"), py::arg("stops"), py::arg("profile"),
+          py::arg("num_threads") = 4, py::arg("max_snap_dist_m") = 5000.0,
+          py::arg("use_base_metric") = false);
 
     m.def("compute_cch_matrix",
           [](const CCHEngineContext& ctx, const SnapTree& tree,
@@ -359,7 +466,10 @@ PYBIND11_MODULE(routing_engine, m) {
         .def_readwrite("priority", &vrp::VrpOrder::priority)
         .def_readwrite("penalty_unserved", &vrp::VrpOrder::penalty_unserved)
         .def_readwrite("must_go", &vrp::VrpOrder::must_go)
-        .def_readwrite("pinned_vehicle_idx", &vrp::VrpOrder::pinned_vehicle_idx);
+        .def_readwrite("pinned_vehicle_idx", &vrp::VrpOrder::pinned_vehicle_idx)
+        .def_readwrite("pickup_dock_fee_usd", &vrp::VrpOrder::pickup_dock_fee_usd)
+        .def_readwrite("delivery_dock_fee_usd", &vrp::VrpOrder::delivery_dock_fee_usd)
+        .def_readwrite("handling_fee_usd", &vrp::VrpOrder::handling_fee_usd);
 
     py::class_<vrp::VrpVehicle>(m, "VrpVehicle")
         .def(py::init<>())
@@ -375,7 +485,12 @@ PYBIND11_MODULE(routing_engine, m) {
         .def_readwrite("fixed_cost", &vrp::VrpVehicle::fixed_cost)
         .def_readwrite("cost_per_km", &vrp::VrpVehicle::cost_per_km)
         .def_readwrite("cost_per_hour", &vrp::VrpVehicle::cost_per_hour)
-        .def_readwrite("max_distance_km", &vrp::VrpVehicle::max_distance_km);
+        .def_readwrite("max_distance_km", &vrp::VrpVehicle::max_distance_km)
+        .def_readwrite("routing_profile_idx", &vrp::VrpVehicle::routing_profile_idx)
+        .def_readwrite("fuel_price_per_l_usd", &vrp::VrpVehicle::fuel_price_per_l_usd)
+        .def_readwrite("empty_fuel_l_per_km", &vrp::VrpVehicle::empty_fuel_l_per_km)
+        .def_readwrite("load_fuel_l_per_ton_km", &vrp::VrpVehicle::load_fuel_l_per_ton_km)
+        .def_readwrite("reefer_cost_per_hour", &vrp::VrpVehicle::reefer_cost_per_hour);
 
     py::class_<vrp::RouteStop>(m, "VrpRouteStop")
         .def(py::init<>())
@@ -399,6 +514,12 @@ PYBIND11_MODULE(routing_engine, m) {
         .def_readonly("total_dist_m", &vrp::VehicleRoute::total_dist_m)
         .def_readonly("total_late_s", &vrp::VehicleRoute::total_late_s)
         .def_readonly("route_cost", &vrp::VehicleRoute::route_cost)
+        .def_readonly("time_cost", &vrp::VehicleRoute::time_cost)
+        .def_readonly("fuel_empty_cost", &vrp::VehicleRoute::fuel_empty_cost)
+        .def_readonly("fuel_load_cost", &vrp::VehicleRoute::fuel_load_cost)
+        .def_readonly("toll_cost", &vrp::VehicleRoute::toll_cost)
+        .def_readonly("dock_handling_cost", &vrp::VehicleRoute::dock_handling_cost)
+        .def_readonly("ton_km", &vrp::VehicleRoute::ton_km)
         .def_readonly("feasible", &vrp::VehicleRoute::feasible);
 
     py::class_<vrp::UnassignedOrderInfo>(m, "VrpUnassignedInfo")
@@ -434,6 +555,10 @@ PYBIND11_MODULE(routing_engine, m) {
         .def_readonly("total_cost", &vrp::VrpSolution::total_cost)
         .def_readonly("fixed_cost_sum", &vrp::VrpSolution::fixed_cost_sum)
         .def_readonly("travel_cost_sum", &vrp::VrpSolution::travel_cost_sum)
+        .def_readonly("toll_cost_sum", &vrp::VrpSolution::toll_cost_sum)
+        .def_readonly("fuel_empty_cost_sum", &vrp::VrpSolution::fuel_empty_cost_sum)
+        .def_readonly("fuel_load_cost_sum", &vrp::VrpSolution::fuel_load_cost_sum)
+        .def_readonly("dock_handling_cost_sum", &vrp::VrpSolution::dock_handling_cost_sum)
         .def_readonly("late_penalty_sum", &vrp::VrpSolution::late_penalty_sum)
         .def_readonly("unserved_penalty_sum", &vrp::VrpSolution::unserved_penalty_sum)
         .def_readonly("solve_ms", &vrp::VrpSolution::solve_ms)
@@ -446,11 +571,14 @@ PYBIND11_MODULE(routing_engine, m) {
              const CCHMatrixResult& mat_res,
              const vrp::SolverConfig& cfg,
              const std::optional<std::vector<vrp::VehicleRoute>>& initial_routes) {
+              const size_t total = mat_res.n * mat_res.n;
               vrp::VrpMatrixView mv{
                   mat_res.n,
                   mat_res.time_s.data(),
                   mat_res.dist_m.data(),
-                  mat_res.reachable.data()
+                  mat_res.reachable.data(),
+                  mat_res.toll_usd.size() == total ? mat_res.toll_usd.data() : nullptr,
+                  mat_res.energy_dist_m.size() == total ? mat_res.energy_dist_m.data() : nullptr
               };
               py::gil_scoped_release release;
               const std::vector<vrp::VehicleRoute>* init_ptr = initial_routes ? &(*initial_routes) : nullptr;
@@ -458,6 +586,33 @@ PYBIND11_MODULE(routing_engine, m) {
           },
           "Solve PDPTW using C++ Hybrid k-Regret + ALNS + PD-LS M1-M4 + AGES + LAHC (GIL released)",
           py::arg("vehicles"), py::arg("orders"), py::arg("matrix"), py::arg("config"),
+          py::arg("initial_routes") = std::nullopt);
+
+    m.def("solve_pdptw_hybrid_multi",
+          [](const std::vector<vrp::VrpVehicle>& vehicles,
+             const std::vector<vrp::VrpOrder>& orders,
+             const std::vector<CCHMatrixResult>& mat_list,
+             const vrp::SolverConfig& cfg,
+             const std::optional<std::vector<vrp::VehicleRoute>>& initial_routes) {
+              std::vector<vrp::VrpMatrixView> views;
+              views.reserve(mat_list.size());
+              for (const auto& mat_res : mat_list) {
+                  const size_t total = mat_res.n * mat_res.n;
+                  views.push_back(vrp::VrpMatrixView{
+                      mat_res.n,
+                      mat_res.time_s.data(),
+                      mat_res.dist_m.data(),
+                      mat_res.reachable.data(),
+                      mat_res.toll_usd.size() == total ? mat_res.toll_usd.data() : nullptr,
+                      mat_res.energy_dist_m.size() == total ? mat_res.energy_dist_m.data() : nullptr
+                  });
+              }
+              py::gil_scoped_release release;
+              const std::vector<vrp::VehicleRoute>* init_ptr = initial_routes ? &(*initial_routes) : nullptr;
+              return vrp::solvePdptwHybridMulti(vehicles, orders, views, cfg, init_ptr);
+          },
+          "Solve PDPTW with per-profile matrices (GIL released)",
+          py::arg("vehicles"), py::arg("orders"), py::arg("matrices"), py::arg("config"),
           py::arg("initial_routes") = std::nullopt);
 
     m.def("solve_pdptw_hybrid_raw",
@@ -483,17 +638,47 @@ PYBIND11_MODULE(routing_engine, m) {
              const vrp::SolverConfig& cfg,
              const std::vector<vrp::VehicleRoute>& current_routes,
              const std::vector<int32_t>& new_order_indices) {
+              const size_t total = mat_res.n * mat_res.n;
               vrp::VrpMatrixView mv{
                   mat_res.n,
                   mat_res.time_s.data(),
                   mat_res.dist_m.data(),
-                  mat_res.reachable.data()
+                  mat_res.reachable.data(),
+                  mat_res.toll_usd.size() == total ? mat_res.toll_usd.data() : nullptr,
+                  mat_res.energy_dist_m.size() == total ? mat_res.energy_dist_m.data() : nullptr
               };
               py::gil_scoped_release release;
               return vrp::insertOrdersFast(vehicles, orders, mv, cfg, current_routes, new_order_indices);
           },
           "Fast insert new orders into existing routes (GIL released)",
           py::arg("vehicles"), py::arg("orders"), py::arg("matrix"),
+          py::arg("config"), py::arg("current_routes"), py::arg("new_order_indices"));
+
+    m.def("insert_orders_fast_multi",
+          [](const std::vector<vrp::VrpVehicle>& vehicles,
+             const std::vector<vrp::VrpOrder>& orders,
+             const std::vector<CCHMatrixResult>& mat_list,
+             const vrp::SolverConfig& cfg,
+             const std::vector<vrp::VehicleRoute>& current_routes,
+             const std::vector<int32_t>& new_order_indices) {
+              std::vector<vrp::VrpMatrixView> views;
+              views.reserve(mat_list.size());
+              for (const auto& mat_res : mat_list) {
+                  const size_t total = mat_res.n * mat_res.n;
+                  views.push_back(vrp::VrpMatrixView{
+                      mat_res.n,
+                      mat_res.time_s.data(),
+                      mat_res.dist_m.data(),
+                      mat_res.reachable.data(),
+                      mat_res.toll_usd.size() == total ? mat_res.toll_usd.data() : nullptr,
+                      mat_res.energy_dist_m.size() == total ? mat_res.energy_dist_m.data() : nullptr
+                  });
+              }
+              py::gil_scoped_release release;
+              return vrp::insertOrdersFastMulti(vehicles, orders, views, cfg, current_routes, new_order_indices);
+          },
+          "Fast insert new orders with per-profile matrices (GIL released)",
+          py::arg("vehicles"), py::arg("orders"), py::arg("matrices"),
           py::arg("config"), py::arg("current_routes"), py::arg("new_order_indices"));
 }
 

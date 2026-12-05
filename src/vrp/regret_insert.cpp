@@ -99,10 +99,10 @@ static void applyInsertionToRoute(
 
 } // namespace
 
-void runRegretInsertion(
+void runRegretInsertionMulti(
     const std::vector<VrpVehicle>& vehicles,
     const std::vector<VrpOrder>& orders,
-    const VrpMatrixView& mat,
+    const std::vector<VrpMatrixView>& mats,
     const SolverConfig& cfg,
     std::vector<VehicleRoute>& routes,
     std::vector<RoutePrecomp>& precomps,
@@ -156,7 +156,7 @@ void runRegretInsertion(
                     precomps[v],
                     orders[unassigned_indices[u]],
                     orders,
-                    mat,
+                    selectVehicleMatrix(mats, vehicles[v]),
                     cfg);
             }
             dirty_v[v] = 0;
@@ -249,7 +249,7 @@ void runRegretInsertion(
             best_eval.pos_p,
             best_eval.pos_d,
             orders,
-            mat,
+            selectVehicleMatrix(mats, vehicles[best_v]),
             cfg);
 
         is_assigned[best_u] = 1;
@@ -297,6 +297,23 @@ void runRegretInsertion(
         out_failed.push_back({oidx, ord.order_id, reason, unservedReasonToStr(reason)});
     }
     unassigned_indices.swap(still_unassigned);
+}
+
+void runRegretInsertion(
+    const std::vector<VrpVehicle>& vehicles,
+    const std::vector<VrpOrder>& orders,
+    const VrpMatrixView& mat,
+    const SolverConfig& cfg,
+    std::vector<VehicleRoute>& routes,
+    std::vector<RoutePrecomp>& precomps,
+    std::vector<int32_t>& unassigned_indices,
+    std::vector<UnassignedOrderInfo>& out_failed,
+    int k_regret,
+    double noise_eta,
+    std::mt19937& rng)
+{
+    std::vector<VrpMatrixView> mats{mat};
+    runRegretInsertionMulti(vehicles, orders, mats, cfg, routes, precomps, unassigned_indices, out_failed, k_regret, noise_eta, rng);
 }
 
 } // namespace vrp

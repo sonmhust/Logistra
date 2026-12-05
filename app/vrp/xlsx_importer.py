@@ -370,6 +370,17 @@ def import_vrp_workbook(
             max_dist, md_ok = _parse_optional_float(_cell(row, cmap, "max_distance_km"))
             if not (fc_ok and ck_ok and ch_ok and md_ok):
                 issues.append(ValidationIssue(sheet="Vehicles", row=r_idx, column="fixed_cost,cost_per_km", error_code="INVALID_NUMBER", message=f"Chi phí xe '{vid}' không hợp lệ."))
+            h_m, _ = _parse_optional_float(_cell(row, cmap, "height_m"))
+            l_m, _ = _parse_optional_float(_cell(row, cmap, "length_m"))
+            emp_kg, _ = _parse_optional_float(_cell(row, cmap, "empty_weight_kg"))
+            gross_kg, _ = _parse_optional_float(_cell(row, cmap, "max_gross_weight_kg"))
+            ax_val, ax_ok = _parse_int(_cell(row, cmap, "axles"), 0)
+            axles_opt = ax_val if (ax_ok and ax_val >= 2) else None
+            efuel, _ = _parse_optional_float(_cell(row, cmap, "empty_fuel_l_per_km"))
+            lfuel, _ = _parse_optional_float(_cell(row, cmap, "load_fuel_l_per_ton_km"))
+            reefer_hr, _ = _parse_float(_cell(row, cmap, "reefer_cost_per_hour"), 0.0)
+            allow_tolls_raw = _clean_str(_cell(row, cmap, "allow_tolls")).lower()
+            allow_tolls = allow_tolls_raw not in ("0", "false", "no", "off")
             vehicle_ids.add(vid)
             vehicles.append(
                 VehicleRow(
@@ -389,6 +400,15 @@ def import_vrp_workbook(
                     cost_per_km=cost_km,
                     cost_per_hour=cost_hr,
                     max_distance_km=max_dist,
+                    height_m=h_m,
+                    length_m=l_m,
+                    empty_weight_kg=emp_kg,
+                    max_gross_weight_kg=gross_kg,
+                    axles=axles_opt,
+                    empty_fuel_l_per_km=efuel,
+                    load_fuel_l_per_ton_km=lfuel,
+                    reefer_cost_per_hour=reefer_hr,
+                    allow_tolls=allow_tolls,
                 )
             )
 
@@ -433,6 +453,9 @@ def import_vrp_workbook(
             srv_d, _ = _parse_float(_cell(row, cmap, "service_delivery_min"), 10.0)
             prio, _ = _parse_int(_cell(row, cmap, "priority"), 1)
             pen, _ = _parse_float(_cell(row, cmap, "penalty_unserved"), 500.0)
+            p_dock, _ = _parse_float(_cell(row, cmap, "pickup_dock_fee_usd"), 0.0)
+            d_dock, _ = _parse_float(_cell(row, cmap, "delivery_dock_fee_usd"), 0.0)
+            h_fee, _ = _parse_float(_cell(row, cmap, "handling_fee_usd"), 0.0)
 
             o = OrderRow(
                 order_id=oid,
@@ -455,6 +478,9 @@ def import_vrp_workbook(
                 required_features=_parse_tags(_cell(row, cmap, "required_features")),
                 priority=prio,
                 penalty_unserved=pen,
+                pickup_dock_fee_usd=p_dock,
+                delivery_dock_fee_usd=d_dock,
+                handling_fee_usd=h_fee,
             )
             orders.append(o)
             order_map[oid] = o
@@ -549,7 +575,7 @@ def import_vrp_workbook(
 
     rules_kwargs: Dict[str, Any] = {"raw": raw_rules}
     int_fields = ("reopt_interval_min", "freeze_horizon_min", "max_changes_per_vehicle_k")
-    float_fields = ("late_penalty_per_min", "stability_penalty", "auto_approve_delta_pct")
+    float_fields = ("late_penalty_per_min", "stability_penalty", "auto_approve_delta_pct", "fuel_price_per_l_usd")
     for kf in int_fields:
         if kf in raw_rules and raw_rules[kf] != "":
             val, ok = _parse_int(raw_rules[kf])
@@ -564,6 +590,10 @@ def import_vrp_workbook(
                 rules_kwargs[ff] = val
             else:
                 issues.append(ValidationIssue(sheet="Rules", column=ff, error_code="INVALID_RULE_VALUE", message=f"Tham số Rules '{ff}={raw_rules[ff]}' phải là số thực."))
+    if "toll_payment_method" in raw_rules and raw_rules["toll_payment_method"]:
+        rules_kwargs["toll_payment_method"] = raw_rules["toll_payment_method"].strip().lower()
+    if "legacy_cost_mode" in raw_rules and raw_rules["legacy_cost_mode"]:
+        rules_kwargs["legacy_cost_mode"] = raw_rules["legacy_cost_mode"].strip().lower() in ("1", "true", "yes")
     rules = RulesConfig(**rules_kwargs)
 
     error_count = sum(1 for iss in issues if iss.severity == ValidationSeverity.ERROR)

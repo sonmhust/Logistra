@@ -15,6 +15,12 @@ struct SegDesc {
     double latest = 86400.0; // L(\sigma)
     double time_warp = 0.0;  // TW(\sigma) (>= 0)
     double dist_m = 0.0;
+    double toll_usd = 0.0;
+    double energy_dist_m = 0.0;
+    double weighted_energy_ton_m = 0.0;
+    double dock_handling_usd = 0.0;
+    double first_dock_usd = 0.0;
+    double last_dock_usd = 0.0;
     std::array<double, NUM_LOAD_DIMS> q_net{};
     std::array<double, NUM_LOAD_DIMS> q_max{};
 };
@@ -46,7 +52,9 @@ SegDesc makeNodeSeg(
     double tw_open_s,
     double tw_close_s,
     double service_s,
-    const std::array<double, NUM_LOAD_DIMS>& load_delta);
+    const std::array<double, NUM_LOAD_DIMS>& load_delta,
+    double dock_fee_usd = 0.0,
+    double handling_fee_usd = 0.0);
 
 // Ghép O(1) hai đoạn liên tiếp a (+) b qua ma trận CCH
 SegDesc concatSeg(const SegDesc& a, const SegDesc& b, const VrpMatrixView& mat);
@@ -99,6 +107,10 @@ struct NaiveCheckResult {
     double total_duration_s = 0.0;
     double total_dist_m = 0.0;
     double total_late_s = 0.0;
+    double total_toll_usd = 0.0;
+    double total_fuel_empty_usd = 0.0;
+    double total_fuel_load_usd = 0.0;
+    double total_dock_handling_usd = 0.0;
     double total_cost = 0.0;
     double max_peak_load[NUM_LOAD_DIMS]{};
 };

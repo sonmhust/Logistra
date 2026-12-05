@@ -35,13 +35,13 @@ static double computeObjective(
 static void rebuildAllPrecomps(
     const std::vector<VrpVehicle>& vehicles,
     const std::vector<VrpOrder>& orders,
-    const VrpMatrixView& mat,
+    const std::vector<VrpMatrixView>& mats,
     const SolverConfig& cfg,
     PlanState& st)
 {
     st.precomps.resize(vehicles.size());
     for (size_t v = 0; v < vehicles.size(); ++v) {
-        buildRoutePrecomp(vehicles[v], st.routes[v].stops, orders, mat, cfg, st.precomps[v]);
+        buildRoutePrecomp(vehicles[v], st.routes[v].stops, orders, selectVehicleMatrix(mats, vehicles[v]), cfg, st.precomps[v]);
         st.routes[v].route_cost = st.precomps[v].current_cost;
         st.routes[v].total_dist_m = st.precomps[v].current_dist_m;
         st.routes[v].total_time_s = st.precomps[v].current_duration_s;
@@ -75,7 +75,7 @@ static std::vector<std::pair<int32_t, int32_t>> getRemovableOrders(const PlanSta
 static void removeOrdersFromRoutes(
     const std::vector<VrpVehicle>& vehicles,
     const std::vector<VrpOrder>& orders,
-    const VrpMatrixView& mat,
+    const std::vector<VrpMatrixView>& mats,
     const SolverConfig& cfg,
     PlanState& st,
     const std::unordered_set<int32_t>& to_remove)
@@ -96,7 +96,7 @@ static void removeOrdersFromRoutes(
         }
         if (changed) {
             r.stops = std::move(kept);
-            buildRoutePrecomp(vehicles[v], r.stops, orders, mat, cfg, st.precomps[v]);
+            buildRoutePrecomp(vehicles[v], r.stops, orders, selectVehicleMatrix(mats, vehicles[v]), cfg, st.precomps[v]);
             r.route_cost = st.precomps[v].current_cost;
             r.total_dist_m = st.precomps[v].current_dist_m;
             r.total_time_s = st.precomps[v].current_duration_s;
@@ -116,11 +116,12 @@ static void destroySolution(
     int target_q,
     const std::vector<VrpVehicle>& vehicles,
     const std::vector<VrpOrder>& orders,
-    const VrpMatrixView& mat,
+    const std::vector<VrpMatrixView>& mats,
     const SolverConfig& cfg,
     PlanState& st,
     std::mt19937& rng)
 {
+    const VrpMatrixView& mat = mats[0];
     auto removable = getRemovableOrders(st);
     if (removable.empty() || target_q <= 0) return;
     int q = std::min<int>(target_q, static_cast<int>(removable.size()));
@@ -265,14 +266,14 @@ static void destroySolution(
         }
     }
 
-    removeOrdersFromRoutes(vehicles, orders, mat, cfg, st, removed_set);
+    removeOrdersFromRoutes(vehicles, orders, mats, cfg, st, removed_set);
 }
 
 // PD-Local Search M1 (Relocate liên tuyến) + M3 (Intra-route shift, hỗ trợ cả đơn pinned!)
 static void runLocalSearchM1M3(
     const std::vector<VrpVehicle>& vehicles,
     const std::vector<VrpOrder>& orders,
-    const VrpMatrixView& mat,
+    const std::vector<VrpMatrixView>& mats,
     const SolverConfig& cfg,
     PlanState& st)
 {
@@ -310,8 +311,9 @@ static void runLocalSearchM1M3(
                     if (s.order_idx != oidx) without.push_back(s);
                 }
                 RoutePrecomp w_pre;
-                buildRoutePrecomp(vehicles[v], without, orders, mat, cfg, w_pre);
-                auto ev = findBestInsertInRoute(vehicles[v], without, r.frozen_prefix_len, w_pre, orders[oidx], orders, mat, cfg);
+                const VrpMatrixView& mat_v = selectVehicleMatrix(mats, vehicles[v]);
+                buildRoutePrecomp(vehicles[v], without, orders, mat_v, cfg, w_pre);
+                auto ev = findBestInsertInRoute(vehicles[v], without, r.frozen_prefix_len, w_pre, orders[oidx], orders, mat_v, cfg);
                 if (ev.feasible && ev.new_route_cost < r.route_cost - 1e-4) {
                     RouteStop ps{oidx, orders[oidx].pickup_matrix_idx, true, false, false};
                     RouteStop ds{oidx, orders[oidx].delivery_matrix_idx, false, false, false};
@@ -323,7 +325,7 @@ static void runLocalSearchM1M3(
                     ns.push_back(ds);
                     for (int32_t k = ev.pos_d; k < static_cast<int32_t>(without.size()); ++k) ns.push_back(without[k]);
                     r.stops = std::move(ns);
-                    buildRoutePrecomp(vehicles[v], r.stops, orders, mat, cfg, st.precomps[v]);
+                    buildRoutePrecomp(vehicles[v], r.stops, orders, mat_v, cfg, st.precomps[v]);
                     r.route_cost = st.precomps[v].current_cost;
                     r.total_dist_m = st.precomps[v].current_dist_m;
                     r.total_time_s = st.precomps[v].current_duration_s;
@@ -347,7 +349,8 @@ static void runLocalSearchM1M3(
                 if (s.order_idx != oidx) without.push_back(s);
             }
             RoutePrecomp w_pre;
-            buildRoutePrecomp(vehicles[v_from], without, orders, mat, cfg, w_pre);
+            const VrpMatrixView& mat_from = selectVehicleMatrix(mats, vehicles[v_from]);
+            buildRoutePrecomp(vehicles[v_from], without, orders, mat_from, cfg, w_pre);
             double saving_from = st.routes[v_from].route_cost - w_pre.current_cost;
 
             size_t best_v_to = v_from;
@@ -358,7 +361,7 @@ static void runLocalSearchM1M3(
                 if (v_to == v_from) continue;
                 auto ev = findBestInsertInRoute(
                     vehicles[v_to], st.routes[v_to].stops, st.routes[v_to].frozen_prefix_len,
-                    st.precomps[v_to], ord, orders, mat, cfg);
+                    st.precomps[v_to], ord, orders, selectVehicleMatrix(mats, vehicles[v_to]), cfg);
                 if (ev.feasible) {
                     double net = ev.delta_cost - saving_from;
                     if (net < best_net) {
@@ -371,7 +374,7 @@ static void runLocalSearchM1M3(
 
             if (best_v_to != v_from) {
                 st.routes[v_from].stops = std::move(without);
-                buildRoutePrecomp(vehicles[v_from], st.routes[v_from].stops, orders, mat, cfg, st.precomps[v_from]);
+                buildRoutePrecomp(vehicles[v_from], st.routes[v_from].stops, orders, mat_from, cfg, st.precomps[v_from]);
                 st.routes[v_from].route_cost = st.precomps[v_from].current_cost;
                 st.routes[v_from].total_dist_m = st.precomps[v_from].current_dist_m;
                 st.routes[v_from].total_time_s = st.precomps[v_from].current_duration_s;
@@ -388,7 +391,7 @@ static void runLocalSearchM1M3(
                 ns.push_back(ds);
                 for (int32_t k = best_ev.pos_d; k < static_cast<int32_t>(r2.stops.size()); ++k) ns.push_back(r2.stops[k]);
                 r2.stops = std::move(ns);
-                buildRoutePrecomp(vehicles[best_v_to], r2.stops, orders, mat, cfg, st.precomps[best_v_to]);
+                buildRoutePrecomp(vehicles[best_v_to], r2.stops, orders, selectVehicleMatrix(mats, vehicles[best_v_to]), cfg, st.precomps[best_v_to]);
                 r2.route_cost = st.precomps[best_v_to].current_cost;
                 r2.total_dist_m = st.precomps[best_v_to].current_dist_m;
                 r2.total_time_s = st.precomps[best_v_to].current_duration_s;
@@ -406,7 +409,7 @@ static void runLocalSearchM1M3(
 static void runLocalSearchM2(
     const std::vector<VrpVehicle>& vehicles,
     const std::vector<VrpOrder>& orders,
-    const VrpMatrixView& mat,
+    const std::vector<VrpMatrixView>& mats,
     const SolverConfig& cfg,
     PlanState& st)
 {
@@ -431,12 +434,14 @@ static void runLocalSearchM2(
             for (const auto& s : st.routes[v2].stops) if (s.order_idx != o2) w2.push_back(s);
 
             RoutePrecomp p1, p2;
-            buildRoutePrecomp(vehicles[v1], w1, orders, mat, cfg, p1);
-            buildRoutePrecomp(vehicles[v2], w2, orders, mat, cfg, p2);
+            const VrpMatrixView& mat1 = selectVehicleMatrix(mats, vehicles[v1]);
+            const VrpMatrixView& mat2 = selectVehicleMatrix(mats, vehicles[v2]);
+            buildRoutePrecomp(vehicles[v1], w1, orders, mat1, cfg, p1);
+            buildRoutePrecomp(vehicles[v2], w2, orders, mat2, cfg, p2);
 
-            auto ev1 = findBestInsertInRoute(vehicles[v1], w1, st.routes[v1].frozen_prefix_len, p1, orders[o2], orders, mat, cfg);
+            auto ev1 = findBestInsertInRoute(vehicles[v1], w1, st.routes[v1].frozen_prefix_len, p1, orders[o2], orders, mat1, cfg);
             if (!ev1.feasible) continue;
-            auto ev2 = findBestInsertInRoute(vehicles[v2], w2, st.routes[v2].frozen_prefix_len, p2, orders[o1], orders, mat, cfg);
+            auto ev2 = findBestInsertInRoute(vehicles[v2], w2, st.routes[v2].frozen_prefix_len, p2, orders[o1], orders, mat2, cfg);
             if (!ev2.feasible) continue;
 
             double old_pair = st.routes[v1].route_cost + st.routes[v2].route_cost;
@@ -453,7 +458,7 @@ static void runLocalSearchM2(
                     ns.push_back(ds);
                     for (int32_t k = ev.pos_d; k < static_cast<int32_t>(base.size()); ++k) ns.push_back(base[k]);
                     st.routes[v].stops = std::move(ns);
-                    buildRoutePrecomp(vehicles[v], st.routes[v].stops, orders, mat, cfg, st.precomps[v]);
+                    buildRoutePrecomp(vehicles[v], st.routes[v].stops, orders, selectVehicleMatrix(mats, vehicles[v]), cfg, st.precomps[v]);
                     st.routes[v].route_cost = st.precomps[v].current_cost;
                     st.routes[v].total_dist_m = st.precomps[v].current_dist_m;
                     st.routes[v].total_time_s = st.precomps[v].current_duration_s;
@@ -472,7 +477,7 @@ static void runLocalSearchM2(
 static void runLocalSearchM4TailSwap(
     const std::vector<VrpVehicle>& vehicles,
     const std::vector<VrpOrder>& orders,
-    const VrpMatrixView& mat,
+    const std::vector<VrpMatrixView>& mats,
     const SolverConfig& cfg,
     PlanState& st)
 {
@@ -533,9 +538,9 @@ static void runLocalSearchM4TailSwap(
                     for (size_t k = i; k < st.routes[v1].stops.size(); ++k) n2.push_back(st.routes[v1].stops[k]);
 
                     RoutePrecomp p1, p2;
-                    buildRoutePrecomp(vehicles[v1], n1, orders, mat, cfg, p1);
+                    buildRoutePrecomp(vehicles[v1], n1, orders, selectVehicleMatrix(mats, vehicles[v1]), cfg, p1);
                     if (!p1.feasible) continue;
-                    buildRoutePrecomp(vehicles[v2], n2, orders, mat, cfg, p2);
+                    buildRoutePrecomp(vehicles[v2], n2, orders, selectVehicleMatrix(mats, vehicles[v2]), cfg, p2);
                     if (!p2.feasible) continue;
 
                     double old_c = st.routes[v1].route_cost + st.routes[v2].route_cost;
@@ -564,7 +569,7 @@ static void runLocalSearchM4TailSwap(
 static void tryReduceFleet(
     const std::vector<VrpVehicle>& vehicles,
     const std::vector<VrpOrder>& orders,
-    const VrpMatrixView& mat,
+    const std::vector<VrpMatrixView>& mats,
     const SolverConfig& cfg,
     PlanState& st,
     std::mt19937& rng)
@@ -597,7 +602,7 @@ static void tryReduceFleet(
         }
         if (removed_set.empty()) continue;
 
-        removeOrdersFromRoutes(vehicles, orders, mat, cfg, trial, removed_set);
+        removeOrdersFromRoutes(vehicles, orders, mats, cfg, trial, removed_set);
 
         // Tạm khóa victim_v để buộc regret insertion dồn đơn sang các xe khác
         std::vector<VrpVehicle> veh_masked = vehicles;
@@ -605,10 +610,10 @@ static void tryReduceFleet(
         veh_masked[victim_v].shift_end_s = veh_masked[victim_v].shift_start_s - 1.0;
 
         std::vector<UnassignedOrderInfo> dummy;
-        runRegretInsertion(veh_masked, orders, mat, cfg, trial.routes, trial.precomps, trial.unassigned, dummy, 3, 0.0, rng);
+        runRegretInsertionMulti(veh_masked, orders, mats, cfg, trial.routes, trial.precomps, trial.unassigned, dummy, 3, 0.0, rng);
         if (trial.unassigned.size() <= st.unassigned.size()) {
             if (cfg.enable_local_search) {
-                runLocalSearchM1M3(veh_masked, orders, mat, cfg, trial);
+                runLocalSearchM1M3(veh_masked, orders, mats, cfg, trial);
             }
             trial.objective = computeObjective(orders, trial.routes, trial.unassigned);
             if (trial.objective < st.objective - 1e-4) {
@@ -623,7 +628,7 @@ static void tryReduceFleet(
 static void runAgesRecovery(
     const std::vector<VrpVehicle>& vehicles,
     const std::vector<VrpOrder>& orders,
-    const VrpMatrixView& mat,
+    const std::vector<VrpMatrixView>& mats,
     const SolverConfig& cfg,
     PlanState& st,
     std::mt19937& rng)
@@ -659,8 +664,9 @@ static void runAgesRecovery(
             for (const auto& s : st.routes[v].stops) if (s.order_idx != victim_o) without.push_back(s);
 
             RoutePrecomp w_pre;
-            buildRoutePrecomp(vehicles[v], without, orders, mat, cfg, w_pre);
-            auto ev = findBestInsertInRoute(vehicles[v], without, st.routes[v].frozen_prefix_len, w_pre, orders[target_o], orders, mat, cfg);
+            const VrpMatrixView& mat_v = selectVehicleMatrix(mats, vehicles[v]);
+            buildRoutePrecomp(vehicles[v], without, orders, mat_v, cfg, w_pre);
+            auto ev = findBestInsertInRoute(vehicles[v], without, st.routes[v].frozen_prefix_len, w_pre, orders[target_o], orders, mat_v, cfg);
             if (!ev.feasible) continue;
 
             // Thử nhét victim_o sang một xe khác
@@ -675,7 +681,7 @@ static void runAgesRecovery(
             ns.push_back(ds);
             for (int32_t k = ev.pos_d; k < static_cast<int32_t>(without.size()); ++k) ns.push_back(without[k]);
             trial.routes[v].stops = std::move(ns);
-            buildRoutePrecomp(vehicles[v], trial.routes[v].stops, orders, mat, cfg, trial.precomps[v]);
+            buildRoutePrecomp(vehicles[v], trial.routes[v].stops, orders, mat_v, cfg, trial.precomps[v]);
             trial.routes[v].route_cost = trial.precomps[v].current_cost;
 
             trial.unassigned.erase(
@@ -683,7 +689,7 @@ static void runAgesRecovery(
                 trial.unassigned.end());
             std::vector<int32_t> reinsert = {victim_o};
             std::vector<UnassignedOrderInfo> dummy;
-            runRegretInsertion(vehicles, orders, mat, cfg, trial.routes, trial.precomps, reinsert, dummy, 1, 0.0, rng);
+            runRegretInsertionMulti(vehicles, orders, mats, cfg, trial.routes, trial.precomps, reinsert, dummy, 1, 0.0, rng);
             if (!reinsert.empty()) trial.unassigned.push_back(victim_o);
             trial.objective = computeObjective(orders, trial.routes, trial.unassigned);
 
@@ -713,7 +719,7 @@ static size_t rouletteSelect(const std::vector<double>& weights, std::mt19937& r
 static VrpSolution buildFinalSolution(
     const std::vector<VrpVehicle>& vehicles,
     const std::vector<VrpOrder>& orders,
-    const VrpMatrixView& mat,
+    const std::vector<VrpMatrixView>& mats,
     const SolverConfig& cfg,
     PlanState& st,
     const std::vector<UnassignedOrderInfo>& failed_info,
@@ -727,19 +733,25 @@ static VrpSolution buildFinalSolution(
     sol.solve_ms = solve_ms;
 
     for (size_t v = 0; v < vehicles.size(); ++v) {
-        finalizeRouteSchedule(vehicles[v], sol.routes[v], orders, mat, cfg);
+        finalizeRouteSchedule(vehicles[v], sol.routes[v], orders, selectVehicleMatrix(mats, vehicles[v]), cfg);
         if (!sol.routes[v].stops.empty()) {
             sol.fixed_cost_sum += vehicles[v].fixed_cost;
-            double travel_c = vehicles[v].cost_per_hour * (sol.routes[v].total_time_s / 3600.0)
-                            + vehicles[v].cost_per_km * (sol.routes[v].total_dist_m / 1000.0);
-            sol.travel_cost_sum += travel_c;
+            sol.toll_cost_sum += sol.routes[v].toll_cost;
+            sol.fuel_empty_cost_sum += sol.routes[v].fuel_empty_cost;
+            sol.fuel_load_cost_sum += sol.routes[v].fuel_load_cost;
+            sol.dock_handling_cost_sum += sol.routes[v].dock_handling_cost;
+            double wear_c = (vehicles[v].fuel_price_per_l_usd > 0.0)
+                          ? vehicles[v].cost_per_km * (sol.routes[v].total_dist_m / 1000.0)
+                          : 0.0;
+            sol.travel_cost_sum += sol.routes[v].time_cost + sol.routes[v].fuel_empty_cost + sol.routes[v].fuel_load_cost + wear_c;
             sol.late_penalty_sum += cfg.late_penalty_per_min * (sol.routes[v].total_late_s / 60.0);
         }
     }
     for (const auto& u : sol.unassigned) {
         sol.unserved_penalty_sum += orders[u.order_idx].penalty_unserved;
     }
-    sol.total_cost = sol.fixed_cost_sum + sol.travel_cost_sum + sol.late_penalty_sum + sol.unserved_penalty_sum;
+    sol.total_cost = sol.fixed_cost_sum + sol.travel_cost_sum + sol.toll_cost_sum
+                   + sol.dock_handling_cost_sum + sol.late_penalty_sum + sol.unserved_penalty_sum;
     sol.valid = true;
     return sol;
 }
@@ -749,7 +761,7 @@ static VrpSolution buildFinalSolution(
 static VrpSolution solvePdptwSingleStart(
     const std::vector<VrpVehicle>& vehicles,
     const std::vector<VrpOrder>& orders,
-    const VrpMatrixView& mat,
+    const std::vector<VrpMatrixView>& mats,
     const SolverConfig& cfg,
     const std::vector<VehicleRoute>* initial_routes,
     uint32_t seed,
@@ -777,15 +789,15 @@ static VrpSolution solvePdptwSingleStart(
         }
     }
 
-    rebuildAllPrecomps(vehicles, orders, mat, cfg, cur);
+    rebuildAllPrecomps(vehicles, orders, mats, cfg, cur);
 
     // Stage 1: Nghiệm khởi đầu bằng k-Regret
     std::vector<UnassignedOrderInfo> latest_failed;
-    runRegretInsertion(vehicles, orders, mat, cfg, cur.routes, cur.precomps, cur.unassigned, latest_failed, k_init, 0.0, rng);
+    runRegretInsertionMulti(vehicles, orders, mats, cfg, cur.routes, cur.precomps, cur.unassigned, latest_failed, k_init, 0.0, rng);
     cur.objective = computeObjective(orders, cur.routes, cur.unassigned);
 
     if (cfg.enable_alns && !vehicles.empty()) {
-        tryReduceFleet(vehicles, orders, mat, cfg, cur, rng);
+        tryReduceFleet(vehicles, orders, mats, cfg, cur, rng);
     }
 
     PlanState best = cur;
@@ -823,26 +835,26 @@ static VrpSolution solvePdptwSingleStart(
             std::uniform_int_distribution<int> q_dist(min_q, max_q);
             int q = q_dist(rng);
 
-            destroySolution(static_cast<int>(d_op), q, vehicles, orders, mat, cfg, cand, rng);
+            destroySolution(static_cast<int>(d_op), q, vehicles, orders, mats, cfg, cand, rng);
             std::vector<UnassignedOrderInfo> cand_failed;
-            runRegretInsertion(
-                vehicles, orders, mat, cfg, cand.routes, cand.precomps,
+            runRegretInsertionMulti(
+                vehicles, orders, mats, cfg, cand.routes, cand.precomps,
                 cand.unassigned, cand_failed, k_map[r_op], noise_map[r_op], rng);
 
             if (cfg.enable_local_search && (iter % 4 == 0 || cand.objective < best.objective * 1.02)) {
-                runLocalSearchM1M3(vehicles, orders, mat, cfg, cand);
+                runLocalSearchM1M3(vehicles, orders, mats, cfg, cand);
                 if (iter % 8 == 0) {
-                    runLocalSearchM2(vehicles, orders, mat, cfg, cand);
+                    runLocalSearchM2(vehicles, orders, mats, cfg, cand);
                 }
                 if (iter % 12 == 0) {
-                    runLocalSearchM4TailSwap(vehicles, orders, mat, cfg, cand);
+                    runLocalSearchM4TailSwap(vehicles, orders, mats, cfg, cand);
                 }
             }
             if (cfg.enable_ages && !cand.unassigned.empty() && (iter % 10 == 0)) {
-                runAgesRecovery(vehicles, orders, mat, cfg, cand, rng);
+                runAgesRecovery(vehicles, orders, mats, cfg, cand, rng);
             }
             if (iter > 0 && iter % 150 == 0) {
-                tryReduceFleet(vehicles, orders, mat, cfg, cand, rng);
+                tryReduceFleet(vehicles, orders, mats, cfg, cand, rng);
             }
 
             cand.objective = computeObjective(orders, cand.routes, cand.unassigned);
@@ -883,37 +895,38 @@ static VrpSolution solvePdptwSingleStart(
 
     // Chạy Local Search + Fleet Minimization + AGES lần cuối trên nghiệm tốt nhất
     if (cfg.enable_local_search && !vehicles.empty()) {
-        runLocalSearchM1M3(vehicles, orders, mat, cfg, best);
-        runLocalSearchM2(vehicles, orders, mat, cfg, best);
-        runLocalSearchM4TailSwap(vehicles, orders, mat, cfg, best);
+        runLocalSearchM1M3(vehicles, orders, mats, cfg, best);
+        runLocalSearchM2(vehicles, orders, mats, cfg, best);
+        runLocalSearchM4TailSwap(vehicles, orders, mats, cfg, best);
         if (cfg.enable_alns) {
-            tryReduceFleet(vehicles, orders, mat, cfg, best, rng);
+            tryReduceFleet(vehicles, orders, mats, cfg, best, rng);
         }
     }
     if (cfg.enable_ages && !best.unassigned.empty()) {
-        runAgesRecovery(vehicles, orders, mat, cfg, best, rng);
+        runAgesRecovery(vehicles, orders, mats, cfg, best, rng);
     }
 
     // Gọi lại regret pass trên remaining unassigned để điền đủ mã lý do thất bại cuối cùng
     std::vector<UnassignedOrderInfo> final_failed;
     if (!best.unassigned.empty()) {
         std::mt19937 dry_rng(seed);
-        runRegretInsertion(vehicles, orders, mat, cfg, best.routes, best.precomps, best.unassigned, final_failed, 1, 0.0, dry_rng);
+        runRegretInsertionMulti(vehicles, orders, mats, cfg, best.routes, best.precomps, best.unassigned, final_failed, 1, 0.0, dry_rng);
     }
 
     double solve_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    return buildFinalSolution(vehicles, orders, mat, cfg, best, final_failed, iters_done, solve_ms);
+    return buildFinalSolution(vehicles, orders, mats, cfg, best, final_failed, iters_done, solve_ms);
 }
 
-VrpSolution solvePdptwHybrid(
+VrpSolution solvePdptwHybridMulti(
     const std::vector<VrpVehicle>& vehicles,
     const std::vector<VrpOrder>& orders,
-    const VrpMatrixView& mat,
+    const std::vector<VrpMatrixView>& mats,
     const SolverConfig& cfg,
     const std::vector<VehicleRoute>* initial_routes)
 {
+    if (mats.empty()) return VrpSolution{};
     if (cfg.num_starts <= 1 || !cfg.enable_alns || orders.empty() || vehicles.empty()) {
-        return solvePdptwSingleStart(vehicles, orders, mat, cfg, initial_routes, cfg.random_seed, 3);
+        return solvePdptwSingleStart(vehicles, orders, mats, cfg, initial_routes, cfg.random_seed, 3);
     }
 
     auto t0 = std::chrono::steady_clock::now();
@@ -927,7 +940,7 @@ VrpSolution solvePdptwHybrid(
         uint32_t seed_s = cfg.random_seed + static_cast<uint32_t>(s * 131);
         int k_s = k_inits[s % 4];
         futs.push_back(std::async(std::launch::async, [&, seed_s, k_s]() {
-            return solvePdptwSingleStart(vehicles, orders, mat, cfg, initial_routes, seed_s, k_s);
+            return solvePdptwSingleStart(vehicles, orders, mats, cfg, initial_routes, seed_s, k_s);
         }));
     }
 
@@ -945,14 +958,26 @@ VrpSolution solvePdptwHybrid(
     return best_sol;
 }
 
-VrpSolution insertOrdersFast(
+VrpSolution solvePdptwHybrid(
     const std::vector<VrpVehicle>& vehicles,
     const std::vector<VrpOrder>& orders,
     const VrpMatrixView& mat,
     const SolverConfig& cfg,
+    const std::vector<VehicleRoute>* initial_routes)
+{
+    std::vector<VrpMatrixView> mats{mat};
+    return solvePdptwHybridMulti(vehicles, orders, mats, cfg, initial_routes);
+}
+
+VrpSolution insertOrdersFastMulti(
+    const std::vector<VrpVehicle>& vehicles,
+    const std::vector<VrpOrder>& orders,
+    const std::vector<VrpMatrixView>& mats,
+    const SolverConfig& cfg,
     const std::vector<VehicleRoute>& current_routes,
     const std::vector<int32_t>& new_order_indices)
 {
+    if (mats.empty()) return VrpSolution{};
     auto t0 = std::chrono::steady_clock::now();
     std::mt19937 rng(cfg.random_seed);
 
@@ -963,14 +988,26 @@ VrpSolution insertOrdersFast(
         if (v < current_routes.size()) st.routes[v] = current_routes[v];
     }
     st.unassigned = new_order_indices;
-    rebuildAllPrecomps(vehicles, orders, mat, cfg, st);
+    rebuildAllPrecomps(vehicles, orders, mats, cfg, st);
 
     std::vector<UnassignedOrderInfo> failed;
     int k = (new_order_indices.size() <= 1) ? 1 : 3;
-    runRegretInsertion(vehicles, orders, mat, cfg, st.routes, st.precomps, st.unassigned, failed, k, 0.0, rng);
+    runRegretInsertionMulti(vehicles, orders, mats, cfg, st.routes, st.precomps, st.unassigned, failed, k, 0.0, rng);
 
     double solve_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    return buildFinalSolution(vehicles, orders, mat, cfg, st, failed, 0, solve_ms);
+    return buildFinalSolution(vehicles, orders, mats, cfg, st, failed, 0, solve_ms);
+}
+
+VrpSolution insertOrdersFast(
+    const std::vector<VrpVehicle>& vehicles,
+    const std::vector<VrpOrder>& orders,
+    const VrpMatrixView& mat,
+    const SolverConfig& cfg,
+    const std::vector<VehicleRoute>& current_routes,
+    const std::vector<int32_t>& new_order_indices)
+{
+    std::vector<VrpMatrixView> mats{mat};
+    return insertOrdersFastMulti(vehicles, orders, mats, cfg, current_routes, new_order_indices);
 }
 
 } // namespace vrp

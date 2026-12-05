@@ -1,0 +1,131 @@
+# Biểu phí cầu đường thực tế của WSDOT (Washington State Department of Transportation)
+# Mặc định dùng thẻ điện tử Good To Go! (chuẩn đội xe doanh nghiệp); hỗ trợ Pay By Mail.
+
+version: 1
+default_payment_method: good_to_go
+default_osm_toll_usd: 0.00
+
+# Hệ số nhân theo số trục xe (WSDOT chuẩn: 2 trục = 1.0x, 3 trục = 1.5x, 4 trục = 2.0x, 5 trục = 2.5x, 6 trục = 3.0x)
+axle_multiplier_formula: "max(1.0, axles / 2.0)"
+
+gantries:
+  - id: 1
+    code: SR520_BRIDGE
+    name: "SR-520 Evergreen Point Floating Bridge"
+    direction: both
+    hazmat_forbidden: false
+    max_gvw_kg: 0
+    cutline:
+      axis: lon
+      value: -122.255
+      min_other: 47.635
+      max_other: 47.648
+    rates_2axle_usd:
+      good_to_go:
+        weekday:
+          - { start_hour: 0, end_hour: 5, usd: 1.25 }
+          - { start_hour: 5, end_hour: 7, usd: 2.65 }
+          - { start_hour: 7, end_hour: 9, usd: 4.50 }
+          - { start_hour: 9, end_hour: 15, usd: 3.40 }
+          - { start_hour: 15, end_hour: 18, usd: 4.50 }
+          - { start_hour: 18, end_hour: 21, usd: 2.65 }
+          - { start_hour: 21, end_hour: 24, usd: 1.25 }
+        weekend:
+          - { start_hour: 0, end_hour: 8, usd: 1.25 }
+          - { start_hour: 8, end_hour: 21, usd: 2.50 }
+          - { start_hour: 21, end_hour: 24, usd: 1.25 }
+      pay_by_mail_surcharge_usd: 2.00
+
+  - id: 2
+    code: SR99_TUNNEL
+    name: "SR-99 Alaskan Way Tunnel"
+    direction: both
+    hazmat_forbidden: true
+    max_gvw_kg: 0
+    cutline:
+      axis: lat
+      value: 47.610
+      min_other: -122.348
+      max_other: -122.336
+    rates_2axle_usd:
+      good_to_go:
+        weekday:
+          - { start_hour: 0, end_hour: 6, usd: 1.20 }
+          - { start_hour: 6, end_hour: 7, usd: 1.90 }
+          - { start_hour: 7, end_hour: 9, usd: 2.60 }
+          - { start_hour: 9, end_hour: 15, usd: 1.90 }
+          - { start_hour: 15, end_hour: 18, usd: 2.80 }
+          - { start_hour: 18, end_hour: 23, usd: 1.60 }
+          - { start_hour: 23, end_hour: 24, usd: 1.20 }
+        weekend:
+          - { start_hour: 0, end_hour: 9, usd: 1.20 }
+          - { start_hour: 9, end_hour: 21, usd: 1.60 }
+          - { start_hour: 21, end_hour: 24, usd: 1.20 }
+      pay_by_mail_surcharge_usd: 2.00
+
+  - id: 3
+    code: TACOMA_NARROWS_EB
+    name: "Tacoma Narrows Bridge (SR-16 Eastbound)"
+    direction: eastbound_only
+    hazmat_forbidden: false
+    max_gvw_kg: 0
+    cutline:
+      axis: lon
+      value: -122.551
+      min_other: 47.262
+      max_other: 47.276
+    rates_2axle_usd:
+      good_to_go:
+        weekday:
+          - { start_hour: 0, end_hour: 24, usd: 4.50 }
+        weekend:
+          - { start_hour: 0, end_hour: 24, usd: 4.50 }
+      pay_by_mail_surcharge_usd: 2.00
+
+  - id: 4
+    code: I405_ETL
+    name: "I-405 Express Toll Lanes"
+    direction: both
+    hazmat_forbidden: false
+    max_gvw_kg: 4536   # WSDOT > 10,000 lbs cấm đi làn ETL
+    require_toll_tag: true
+    bbox:
+      lat_min: 47.55
+      lat_max: 47.84
+      lon_min: -122.24
+      lon_max: -122.15
+    rates_2axle_usd:
+      good_to_go:
+        weekday:
+          - { start_hour: 0, end_hour: 5, usd: 0.00 }
+          - { start_hour: 5, end_hour: 9, usd: 6.50 }
+          - { start_hour: 9, end_hour: 15, usd: 2.50 }
+          - { start_hour: 15, end_hour: 19, usd: 8.50 }
+          - { start_hour: 19, end_hour: 24, usd: 0.00 }
+        weekend:
+          - { start_hour: 0, end_hour: 24, usd: 0.00 }
+      pay_by_mail_surcharge_usd: 2.00
+
+  - id: 5
+    code: SR167_HOT
+    name: "SR-167 HOT Lanes"
+    direction: both
+    hazmat_forbidden: false
+    max_gvw_kg: 4536   # WSDOT > 10,000 lbs cấm đi làn HOT
+    require_toll_tag: true
+    bbox:
+      lat_min: 47.24
+      lat_max: 47.49
+      lon_min: -122.26
+      lon_max: -122.20
+    rates_2axle_usd:
+      good_to_go:
+        weekday:
+          - { start_hour: 0, end_hour: 5, usd: 0.00 }
+          - { start_hour: 5, end_hour: 9, usd: 4.50 }
+          - { start_hour: 9, end_hour: 15, usd: 1.75 }
+          - { start_hour: 15, end_hour: 19, usd: 5.50 }
+          - { start_hour: 19, end_hour: 24, usd: 0.00 }
+        weekend:
+          - { start_hour: 0, end_hour: 24, usd: 0.00 }
+      pay_by_mail_surcharge_usd: 2.00

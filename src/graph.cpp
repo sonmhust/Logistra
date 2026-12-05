@@ -1,6 +1,7 @@
 #include "graph.h"
 #include "haversine.h"
 #include "osm_parser.h"
+#include "routing/weather_grid.h"
 #include <iostream>
 #include <algorithm>
 #include <chrono>
@@ -28,6 +29,7 @@ void buildGraph(CHGraph& graph, const ParsedData& data) {
     for (const auto& way : data.ways) {
         uint8_t mode = getTransportMode(way.highway_type);
         float speed_kmh = getSpeedKmh(way.highway_type);
+        uint8_t rclass = static_cast<uint8_t>(classifyWeatherRoad(way.highway_type));
 
         for (size_t i = 0; i + 1 < way.node_ids.size(); i++) {
             auto it_u = std::lower_bound(data.node_ids.begin(), data.node_ids.end(), way.node_ids[i]);
@@ -55,15 +57,60 @@ void buildGraph(CHGraph& graph, const ParsedData& data) {
             // Giới hạn không vượt W_INF (phòng tránh tràn số)
             if (weight_ds > W_INF) weight_ds = W_INF;
 
+            auto makeMeta = [&](uint32_t a, uint32_t b, uint16_t base_flags) -> EdgeRestrictionMeta {
+                EdgeRestrictionMeta m;
+                m.max_height_cm = way.max_height_cm;
+                m.max_weight_100kg = way.max_weight_100kg;
+                m.max_length_cm = way.max_length_cm;
+                m.flags = base_flags;
+                if (mode & MODE_CAR) {
+                    double lat_u = graph.lat[a], lon_u = graph.lon[a];
+                    double lat_v = graph.lat[b], lon_v = graph.lon[b];
+                    double lat_mid = 0.5 * (lat_u + lat_v);
+                    double lon_mid = 0.5 * (lon_u + lon_v);
+                    // Cutline WSDOT 1: Cầu SR-520 (motorway/trunk)
+                    if (rclass <= 1 && lat_mid >= 47.635 && lat_mid <= 47.648 &&
+                        ((lon_u < -122.255 && lon_v >= -122.255) || (lon_u >= -122.255 && lon_v < -122.255))) {
+                        m.gantry_id = GANTRY_SR520;
+                        m.flags |= ARC_RESTR_TOLL;
+                    }
+                    // Cutline WSDOT 2: Hầm SR-99 (motorway/trunk)
+                    else if (rclass <= 1 && lon_mid >= -122.348 && lon_mid <= -122.336 &&
+                             ((lat_u < 47.610 && lat_v >= 47.610) || (lat_u >= 47.610 && lat_v < 47.610))) {
+                        m.gantry_id = GANTRY_SR99_TUNNEL;
+                        m.flags |= (ARC_RESTR_TOLL | ARC_RESTR_HAZMAT_NO | ARC_RESTR_TUNNEL);
+                    }
+                    // Cutline WSDOT 3: Cầu Tacoma Narrows (chỉ chiều sang Đông)
+                    else if (rclass <= 1 && lat_mid >= 47.262 && lat_mid <= 47.276 &&
+                             (lon_u < -122.551 && lon_v >= -122.551)) {
+                        m.gantry_id = GANTRY_TACOMA_NARROWS_EB;
+                        m.flags |= ARC_RESTR_TOLL;
+                    }
+                    // I-405 ETL & SR-167 HOT
+                    else if (rclass <= 1 && (m.flags & ARC_RESTR_TOLL)) {
+                        if (lat_mid >= 47.55 && lat_mid <= 47.84 && lon_mid >= -122.24 && lon_mid <= -122.15) {
+                            m.gantry_id = GANTRY_I405_ETL;
+                            m.flags |= ARC_RESTR_ETL_10K_LB;
+                        } else if (lat_mid >= 47.24 && lat_mid <= 47.49 && lon_mid >= -122.26 && lon_mid <= -122.20) {
+                            m.gantry_id = GANTRY_SR167_HOT;
+                            m.flags |= ARC_RESTR_ETL_10K_LB;
+                        } else {
+                            m.gantry_id = GANTRY_GENERIC_OSM_TOLL;
+                        }
+                    }
+                }
+                return m;
+            };
+
             // Forward edge u -> v
-            graph.addFwdEdge(u, v, weight_ds, NO_SHORTCUT, mode);
-            graph.addBwdEdge(v, u, weight_ds, NO_SHORTCUT, mode);
+            graph.addFwdEdge(u, v, weight_ds, NO_SHORTCUT, mode, rclass, makeMeta(u, v, way.fwd_flags));
+            graph.addBwdEdge(v, u, weight_ds, NO_SHORTCUT, mode, rclass);
             edge_count++;
 
             // Reverse edge if not oneway
             if (!way.oneway) {
-                graph.addFwdEdge(v, u, weight_ds, NO_SHORTCUT, mode);
-                graph.addBwdEdge(u, v, weight_ds, NO_SHORTCUT, mode);
+                graph.addFwdEdge(v, u, weight_ds, NO_SHORTCUT, mode, rclass, makeMeta(v, u, way.bwd_flags));
+                graph.addBwdEdge(u, v, weight_ds, NO_SHORTCUT, mode, rclass);
                 edge_count++;
             }
         }

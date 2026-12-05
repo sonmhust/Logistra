@@ -16,7 +16,7 @@
    - Lưu `WSDOT_ACCESS_CODE` an toàn vào `.env` và tạo script thu thập dữ liệu tốc độ thực tế + thời tiết đa biến tại [collect_phase7_data.py](file:///d:/Project/Google%20Maps/tools/collect_phase7_data.py).
 
 2. **Lưới ô Không gian & Dual-Snapshot (`Bước 5.1`):**
-   - [weather_grid.h](file:///d:/Project/Google%20Maps/include/routing/weather_grid.h) & [weather_grid.cpp](file:///d:/Project/Google%20Maps/src/routing/weather_grid.cpp): chia bản đồ Washington thành lưới `0.1°` (`35 × 79 = 2.765` ô), phân loại `WeatherRoadClass`.
+   - [weather_grid.h](file:///d:/Project/Google%20Maps/include/routing/weather_grid.h) & [weather_grid.cpp](file:///d:/Project/Google%20Maps/src/routing/weather_grid.cpp): chia bản đồ Washington thành lưới `0.1°`. Server dựng lưới từ khung tọa độ thật của bản đồ trong `cch_topo.bin` (gốc `45.5343, -124.7370`) → `36 × 79 = 2.844` ô. *(Bản trước ghi `35 × 79 = 2.765` ô: đó là khung cố định của bài test C++, không phải lưới server — sửa ngày 2026-12-04, Phase 7.)* Lưới cũng phân loại `WeatherRoadClass`.
    - Bổ sung `base_snapshot` và cờ `use_base_metric` trong [cch_endpoints.h](file:///d:/Project/Google%20Maps/include/routing/cch_endpoints.h), [cch_batch.h](file:///d:/Project/Google%20Maps/include/routing/cch_batch.h), [python_bindings.cpp](file:///d:/Project/Google%20Maps/src/python/python_bindings.cpp).
 
 3. **Weather Providers & Rule-Based Hysteresis (`Bước 5.2 & 5.3`):**

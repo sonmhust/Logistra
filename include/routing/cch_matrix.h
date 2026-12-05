@@ -25,15 +25,20 @@ struct CCHMatrixBlock {
     size_t rows = 0;
     size_t cols = 0;
     uint64_t metric_version = 0;
-    std::vector<double> time_s;   // rows * cols, -1.0 nếu không có đường
-    std::vector<double> dist_m;   // rows * cols, -1.0 nếu không có đường
-    std::vector<uint8_t> reachable; // rows * cols (0/1)
+    std::vector<double> time_s;        // rows * cols, -1.0 nếu không có đường
+    std::vector<double> dist_m;        // rows * cols, -1.0 nếu không có đường
+    std::vector<double> toll_usd;      // rows * cols, phí cầu đường USD
+    std::vector<double> energy_dist_m; // rows * cols, quãng đường quy đổi nhiên liệu (nhân hệ số đường/kẹt xe)
+    std::vector<uint8_t> reachable;    // rows * cols (0/1)
 };
 
 struct MatrixNodeTraceEntry {
     uint32_t node = 0;
+    uint32_t primary_w = 0; // Trọng số tối ưu chính (time_ds hoặc millidollars)
     uint32_t time_ds = 0;
     uint32_t dist_dm = 0;
+    uint32_t toll_cents = 0;
+    uint32_t energy_dm = 0;
 };
 
 struct CCHMatrixResult {
@@ -44,6 +49,8 @@ struct CCHMatrixResult {
     std::vector<MatrixSnapMeta> stops; // size n
     std::vector<double> time_s;        // n * n, -1.0 nếu không có đường
     std::vector<double> dist_m;        // n * n, -1.0 nếu không có đường
+    std::vector<double> toll_usd;      // n * n
+    std::vector<double> energy_dist_m; // n * n
     std::vector<uint8_t> reachable;    // n * n (0/1)
     double compute_ms = 0.0;
 
@@ -70,6 +77,16 @@ CCHMatrixResult computeCCHMatrix(
     const CCHEngineContext& ctx,
     const SnapTree& tree,
     const std::vector<MatrixStopInput>& stops,
+    uint32_t num_threads = 4,
+    double max_snap_dist_m = 5000.0,
+    bool use_base_metric = false);
+
+// Tính ma trận N x N theo hồ sơ xe (chi phí tổng quát: giới hạn vật lý + cầu đường + nhiên liệu + thời gian)
+CCHMatrixResult computeCCHMatrixForProfile(
+    const CCHEngineContext& ctx,
+    const SnapTree& tree,
+    const std::vector<MatrixStopInput>& stops,
+    const RoutingVehicleProfile& profile,
     uint32_t num_threads = 4,
     double max_snap_dist_m = 5000.0,
     bool use_base_metric = false);

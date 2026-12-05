@@ -20,6 +20,8 @@ services:
       - "8000"
     volumes:
       - ./data:/app/data
+      - ./models:/app/models:ro
+      - ./config:/app/config:ro
       - ./app:/app/app   # mount app code — thay đổi Python có hiệu lực ngay khi restart
     env_file:
       - .env

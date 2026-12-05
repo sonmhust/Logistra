@@ -1,6 +1,7 @@
 #pragma once
 #include "routing/cch_topology.h"
 #include "routing/cch_metric.h"
+#include "routing/cch_restrictions.h"
 #include "routing/metric_store.h"
 #include "routing/weather_grid.h"
 #include "snap_tree.h"
@@ -26,6 +27,13 @@ struct CCHEngineContext {
     std::vector<uint8_t> in_largest_scc; // Bitmask theo old_id: 1 nếu đỉnh thuộc Largest SCC của MODE_CAR
     uint32_t largest_scc_nodes = 0;
     uint64_t topology_id = 1;
+    std::vector<uint8_t> arc_class_u; // WeatherRoadClass (0..3) theo chiều lên, 255 = cung tắt
+    std::vector<uint8_t> arc_class_d; // WeatherRoadClass (0..3) theo chiều xuống, 255 = cung tắt
+    bool has_arc_classes = false;
+    std::string arc_class_error;
+    CCHArcRestrictions arc_restrictions;
+    bool has_arc_restrictions = false;
+    std::string arc_restrictions_error;
     mutable std::shared_ptr<WeatherCacheState> weather_cache;
 
     // Lớp 1 kiểm tra vùng bản đồ phục vụ (Dynamic Bounding Box)
@@ -41,15 +49,62 @@ struct CCHRouteResult {
     bool valid = false;
     double distance_m = 0.0;
     double time_s = 0.0;
+    double toll_usd = 0.0;
+    double estimated_fuel_usd = 0.0;
+    double generalized_cost_usd = 0.0;
     uint64_t metric_version = 0;
     std::vector<std::pair<double, double>> path_coords;
     std::vector<uint32_t> path_nodes;
+    std::vector<uint8_t> gantries_crossed;
 };
 
-// Nạp cch_topo.bin + cch_metric.bin vào CCHEngineContext và publish snapshot đầu tiên
+// Nạp cch_topo.bin + cch_metric.bin (+ cch_arc_class.bin + cch_arc_restrictions.bin nếu có) vào CCHEngineContext và publish snapshot đầu tiên.
 bool loadCCHContext(CCHEngineContext& ctx,
                     const std::string& topo_path,
-                    const std::string& metric_path);
+                    const std::string& metric_path,
+                    const std::string& arc_class_path = "",
+                    const std::string& arc_restr_path = "");
+
+// Gắn trực tiếp bảng ràng buộc xe tải & cổng thu phí vào CCHEngineContext (dùng cho unit test)
+bool setCCHArcRestrictions(CCHEngineContext& ctx, const CCHArcRestrictions& restr);
+bool loadCCHArcRestrictionsContext(CCHEngineContext& ctx, const std::string& arc_restr_path);
+
+// Kiểm tra 1 cạnh gốc có hợp lệ cho hồ sơ xe hay không
+bool isEdgeAllowedForProfile(const CCHEngineContext& ctx,
+                             uint32_t old_u, uint32_t old_v,
+                             const RoutingVehicleProfile& profile);
+
+// Snap có lọc theo hồ sơ xe (tránh bắt nhầm vào đường cấm tải/gầm thấp)
+SnapResult snapNearestCCHForProfile(const SnapTree& tree,
+                                    const CCHEngineContext& ctx,
+                                    const RoutingVehicleProfile& profile,
+                                    double lat, double lon);
+
+// Customize CCHMetric theo chi phí tổng quát (thời gian + nhiên liệu rỗng + cầu đường + cấm tải) cho 1 hồ sơ xe
+bool customizeProfileMetric(const CCHEngineContext& ctx,
+                            const RoutingVehicleProfile& profile,
+                            const CCHMetric& time_metric,
+                            CCHMetric& out_cost_metric,
+                            uint32_t num_threads = 4);
+
+// Mượn vùng đệm staging 852 MB dùng lại (tránh cấp phát mới mỗi hồ sơ xe)
+std::pair<std::mutex*, std::shared_ptr<CCHMetric>> acquireProfileStagingBuffer(const CCHEngineContext& ctx);
+
+// Tìm đường tối ưu chi phí tổng quát giữa 2 điểm snap theo hồ sơ xe
+CCHRouteResult findShortestPathCCHProfile(const CCHEngineContext& ctx,
+                                          const SnapResult& snap_from,
+                                          const SnapResult& snap_to,
+                                          const RoutingVehicleProfile& profile,
+                                          bool use_base_metric = false);
+
+// Gắn trực tiếp mảng loại đường vào CCHEngineContext (dùng cho unit test trên RAM)
+bool setCCHArcClasses(CCHEngineContext& ctx,
+                      const std::vector<uint8_t>& class_u,
+                      const std::vector<uint8_t>& class_d);
+
+// Nạp riêng cch_arc_class.bin vào CCHEngineContext đã có topo
+bool loadCCHArcClassesContext(CCHEngineContext& ctx,
+                              const std::string& arc_class_path);
 
 // Tính Largest Strongly Connected Component (Iterative Tarjan) cho các cạnh MODE_CAR (< W_INF).
 // Trả về số đỉnh trong Largest SCC và ghi bitmask theo old_id vào out_in_largest_scc.
@@ -77,8 +132,9 @@ CCHRouteResult findShortestPathCCHEndpoints(const CCHEngineContext& ctx,
                                             const SnapResult& snap_to,
                                             bool use_base_metric = false);
 
-// Cập nhật trọng số cạnh đường thực tế theo từng ô WeatherGrid và customize lại CCHMetric nguyên tử (RCU).
-// Giá trị <= 0.0 -> đóng đường (W_INF); còn lại clamp [0.2, 1.5]. Nếu mọi ô đều 1.0 -> khôi phục nhanh từ base_snapshot.
+// Cập nhật trọng số cạnh đường thực tế theo từng ô WeatherGrid (hoặc từng cặp (ô, loại đường) kích thước numCells() * 4)
+// và customize lại CCHMetric nguyên tử (RCU).
+// Giá trị <= 0.0 -> đóng đường (W_INF); còn lại clamp [0.2, 1.5]. Nếu mọi mục đều 1.0 -> khôi phục nhanh từ base_snapshot.
 uint64_t applyWeatherGridOverrides(CCHEngineContext& ctx,
                                    const WeatherGrid& grid,
                                    const std::vector<double>& cell_speed_mult,

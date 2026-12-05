@@ -102,3 +102,46 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_vrp_solver.cpp")
     )
     target_include_directories(test_vrp_solver PRIVATE include)
 endif()
+
+# 8. Unit Tests cho Phase 7 Per-(Cell, RoadClass) CCH Customization
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_phase7_arc_class.cpp")
+    find_package(Threads REQUIRED)
+    add_executable(test_phase7_arc_class
+        tests/cpp/test_phase7_arc_class.cpp
+        src/routing/cch_endpoints.cpp
+        src/routing/cch_backend.cpp
+        src/routing/cch_customizer.cpp
+        src/routing/cch_topology.cpp
+        src/routing/cch_order.cpp
+        src/routing/cch_serializer.cpp
+        src/routing/dijkstra_backend.cpp
+        src/routing/weather_grid.cpp
+        src/snap_tree.cpp
+        src/graph.cpp
+    )
+    target_include_directories(test_phase7_arc_class PRIVATE include)
+    target_link_libraries(test_phase7_arc_class PRIVATE Threads::Threads)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_phase7_generalized_cost.cpp")
+    find_package(Threads REQUIRED)
+    add_executable(test_phase7_generalized_cost
+        tests/cpp/test_phase7_generalized_cost.cpp
+        src/routing/cch_endpoints.cpp
+        src/routing/cch_backend.cpp
+        src/routing/cch_customizer.cpp
+        src/routing/cch_topology.cpp
+        src/routing/cch_order.cpp
+        src/routing/cch_serializer.cpp
+        src/routing/cch_matrix.cpp
+        src/routing/dijkstra_backend.cpp
+        src/routing/weather_grid.cpp
+        src/snap_tree.cpp
+        src/graph.cpp
+        src/vrp/evaluator.cpp
+        src/vrp/regret_insert.cpp
+        src/vrp/alns_solver.cpp
+    )
+    target_include_directories(test_phase7_generalized_cost PRIVATE include)
+    target_link_libraries(test_phase7_generalized_cost PRIVATE Threads::Threads)
+endif()

@@ -20,7 +20,17 @@ struct WayData {
     std::vector<int64_t> node_ids;  // Ordered list of OSM node IDs
     std::string highway_type;       // e.g. "primary", "motorway", "footway"
     bool oneway = false;
+    uint16_t max_height_cm = 0;     // 0 = unlimited
+    uint16_t max_weight_100kg = 0;  // 0 = unlimited (units of 100 kg)
+    uint16_t max_length_cm = 0;     // 0 = unlimited
+    uint16_t fwd_flags = 0;         // ArcRestrictionFlags for forward direction
+    uint16_t bwd_flags = 0;         // ArcRestrictionFlags for backward direction
 };
+
+// Parse OSM physical limit strings (supports metric & US ft/in, lbs, short tons)
+uint16_t parseOsmHeightCm(const char* val);
+uint16_t parseOsmWeight100Kg(const char* val);
+uint16_t parseOsmLengthCm(const char* val);
 
 struct ParsedData {
     // node_ids and node_coords are parallel arrays sorted by OSM ID.

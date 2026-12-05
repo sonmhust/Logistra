@@ -1,6 +1,6 @@
-fastapi
-uvicorn[standard]
-pydantic
+fastapi==0.115.12
+uvicorn[standard]>=0.30.0,<0.40.0
+pydantic>=2.7.0,<3.0.0
 redis
 orjson
 uvloop; sys_platform != 'win32'
@@ -8,3 +8,9 @@ httptools; sys_platform != 'win32'
 openpyxl
 python-multipart
 usaddress
+numpy
+pandas
+pyarrow
+PyYAML
+holidays
+lightgbm
