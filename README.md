@@ -1,55 +1,47 @@
 # FleetDispatch
 
-> Real-time dynamic fleet dispatch and weather-aware pickup-and-delivery routing engine (**DP-PDPTW-C**) on Washington State's road network (`13.04M` nodes, `53.28M` CCH arcs), powered by C++17 Customizable Contraction Hierarchies, an `O(1)` segment-concatenation hybrid solver, and LightGBM traffic-slowdown forecasting.
+FleetDispatch plans and updates pickup-and-delivery routes for commercial fleets across Washington State (`13.04M` road nodes, `53.28M` CCH arcs). It solves the Dynamic Pickup and Delivery Problem with Time Windows and Commitment (`DP-PDPTW-C`), adjusting schedules during the day as new orders and weather slowdowns arrive without disturbing stops that drivers are already approaching.
 
----
+## How it works
 
-## Key Capabilities
+### Routing and vehicle constraints
+The C++17 routing core uses directed Customizable Contraction Hierarchies (CCH). Road topology is preprocessed once offline; edge weights across all `53.28M` arcs update in about 5 seconds using parallel DAG-level customization and swap in via `std::atomic` snapshots while queries keep running.
 
-### 1. Generalized-Cost & Truck-Safe Routing (C++17 CCH)
-- **Directed CCH & Lock-Free Metric Updates:** Separates road-network topology preprocessing from weight customization (~5s parallel DAG-level update across 53.28M arcs) with zero-downtime `std::atomic` snapshot swapping.
-- **OSM Truck Restrictions & WSDOT Tolls:** Enforces physical/legal constraints (`maxheight`, `maxweight`, `maxlength`, `hgv=no`, `hgv=destination`, `hazmat=no` such as the SR-99 tunnel) and directional time-of-day WSDOT bridge/tunnel tolls (SR-520, SR-99, Tacoma Narrows EB-only, I-405 ETL, SR-167 HOT).
-- **Sparse Multi-Channel Matrix Engine:** Extracts `time_s`, `dist_m`, `energy_dist_m`, and `toll_usd` matrices per vehicle profile via ancestor-only sparse unpacking (`< 10 MB` temporary RAM) and `(N+m) × (N+m)` trace-cached incremental expansion.
+Routes respect OpenStreetMap truck limits (`maxheight`, `maxweight`, `maxlength`, `hgv=no`, `hgv=destination`, and `hazmat=no` such as the SR-99 tunnel) and directional time-of-day WSDOT tolls on SR-520, SR-99, Tacoma Narrows (eastbound only), I-405 ETL, and SR-167 HOT. For fleet planning, the matrix engine extracts `time_s`, `dist_m`, `energy_dist_m`, and `toll_usd` per vehicle profile by unpacking only ancestor arcs (`< 10 MB` temporary RAM), and expands `(N+m) × (N+m)` matrices incrementally from cached search traces.
 
-### 2. Dynamic Rolling-Horizon PDPTW Dispatch
-- **Excel Manifest & 5-Tier Washington Geocoder:** Validates daily order sheets (`Locations`, `Depots`, `Orders`, `OrderItems`, `Rules`) plus fleet type catalogs, resolving addresses through provided coords, SQLite WAL driver confirmations, USPS-normalized OSM FTS5 matching, TIGER/Line house-number interpolation, and Largest-SCC road snapping.
-- **Load-Dependent `O(1)` Hybrid Solver:** Combines *k-Regret Insertion*, *Multi-Start ALNS + LAHC*, *PD-Local Search (`M1–M4`)*, and *AGES* over precomputed `SegDesc` segments supporting 4D capacity, hard/soft time windows, relative load-dependent fuel (`L_empty + beta_load * ton`), and dock-fee deduplication.
-- **30-Minute Commitment Freeze & Scoped Re-optimization:** Protects upcoming driver stops and in-transit cargo, gates intraday urgent orders against express fees, and restricts weather re-routing to vehicles experiencing meaningful ETA drift (`>= 10 min` or new TW violations).
+### Dispatch solver and intraday freeze
+Dispatchers upload daily Excel workbooks (`Locations`, `Depots`, `Orders`, `OrderItems`, `Rules`) alongside a fleet type catalog. A 5-tier Washington geocoder resolves addresses through provided coordinates, SQLite WAL driver confirmations, USPS-normalized OSM FTS5 search, TIGER/Line house-number interpolation, and street midpoints, then snaps valid stops to the road network's largest strongly connected component.
 
-### 3. Live Weather & Traffic Slowdown Prediction
-- **LightGBM `alpha` Model:** Trained on `716K` WSDOT loop-detector & Open-Meteo records with physical monotonicity constraints, paired with two-layer `knn_ridge` spatial weather interpolation across `2,292` road-bearing grid cells, 3-tier anti-flap gating, and B3/B2 fallback ladders.
+The C++ solver pairs k-Regret insertion with multi-start ALNS + LAHC, pickup-delivery local search (`M1–M4`), and AGES ejection. Precomputed `SegDesc` route segments evaluate 4D capacity, hard and soft time windows, load-dependent fuel (`L_empty + beta_load * ton`), and deduplicated dock fees in `O(1)`. During an active shift, stops within the next 30 minutes and cargo already on board stay locked. New urgent orders are inserted only when their marginal cost fits within the express fee, and weather updates trigger route re-optimization only for vehicles whose ETA drifts by `>= 10 min` or violates a time window.
 
----
+### Weather and traffic slowdown model
+A LightGBM model (`alpha`, 29 trees with monotonicity constraints) predicts road-class slowdown factors from `716K` WSDOT loop-detector and Open-Meteo records. Live weather covers `2,292` road-bearing grid cells through two-layer `knn_ridge` spatial interpolation, filtered by a 3-tier anti-flap gate with historical B3/B2 fallback tables when the API or model is unavailable.
 
-## Documentation & Benchmarks
+## Stack
 
-- **Phase-by-Phase Engineering Reports:** [`docs/reports/`](./docs/reports/README.md) (`Phase 0` → `Phase 7.4`)
-- **Benchmarks & Memory Profiles:** [`bench/`](./bench/README.md)
-- **Deployment Notes:** [`docs/deployment.md`](./docs/deployment.md)
-- **Reference Papers Index:** [`docs/papers/`](./docs/papers/README.md)
-
----
-
-## Tech Stack
-
-| Layer | Technology |
+| Layer | Components |
 | :--- | :--- |
-| **Routing & VRP Core** | C++17, pybind11 (GIL-free), Directed CCH, Bucket-CCH Matrix, ALNS / LAHC / k-Regret |
-| **Traffic & Weather ML** | LightGBM, `knn_ridge` Spatial Interpolation, Open-Meteo API |
-| **Backend API** | Python 3.10, FastAPI, Uvicorn (`--workers 1`, `uvloop`), SQLite (FTS5 + WAL), Redis |
-| **Frontend & Proxy** | Vanilla JS (ES modules), Leaflet (`Polyline5`), Nginx (`gzip` + `keepalive`), Docker Compose |
+| Routing and VRP core | C++17, `pybind11` (GIL-free), Directed CCH, Bucket-CCH Matrix, ALNS / LAHC / k-Regret |
+| Traffic and weather ML | LightGBM, `knn_ridge` spatial interpolation, Open-Meteo API |
+| Backend API | Python 3.10, FastAPI, Uvicorn (`--workers 1`, `uvloop`), SQLite (FTS5 + WAL), Redis |
+| Frontend and proxy | Vanilla JS (ES modules), Leaflet (`Polyline5`), Nginx (`gzip` + `keepalive`), Docker Compose |
 
----
-
-## Quick Start
+## Running locally
 
 ```bash
 cp .env.example .env 2>/dev/null || touch .env
 docker compose up -d --build
 ```
 
-Once `routing_api`, `routing_nginx`, and `routing_redis` are healthy:
-- **Dispatch Console:** `http://localhost/`
-- **Fleet Catalog:** `http://localhost/fleet`
-- **Health Check:** `http://localhost/health`
-- **Swagger API Docs:** `http://localhost/docs`
+When `routing_api`, `routing_nginx`, and `routing_redis` are up:
+- Dispatch console: `http://localhost/`
+- Fleet catalog: `http://localhost/fleet`
+- Health check: `http://localhost/health`
+- API docs (Swagger): `http://localhost/docs`
+
+## Documentation
+
+- Engineering reports (`Phase 0` through `Phase 7.4`): [`docs/reports/`](./docs/reports/README.md)
+- Benchmarks and memory profiles: [`bench/`](./bench/README.md)
+- Deployment notes: [`docs/deployment.md`](./docs/deployment.md)
+- Reference papers: [`docs/papers/`](./docs/papers/README.md)
