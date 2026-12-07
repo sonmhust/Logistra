@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Urbanist:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/app.css?v=en29" />
+  <link rel="stylesheet" href="/app.css?v=en30" />
 </head>
 
 <body>
@@ -102,7 +102,7 @@
   <div id="shell">
 
   <!-- ══ PLANNING OVERLAY (4-Step Dynamic Live Stepper) ═══════════════════ -->
-  <div id="planning-overlay" role="dialog" aria-modal="true" aria-label="Orchestrating your fleet" aria-live="polite">
+  <div id="planning-overlay" role="dialog" aria-modal="true" aria-label="Planning your routes" aria-live="polite">
     <div class="planning-card">
       <div class="planning-node-badge" aria-hidden="true">
         <svg width="36" height="36" viewBox="0 0 36 36" fill="none">
@@ -117,26 +117,11 @@
           <circle cx="18" cy="18" r="4.5" fill="#FFFFFF" stroke="#111111" stroke-width="2.4"/>
         </svg>
       </div>
-      <div class="planning-title">Orchestrating your fleet...</div>
-      <div class="planning-subtitle" id="planning-phase-label">Building optimal Seattle&ndash;Tacoma dispatch routes</div>
+      <div class="planning-title">Planning your routes...</div>
+      <div class="planning-subtitle" id="planning-phase-label">Checking orders and available vehicles...</div>
 
-      <div class="planning-stepper" id="planning-stepper">
-        <div class="load-step" data-step="0">
-          <span class="step-icon"></span>
-          <span class="step-label">Mapping Seattle &amp; Tacoma freight corridors...</span>
-        </div>
-        <div class="load-step" data-step="1">
-          <span class="step-icon"></span>
-          <span class="step-label" id="load-step-balance">Balancing cargo loads across active vehicles...</span>
-        </div>
-        <div class="load-step" data-step="2">
-          <span class="step-icon"></span>
-          <span class="step-label">Sequencing tight delivery windows &amp; depot freezes...</span>
-        </div>
-        <div class="load-step" data-step="3">
-          <span class="step-icon"></span>
-          <span class="step-label">Locking in the cleanest routes for your fleet...</span>
-        </div>
+      <div class="trace-queue-scroll">
+        <div class="trace-root" id="planning-stepper" aria-live="polite"></div>
       </div>
 
       <div class="planning-progress-meta">
@@ -763,7 +748,7 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="/pdptw_helpers.js?v=en5"></script>
   <script defer src="/js/core.js?v=1"></script>
-  <script defer src="/js/planning_overlay.js?v=1"></script>
+  <script defer src="/js/planning_overlay.js?v=4"></script>
   <script defer src="/js/stage_and_dock.js?v=1"></script>
   <script defer src="/js/map_view.js?v=1"></script>
   <script defer src="/js/pending_tray.js?v=1"></script>

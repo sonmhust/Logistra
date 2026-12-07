@@ -139,14 +139,25 @@
     fleetSearchTimer = setTimeout(function () { loadFleetCatalog(e.target.value.trim()); }, 200);
   });
 
-  // ── Planning Overlay (4-Step Dynamic Live Stepper) ─────────────────────
+  // ── Planning Overlay (Shadcn Trace / TodoQueue + Live Backend SSE) ─────
   var _planOverlayTimer = null;
+  var _planEventSource = null;
+  var _planPollTimer = null;
+  var _activeJobId = null;
   var _planOverlayStart = 0;
   var _planOverlayEstMs = 5000;
+  var _collapseOverrides = {};
+  var _lastTodosState = [];
+  var _isStreamingActive = false;
   L.planAbortController = null;
   L.planCancelled = false;
 
-  var STEPPER_CHECK_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+  var ICON_LIST_TODO = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="6" height="6" rx="1"/><path d="m3 17 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>';
+  var ICON_LIST_CHECKS = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>';
+  var ICON_CIRCLE_CHECK = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>';
+  var ICON_CIRCLE_DOT = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/></svg>';
+  var ICON_CIRCLE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/></svg>';
+  var ICON_CHEVRON = '<svg class="trace-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
 
   function _activeFleetUnitCount() {
     var total = 0;
@@ -157,74 +168,345 @@
     return total;
   }
 
-  function _renderPlanningStepper(pct, complete) {
-    var stepSub = document.getElementById('load-step-balance');
-    var vehCnt = _activeFleetUnitCount();
-    if (stepSub) {
-      stepSub.textContent = vehCnt > 0
-        ? ('Balancing cargo loads across ' + vehCnt + ' active vehicles...')
-        : 'Balancing cargo loads across active vehicles...';
-    }
-    var activeIdx = pct < 25 ? 0 : (pct < 55 ? 1 : (pct < 85 ? 2 : 3));
-    var rows = document.querySelectorAll('#planning-stepper .load-step');
-    var activeLabel = '';
-    rows.forEach(function (row) {
-      var idx = parseInt(row.getAttribute('data-step') || '0', 10);
-      var iconEl = row.querySelector('.step-icon');
-      var lblEl = row.querySelector('.step-label');
-      var isDone = complete || idx < activeIdx;
-      var isActive = !complete && idx === activeIdx;
-      row.classList.toggle('is-done', isDone);
-      row.classList.toggle('is-active', isActive);
-      if (iconEl) iconEl.innerHTML = isDone ? STEPPER_CHECK_SVG : '';
-      if (isActive && lblEl) activeLabel = lblEl.textContent;
+  function _activeDistinctTypeIds() {
+    var ids = [];
+    (state.catalogTypes || []).forEach(function (t) {
+      var owned = t.total_owned_count !== undefined ? t.total_owned_count : (t.total_owned !== undefined ? t.total_owned : 1);
+      var cnt = state.selectedCounts[t.type_id] !== undefined ? state.selectedCounts[t.type_id] : owned;
+      if (cnt > 0) ids.push({ id: t.type_id, count: cnt });
     });
-    var phaseEl = document.getElementById('planning-phase-label');
-    if (phaseEl) {
-      phaseEl.textContent = complete ? 'Routes locked and ready for dispatch.' : (activeLabel || 'Building optimal Seattle–Tacoma dispatch routes');
+    return ids;
+  }
+
+  function _formatTodoPill(todo) {
+    if (todo.status !== 'completed') {
+      if (todo.cache_hit === true && todo.status === 'in_progress') {
+        return '<span class="trace-meta-pill is-cache">Cached</span>';
+      }
+      return '';
+    }
+    var parts = [];
+    if (todo.cache_hit === true) parts.push('Cached');
+    if (typeof todo.elapsed_ms === 'number' && todo.elapsed_ms >= 0) {
+      var sec = todo.elapsed_ms >= 1000
+        ? (todo.elapsed_ms / 1000).toFixed(1) + 's'
+        : Math.max(1, Math.round(todo.elapsed_ms)) + 'ms';
+      parts.push(sec);
+    }
+    if (!parts.length) return '';
+    return '<span class="trace-meta-pill tabular' + (todo.cache_hit === true ? ' is-cache' : '') + '">' + H.escapeHtml(parts.join(' \u00b7 ')) + '</span>';
+  }
+
+  function _renderTodoRow(todo, streaming) {
+    var st = todo.status || (todo.done ? 'completed' : 'pending');
+    var running = streaming && st === 'in_progress';
+    var cls = st === 'completed' ? 'is-completed' : (running ? 'is-running' : 'is-pending');
+    var icon = st === 'completed' ? ICON_CIRCLE_CHECK : (st === 'in_progress' ? ICON_CIRCLE_DOT : ICON_CIRCLE);
+    var title = H.escapeHtml(todo.title || todo.content || '');
+    var pill = _formatTodoPill(todo);
+    var desc = (todo.description || '').trim();
+    var lineHtml =
+      '<span class="trace-line ' + cls + '">' +
+        '<span class="trace-icon">' + icon + '</span>' +
+        '<span class="trace-title">' + title + '</span>' +
+        pill +
+      '</span>';
+
+    if (!desc) return lineHtml;
+
+    var key = 'item:' + (todo.id || todo.title || todo.content);
+    var isOpen = _collapseOverrides[key] !== undefined ? _collapseOverrides[key] : (st === 'in_progress');
+    return (
+      '<div class="trace-collapsible' + (isOpen ? ' is-open' : '') + '">' +
+        '<button type="button" class="trace-trigger" data-collapse-key="' + H.escapeHtml(key) + '">' +
+          lineHtml +
+          ICON_CHEVRON +
+        '</button>' +
+        '<div class="trace-content">' +
+          '<div class="trace-item-desc">' + H.escapeHtml(desc) + '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function _renderTraceQueue(todos, streaming) {
+    _lastTodosState = todos || [];
+    _isStreamingActive = !!streaming;
+    var root = document.getElementById('planning-stepper');
+    if (!root) return;
+
+    var pending = [];
+    var completed = [];
+    (_lastTodosState || []).forEach(function (t) {
+      if (t.status === 'completed' || t.done === true) completed.push(t);
+      else pending.push(t);
+    });
+
+    var html = '';
+    if (pending.length > 0) {
+      var pOpen = _collapseOverrides['group:pending'] !== undefined ? _collapseOverrides['group:pending'] : true;
+      html +=
+        '<div class="trace-collapsible trace-group-box' + (pOpen ? ' is-open' : '') + '">' +
+          '<button type="button" class="trace-trigger trace-group-header" data-collapse-key="group:pending">' +
+            '<span class="trace-line">' +
+              '<span class="trace-icon">' + ICON_LIST_TODO + '</span>' +
+              '<span class="trace-title tabular">' + pending.length + ' to do</span>' +
+            '</span>' +
+            ICON_CHEVRON +
+          '</button>' +
+          '<div class="trace-content">' +
+            '<div class="trace-nested">' +
+              pending.map(function (t) { return _renderTodoRow(t, streaming); }).join('') +
+            '</div>' +
+          '</div>' +
+        '</div>';
+    }
+    if (completed.length > 0) {
+      var cOpen = _collapseOverrides['group:completed'] !== undefined ? _collapseOverrides['group:completed'] : true;
+      html +=
+        '<div class="trace-collapsible trace-group-box' + (cOpen ? ' is-open' : '') + '">' +
+          '<button type="button" class="trace-trigger trace-group-header" data-collapse-key="group:completed">' +
+            '<span class="trace-line">' +
+              '<span class="trace-icon">' + ICON_LIST_CHECKS + '</span>' +
+              '<span class="trace-title tabular">' + completed.length + ' completed</span>' +
+            '</span>' +
+            ICON_CHEVRON +
+          '</button>' +
+          '<div class="trace-content">' +
+            '<div class="trace-nested">' +
+              completed.map(function (t) { return _renderTodoRow(t, streaming); }).join('') +
+            '</div>' +
+          '</div>' +
+        '</div>';
+    }
+    root.innerHTML = html;
+  }
+
+  var stepperRootEl = document.getElementById('planning-stepper');
+  if (stepperRootEl) {
+    stepperRootEl.addEventListener('click', function (e) {
+      var trig = e.target.closest('.trace-trigger');
+      if (!trig) return;
+      var key = trig.getAttribute('data-collapse-key');
+      if (!key) return;
+      var box = trig.closest('.trace-collapsible');
+      var nextOpen = box ? !box.classList.contains('is-open') : true;
+      _collapseOverrides[key] = nextOpen;
+      if (box) box.classList.toggle('is-open', nextOpen);
+    });
+  }
+
+  function _stopLiveProgressStreams() {
+    if (_planOverlayTimer) { clearInterval(_planOverlayTimer); _planOverlayTimer = null; }
+    if (_planPollTimer) { clearInterval(_planPollTimer); _planPollTimer = null; }
+    if (_planEventSource) {
+      try { _planEventSource.close(); } catch (e) {}
+      _planEventSource = null;
     }
   }
 
-  L.showPlanningOverlay = function (estimatedMs) {
-    _planOverlayStart = performance.now();
-    _planOverlayEstMs = estimatedMs || 5000;
+  function _applyProgressSnapshot(snap) {
+    if (!snap || L.planCancelled) return;
+    var fill = document.getElementById('planning-bar-fill');
+    var pctEl = document.getElementById('planning-pct');
+    var etaEl = document.getElementById('planning-eta');
+    var phaseEl = document.getElementById('planning-phase-label');
+
+    var pct = Math.max(0, Math.min(100, Math.round(Number(snap.pct || 0))));
+    if (fill) fill.style.width = pct + '%';
+    if (pctEl) pctEl.textContent = pct + '%';
+    if (phaseEl && snap.phase) phaseEl.textContent = snap.phase;
+    if (etaEl) {
+      if (snap.state === 'completed' || pct >= 100) {
+        etaEl.textContent = 'Routes ready!';
+      } else if (typeof snap.eta_s === 'number') {
+        etaEl.textContent = snap.eta_s < 1.0
+          ? 'Finalizing schedule\u2026'
+          : ('Est. ' + Math.ceil(snap.eta_s) + 's remaining');
+      }
+    }
+    if (Array.isArray(snap.todos)) {
+      _renderTraceQueue(snap.todos, snap.state === 'running');
+    }
+  }
+
+  function _buildInitialClientTodos(budgetS) {
+    var activeTypes = _activeDistinctTypeIds();
+    var vehCnt = _activeFleetUnitCount();
+    var todos = [
+      {
+        id: 'validate_xlsx',
+        title: 'Check orders and fleet',
+        description: 'Reading your spreadsheet and checking available vehicles...',
+        status: 'in_progress'
+      },
+      {
+        id: 'snap_stops',
+        title: 'Match addresses to roads',
+        description: 'Finding depot and customer stops on the road map.',
+        status: 'pending'
+      }
+    ];
+    activeTypes.forEach(function (t, idx) {
+      todos.push({
+        id: 'map_prof_' + idx,
+        title: 'Calculate travel times \u00b7 ' + t.id,
+        description: t.count + ' ' + (t.count === 1 ? 'vehicle' : 'vehicles') + ' \u00b7 Waiting for address matching.',
+        status: 'pending'
+      });
+    });
+    todos.push({
+      id: 'alns_solve',
+      title: 'Assign orders across ' + (vehCnt || 'available') + ' vehicles',
+      description: 'Up to ' + Math.round(budgetS || 15) + 's to balance delivery windows, capacity, and driving costs.',
+      status: 'pending'
+    });
+    todos.push({
+      id: 'finalize_plan',
+      title: 'Save schedule and toll summary',
+      description: 'Calculating arrival times, bridge tolls, and fuel estimates.',
+      status: 'pending'
+    });
+    return todos;
+  }
+
+  function _buildFallbackReplanTodos(activeIdx, vehCnt, complete) {
+    var defs = [
+      { id: 're_sync', title: 'Keep upcoming stops locked', description: 'Preserving stops scheduled within the next 30 minutes.' },
+      { id: 're_mat', title: 'Update travel times for changed stops', description: 'Calculating road times for added or edited stops.' },
+      { id: 're_alns', title: 'Adjust routes across ' + (vehCnt || 'available') + ' vehicles', description: 'Fitting updated orders around locked stops.' },
+      { id: 're_pub', title: 'Refresh arrival times and driver routes', description: 'Updating stop ETAs and bridge toll estimates.' }
+    ];
+    return defs.map(function (d, idx) {
+      var st = (complete || idx < activeIdx) ? 'completed' : (idx === activeIdx ? 'in_progress' : 'pending');
+      return { id: d.id, title: d.title, description: d.description, status: st, done: st === 'completed' };
+    });
+  }
+
+  function _startJobPollingFallback(jobId) {
+    if (_planPollTimer) return;
+    _planPollTimer = setInterval(function () {
+      if (L.planCancelled || _activeJobId !== jobId) {
+        clearInterval(_planPollTimer);
+        _planPollTimer = null;
+        return;
+      }
+      fetch(L.API_BASE + '/vrp/plan/jobs/' + encodeURIComponent(jobId))
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (snap) {
+          if (snap) {
+            _applyProgressSnapshot(snap);
+            if (snap.state === 'completed' || snap.state === 'failed' || snap.state === 'cancelled') {
+              clearInterval(_planPollTimer);
+              _planPollTimer = null;
+            }
+          }
+        })
+        .catch(function () {});
+    }, 350);
+  }
+
+  L.showPlanningOverlay = function (optsOrMs) {
+    _stopLiveProgressStreams();
+    _collapseOverrides = {};
 
     var overlay = document.getElementById('planning-overlay');
     var fill = document.getElementById('planning-bar-fill');
     var pctEl = document.getElementById('planning-pct');
     var etaEl = document.getElementById('planning-eta');
+    var phaseEl = document.getElementById('planning-phase-label');
 
     overlay.classList.add('active');
-    fill.style.width = '0%';
-    pctEl.textContent = '0%';
-    etaEl.textContent = 'Estimating\u2026';
-    _renderPlanningStepper(0, false);
+    fill.style.width = '2%';
+    pctEl.textContent = '2%';
+    etaEl.textContent = 'Connecting\u2026';
+
+    if (optsOrMs && typeof optsOrMs === 'object' && optsOrMs.jobId) {
+      var jobId = optsOrMs.jobId;
+      var budgetS = optsOrMs.budgetS || 15;
+      _activeJobId = jobId;
+      if (phaseEl) phaseEl.textContent = 'Checking orders and available vehicles...';
+      _renderTraceQueue(_buildInitialClientTodos(budgetS), true);
+
+      if (typeof EventSource !== 'undefined') {
+        try {
+          var es = new EventSource(L.API_BASE + '/vrp/plan/jobs/' + encodeURIComponent(jobId) + '/stream');
+          _planEventSource = es;
+          es.onmessage = function (ev) {
+            if (!ev || !ev.data) return;
+            try {
+              var snap = JSON.parse(ev.data);
+              _applyProgressSnapshot(snap);
+              if (snap.state === 'completed' || snap.state === 'failed' || snap.state === 'cancelled') {
+                es.close();
+                if (_planEventSource === es) _planEventSource = null;
+              }
+            } catch (err) {}
+          };
+          es.onerror = function () {
+            try { es.close(); } catch (err) {}
+            if (_planEventSource === es) _planEventSource = null;
+            if (!L.planCancelled && _activeJobId === jobId) {
+              _startJobPollingFallback(jobId);
+            }
+          };
+        } catch (err) {
+          _startJobPollingFallback(jobId);
+        }
+      } else {
+        _startJobPollingFallback(jobId);
+      }
+      return;
+    }
+
+    // Fallback cho các tác vụ re-plan ngắn (5s–15s) từ Pending Changes Tray
+    _activeJobId = null;
+    _planOverlayStart = performance.now();
+    _planOverlayEstMs = (typeof optsOrMs === 'number' && optsOrMs > 0) ? optsOrMs : 5000;
+    var vehCnt = _activeFleetUnitCount();
+    _renderTraceQueue(_buildFallbackReplanTodos(0, vehCnt, false), true);
+    if (phaseEl) phaseEl.textContent = 'Keeping upcoming stops locked...';
 
     _planOverlayTimer = setInterval(function () {
       var elapsed = performance.now() - _planOverlayStart;
       var ratio = Math.min(elapsed / _planOverlayEstMs, 1.0);
-      var eased = 1 - Math.pow(1 - ratio, 2.6);
-      var displayPct = Math.min(Math.round(eased * 96), 96);
+      var displayPct = Math.min(Math.round(ratio * 94), 94);
+      var activeIdx = displayPct < 20 ? 0 : (displayPct < 45 ? 1 : (displayPct < 88 ? 2 : 3));
 
       fill.style.width = displayPct + '%';
       pctEl.textContent = displayPct + '%';
-      _renderPlanningStepper(displayPct, false);
+      var todos = _buildFallbackReplanTodos(activeIdx, vehCnt, false);
+      _renderTraceQueue(todos, true);
+      if (phaseEl && todos[activeIdx]) phaseEl.textContent = todos[activeIdx].title + '...';
 
       var remainMs = Math.max(0, _planOverlayEstMs - elapsed);
-      etaEl.textContent = remainMs < 1000 ? 'Almost done\u2026' : ('Est. ' + Math.ceil(remainMs / 1000) + 's remaining');
-    }, 120);
+      etaEl.textContent = remainMs < 800 ? 'Finalizing schedule\u2026' : ('Est. ' + Math.ceil(remainMs / 1000) + 's remaining');
+    }, 180);
   };
 
   L.completePlanningOverlay = function (callback) {
-    clearInterval(_planOverlayTimer);
+    _stopLiveProgressStreams();
+    _activeJobId = null;
     var fill = document.getElementById('planning-bar-fill');
     var pctEl = document.getElementById('planning-pct');
     var etaEl = document.getElementById('planning-eta');
+    var phaseEl = document.getElementById('planning-phase-label');
 
     fill.style.width = '100%';
     pctEl.textContent = '100%';
-    etaEl.textContent = 'Routes ready!';
-    _renderPlanningStepper(100, true);
+    etaEl.textContent = 'Ready';
+    if (phaseEl) phaseEl.textContent = 'Schedule ready for dispatch.';
+
+    if (_lastTodosState && _lastTodosState.length) {
+      var doneTodos = _lastTodosState.map(function (t) {
+        var c = {};
+        for (var k in t) { if (Object.prototype.hasOwnProperty.call(t, k)) c[k] = t[k]; }
+        c.status = 'completed';
+        c.done = true;
+        return c;
+      });
+      _renderTraceQueue(doneTodos, false);
+    }
 
     setTimeout(function () {
       document.getElementById('planning-overlay').classList.remove('active');
@@ -233,22 +515,28 @@
   };
 
   L.hidePlanningOverlay = function () {
-    clearInterval(_planOverlayTimer);
-    _planOverlayTimer = null;
+    _stopLiveProgressStreams();
+    _activeJobId = null;
     var overlay = document.getElementById('planning-overlay');
     var fill = document.getElementById('planning-bar-fill');
     var pctEl = document.getElementById('planning-pct');
     var phaseEl = document.getElementById('planning-phase-label');
     var etaEl = document.getElementById('planning-eta');
+    var root = document.getElementById('planning-stepper');
     if (overlay) overlay.classList.remove('active');
     if (fill) fill.style.width = '0%';
     if (pctEl) pctEl.textContent = '0%';
     if (phaseEl) phaseEl.textContent = '';
     if (etaEl) etaEl.textContent = '';
+    if (root) root.innerHTML = '';
   };
 
   document.getElementById('btn-cancel-plan').addEventListener('click', function () {
     L.planCancelled = true;
+    if (_activeJobId) {
+      var jid = _activeJobId;
+      fetch(L.API_BASE + '/vrp/plan/jobs/' + encodeURIComponent(jid) + '/cancel', { method: 'POST' }).catch(function () {});
+    }
     if (L.planAbortController) {
       try { L.planAbortController.abort(); } catch (e) {}
       L.planAbortController = null;
@@ -260,11 +548,6 @@
     if (btnApply) { btnApply.disabled = false; btnApply.textContent = 'Apply & Re-plan'; }
     L.showToast('Planning stopped.');
   });
-
-  function estimatePlanMs(fileBytes) {
-    var kb = fileBytes / 1024;
-    return Math.min(Math.max(kb * 25, 2000), 25000);
-  }
 
   // ── Planning Execution ──────────────────────────────────────────────────
   document.getElementById('btn-run-plan').addEventListener('click', function () {
@@ -284,11 +567,12 @@
     L.planAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
 
     var budgetS = parseFloat((document.getElementById('inp-opt-budget') && document.getElementById('inp-opt-budget').value) || '60');
-    var estMs = Math.max(estimatePlanMs(f.size), budgetS * 1000);
-    L.showPlanningOverlay(estMs);
+    var jobId = 'plan_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+    L.showPlanningOverlay({ jobId: jobId, budgetS: budgetS });
 
     var fd = new FormData();
     fd.append('file', f);
+    fd.append('job_id', jobId);
     fd.append('use_catalog_fleet', 'true');
     fd.append('off_overrides_json', JSON.stringify(H.buildOffOverrides(state.catalogTypes, state.selectedCounts)));
     fd.append('current_time', document.getElementById('inp-current-time').value.trim() || '07:00');
@@ -301,7 +585,21 @@
     if (L.planAbortController) fetchOpts.signal = L.planAbortController.signal;
 
     fetch(L.API_BASE + '/vrp/plan/day-start', fetchOpts)
-      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.detail || 'Error'); return j; }); })
+      .then(function (r) {
+        return r.text().then(function (txt) {
+          var j = null;
+          try {
+            j = txt ? JSON.parse(txt) : {};
+          } catch (parseErr) {
+            if (!r.ok) {
+              throw new Error('Routing server is restarting or temporarily busy (HTTP ' + r.status + '). Please retry in a few seconds.');
+            }
+            throw new Error('Received an invalid response from the server.');
+          }
+          if (!r.ok) throw new Error((j && j.detail) ? j.detail : ('Request failed (HTTP ' + r.status + ')'));
+          return j;
+        });
+      })
       .then(function (data) {
         if (L.planCancelled) return;
         if (data.ok === false) {
