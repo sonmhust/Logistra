@@ -107,4 +107,7 @@ struct RoutingVehicleProfile {
 
     // Bảng giá hiện hành (cents) cho từng WsdotGantryId (0..255) ứng với 2 trục tại thời điểm t
     std::vector<uint32_t> gantry_2axle_cents;
+
+    // Gợi ý số lượng đầu xe hoạt động dùng hồ sơ này (phục vụ chấm điểm ưu tiên Aging-LFU trên RAM, không ảnh hưởng trọng số đường)
+    uint32_t active_units_hint = 1;
 };

@@ -46,6 +46,7 @@ struct CCHMatrixResult {
     uint64_t metric_version = 0;
     bool valid = false;
     bool recomputed_full = false; // true nếu version đổi buộc phải tính lại từ đầu
+    bool profile_cache_hit = false; // true nếu hồ sơ xe đã nằm sẵn trên bể RAM Aging-LFU
     std::vector<MatrixSnapMeta> stops; // size n
     std::vector<double> time_s;        // n * n, -1.0 nếu không có đường
     std::vector<double> dist_m;        // n * n, -1.0 nếu không có đường
@@ -97,6 +98,18 @@ CCHMatrixResult expandCCHMatrix(
     const SnapTree& tree,
     const CCHMatrixResult& prev_matrix,
     const std::vector<MatrixStopInput>& new_stops,
+    uint32_t num_threads = 4,
+    double max_snap_dist_m = 5000.0,
+    bool use_base_metric = false);
+
+// Mở rộng động ma trận 4 kênh theo hồ sơ xe N x N -> (N + m) x (N + m) dùng bể RAM CCHCompactProfileMetric
+// và vết cây khử đã lưu (chỉ leo đồ thị cho m điểm mới). Tự động fallback tính lại nếu metric_version đã đổi.
+CCHMatrixResult expandCCHMatrixForProfile(
+    const CCHEngineContext& ctx,
+    const SnapTree& tree,
+    const CCHMatrixResult& prev_matrix,
+    const std::vector<MatrixStopInput>& new_stops,
+    const RoutingVehicleProfile& profile,
     uint32_t num_threads = 4,
     double max_snap_dist_m = 5000.0,
     bool use_base_metric = false);

@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -16,11 +17,23 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <cstring>
 #ifdef __linux__
 #include <fcntl.h>
 #include <unistd.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
 #endif
+#endif
+
+namespace {
+inline void trimProcessHeap() {
+#if defined(__linux__) && defined(__GLIBC__)
+    (void)::malloc_trim(0);
+#endif
+}
+} // namespace
 
 struct OrigWeatherArc {
     uint32_t arc_id;
@@ -32,9 +45,32 @@ struct OrigWeatherArc {
     uint8_t class_d;
 };
 
+struct ProfileFreqMeta {
+    uint64_t base_key = 0;
+    RoutingVehicleProfile profile;
+    uint64_t hit_count = 0;
+    uint32_t active_units = 1;
+    uint64_t last_access_seq = 0;
+
+    uint64_t score() const {
+        return hit_count * 10ULL + static_cast<uint64_t>(active_units);
+    }
+};
+
+struct CachedCompactProfileEntry {
+    uint64_t full_key = 0;
+    uint64_t base_key = 0;
+    uint64_t weather_version = 0;
+    std::shared_ptr<const CCHCompactProfileMetric> metric;
+};
+
 struct WeatherCacheState {
     std::mutex mtx;
     std::mutex profile_mtx;
+    std::mutex customize_mtx;
+    std::condition_variable build_cv;
+    std::unordered_set<uint64_t> building_keys;
+
     uint64_t topology_id = 0;
     uint32_t grid_cells = 0;
     double grid_cell_deg = 0.0;
@@ -42,11 +78,18 @@ struct WeatherCacheState {
     double grid_min_lon = 0.0;
     bool has_arc_classes = false;
     std::vector<OrigWeatherArc> orig_arcs;
-    std::vector<std::shared_ptr<CCHMetric>> metric_pool;
-    std::shared_ptr<CCHMetric> profile_staging_metric;
-    uint64_t cached_profile_weather_ver = 0;
-    uint64_t cached_profile_hash = 0;
-    std::list<std::pair<uint64_t, std::string>> disk_profile_lru;
+
+    // Bể RAM Aging-LFU cho CCHCompactProfileMetric (406.5 MiB / hồ sơ, không ghi đĩa)
+    size_t max_ram_profiles = 3;
+    uint64_t access_seq = 0;
+    std::unordered_map<uint64_t, ProfileFreqMeta> freq_table;
+    std::vector<CachedCompactProfileEntry> ram_profiles;
+
+    uint64_t stat_hits = 0;
+    uint64_t stat_misses = 0;
+    uint64_t stat_scratch_runs = 0;
+    uint64_t stat_evictions = 0;
+    uint64_t stat_warm_refreshes = 0;
 };
 
 namespace {
@@ -119,7 +162,30 @@ static uint32_t lookupEdgeWeightDS(const CCHTopology& topo, const CCHMetric& met
     }
 }
 
+static uint32_t lookupCompactEdgeWeightDS(const CCHTopology& topo, const CCHCompactProfileMetric& metric,
+                                          uint32_t old_u, uint32_t old_v)
+{
+    if (old_u >= topo.num_nodes || old_v >= topo.num_nodes || old_u == old_v) return W_INF;
+    uint32_t ru = topo.rank[old_u];
+    uint32_t rv = topo.rank[old_v];
+    if (ru < rv) {
+        uint32_t arc = topo.findArc(ru, rv);
+        return (arc != CCH_NO_ARC) ? metric.mu[arc] : W_INF;
+    } else {
+        uint32_t arc = topo.findArc(rv, ru);
+        return (arc != CCH_NO_ARC) ? metric.md[arc] : W_INF;
+    }
+}
+
 } // namespace
+
+static std::shared_ptr<const CCHCompactProfileMetric> acquireCompactProfileMetricInternal(
+    const CCHEngineContext& ctx,
+    const RoutingVehicleProfile& profile,
+    const CCHMetric& time_metric,
+    uint32_t num_threads,
+    bool* out_cache_hit,
+    bool is_warm_refresh);
 
 void clearCCHSnapCache()
 {
@@ -671,6 +737,7 @@ uint64_t applyWeatherGridOverrides(CCHEngineContext& ctx,
     }
     auto cur_snap = ctx.store.acquire();
     uint64_t cur_ver = cur_snap ? cur_snap->version : ctx.base_snapshot->version;
+    cur_snap.reset(); // Giải phóng tham chiếu snapshot cũ ngay để publish() thu hồi RAM tức thì
     uint64_t next_ver = cur_ver + 1;
     int64_t unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
@@ -703,7 +770,38 @@ uint64_t applyWeatherGridOverrides(CCHEngineContext& ctx,
         }
     }
 
-    // Nếu mọi mục đều bình thường (1.0) -> khôi phục nhanh từ base_snapshot mà không cần chạy customize
+    if (!ctx.weather_cache) {
+        ctx.weather_cache = std::make_shared<WeatherCacheState>();
+    }
+    WeatherCacheState& wc = *ctx.weather_cache;
+    uint32_t m = ctx.topo->num_arcs;
+    uint32_t threads = num_threads == 0 ? std::max(1u, std::thread::hardware_concurrency()) : num_threads;
+    threads = std::min<uint32_t>(threads, std::max<uint32_t>(1u, m / 4096u + 1u));
+
+    // Bước 1: Ghi nhớ danh sách hồ sơ xe chủ lực đang nằm trên RAM (theo thứ tự điểm Aging-LFU giảm dần)
+    // rồi giải phóng ngay các bản cũ (-1.19 GiB) trước khi cấp phát bản trọng số thời tiết mới.
+    std::vector<RoutingVehicleProfile> hot_profiles;
+    {
+        std::lock_guard<std::mutex> prof_lk(wc.profile_mtx);
+        if (!wc.ram_profiles.empty()) {
+            std::vector<std::pair<uint64_t, RoutingVehicleProfile>> scored;
+            scored.reserve(wc.ram_profiles.size());
+            for (const auto& ent : wc.ram_profiles) {
+                auto fit = wc.freq_table.find(ent.base_key);
+                if (fit != wc.freq_table.end()) {
+                    scored.emplace_back(fit->second.score(), fit->second.profile);
+                }
+            }
+            std::sort(scored.begin(), scored.end(),
+                      [](const auto& a, const auto& b) { return a.first > b.first; });
+            hot_profiles.reserve(scored.size());
+            for (auto& sp : scored) hot_profiles.push_back(std::move(sp.second));
+            wc.ram_profiles.clear();
+        }
+    }
+    trimProcessHeap();
+
+    // Nếu mọi mục đều bình thường (1.0) -> khôi phục nhanh từ base_snapshot mà không cần chạy customize nền
     if (!any_modified) {
         auto dry_snap = std::make_shared<MetricSnapshot>();
         dry_snap->version = next_ver;
@@ -713,28 +811,24 @@ uint64_t applyWeatherGridOverrides(CCHEngineContext& ctx,
         dry_snap->topology_id = ctx.topology_id;
         dry_snap->customize_ms = 0.0;
         ctx.store.publish(std::move(dry_snap));
+        trimProcessHeap();
+
+        auto pub_snap = ctx.store.acquire();
+        if (pub_snap && pub_snap->metric) {
+            for (const auto& hp : hot_profiles) {
+                (void)acquireCompactProfileMetricInternal(ctx, hp, *pub_snap->metric, threads, nullptr, true);
+            }
+        }
         return next_ver;
     }
 
     auto t0 = std::chrono::steady_clock::now();
     const CCHTopology& topo = *ctx.topo;
     const CCHMetric& base_met = *ctx.base_snapshot->metric;
-    uint32_t m = topo.num_arcs;
     const bool ctx_has_ac = (ctx.has_arc_classes &&
                              ctx.arc_class_u.size() == m &&
                              ctx.arc_class_d.size() == m);
 
-    uint32_t threads = num_threads == 0 ? std::max(1u, std::thread::hardware_concurrency()) : num_threads;
-    threads = std::min<uint32_t>(threads, std::max<uint32_t>(1u, m / 4096u + 1u));
-
-    if (!ctx.weather_cache) {
-        ctx.weather_cache = std::make_shared<WeatherCacheState>();
-    }
-    WeatherCacheState& wc = *ctx.weather_cache;
-    std::lock_guard<std::mutex> prof_lk(wc.profile_mtx);
-    wc.cached_profile_hash = 0;
-
-    std::shared_ptr<CCHMetric> new_metric;
     bool need_build_orig = false;
     {
         std::lock_guard<std::mutex> lk(wc.mtx);
@@ -783,29 +877,9 @@ uint64_t applyWeatherGridOverrides(CCHEngineContext& ctx,
             wc.grid_min_lon = grid.min_lon;
             wc.has_arc_classes = ctx_has_ac;
         }
-        for (auto& candidate : wc.metric_pool) {
-            if (candidate && candidate.use_count() == 1 && candidate->num_arcs == m) {
-                new_metric = candidate;
-                break;
-            }
-        }
-        if (new_metric && wc.profile_staging_metric) {
-            // Đảm bảo tổng số bản đệm động không bao giờ vượt quá 2 bản (~1.7 GB)
-            wc.profile_staging_metric.reset();
-        }
-        if (!new_metric && wc.profile_staging_metric) {
-            new_metric = std::move(wc.profile_staging_metric);
-            if (wc.metric_pool.size() < 2) {
-                wc.metric_pool.push_back(new_metric);
-            }
-        }
-        if (!new_metric) {
-            new_metric = std::make_shared<CCHMetric>();
-            if (wc.metric_pool.size() < 2) {
-                wc.metric_pool.push_back(new_metric);
-            }
-        }
     }
+
+    auto new_metric = std::make_shared<CCHMetric>();
 
     if (new_metric->mu.size() != m) {
         new_metric->num_arcs = m;
@@ -931,6 +1005,16 @@ uint64_t applyWeatherGridOverrides(CCHEngineContext& ctx,
     snap->topology_id = ctx.topology_id;
     snap->customize_ms = cust_ms;
     ctx.store.publish(std::move(snap));
+    trimProcessHeap();
+
+    // Bước 2: Làm ấm ngầm (warm-refresh) đúng danh sách các hồ sơ xe đang nóng trên RAM trước đó;
+    // các loại xe chưa từng lên RAM không tính trước (lazy on-demand).
+    auto pub_snap = ctx.store.acquire();
+    if (pub_snap && pub_snap->metric) {
+        for (const auto& hp : hot_profiles) {
+            (void)acquireCompactProfileMetricInternal(ctx, hp, *pub_snap->metric, threads, nullptr, true);
+        }
+    }
     return next_ver;
 }
 
@@ -1054,30 +1138,8 @@ SnapResult snapNearestCCHForProfile(const SnapTree& tree,
         });
 }
 
-std::pair<std::mutex*, std::shared_ptr<CCHMetric>> acquireProfileStagingBuffer(const CCHEngineContext& ctx) {
-    if (!ctx.weather_cache) {
-        ctx.weather_cache = std::make_shared<WeatherCacheState>();
-    }
-    WeatherCacheState& wc = *ctx.weather_cache;
-    std::lock_guard<std::mutex> lk(wc.mtx);
-    if (!wc.profile_staging_metric) {
-        for (auto it = wc.metric_pool.begin(); it != wc.metric_pool.end(); ++it) {
-            if (*it && it->use_count() == 1) {
-                wc.profile_staging_metric = std::move(*it);
-                wc.metric_pool.erase(it);
-                break;
-            }
-        }
-        if (!wc.profile_staging_metric) {
-            wc.profile_staging_metric = std::make_shared<CCHMetric>();
-        }
-    }
-    return {&wc.profile_mtx, wc.profile_staging_metric};
-}
-
-static uint64_t computeProfileCacheKey(const CCHEngineContext& ctx,
-                                       const RoutingVehicleProfile& p,
-                                       const CCHMetric& time_metric)
+static uint64_t computeProfileBaseKey(const CCHEngineContext& ctx,
+                                      const RoutingVehicleProfile& p)
 {
     uint64_t h = 14695981039346656037ULL;
     auto mix = [&](uint64_t v) {
@@ -1092,14 +1154,6 @@ static uint64_t computeProfileCacheKey(const CCHEngineContext& ctx,
     mix(ctx.topology_id);
     mix(ctx.topo ? ctx.topo->num_arcs : 0u);
     mix(ctx.has_arc_restrictions ? ctx.arc_restrictions.entries.size() : 0ULL);
-    mix(time_metric.version);
-    const size_t m = time_metric.mu.size();
-    if (m > 0) {
-        size_t step = std::max<size_t>(1, m / 64);
-        for (size_t i = 0; i < m; i += step) {
-            mix((static_cast<uint64_t>(time_metric.mu[i]) << 32) | time_metric.md[i]);
-        }
-    }
     mix(p.height_cm);
     mix(p.gross_weight_100kg);
     mix(p.length_cm);
@@ -1115,151 +1169,102 @@ static uint64_t computeProfileCacheKey(const CCHEngineContext& ctx,
     return h ? h : 1ULL;
 }
 
-static void dropLinuxPageCache(FILE* fp) {
-#ifdef __linux__
-    if (fp) {
-        std::fflush(fp);
-        int fd = ::fileno(fp);
-        if (fd >= 0) {
-            (void)::posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+static uint64_t computeProfileCacheKey(const CCHEngineContext& ctx,
+                                       const RoutingVehicleProfile& p,
+                                       const CCHMetric& time_metric)
+{
+    uint64_t h = computeProfileBaseKey(ctx, p);
+    auto mix = [&](uint64_t v) {
+        h ^= v;
+        h *= 1099511628211ULL;
+    };
+    mix(time_metric.version);
+    const size_t m = time_metric.mu.size();
+    if (m > 0) {
+        size_t step = std::max<size_t>(1, m / 64);
+        for (size_t i = 0; i < m; i += step) {
+            mix((static_cast<uint64_t>(time_metric.mu[i]) << 32) | time_metric.md[i]);
         }
     }
-#else
-    (void)fp;
-#endif
+    return h ? h : 1ULL;
 }
 
-static bool tryLoadProfileMetricDisk(const std::string& path, uint64_t expected_key, uint32_t m, CCHMetric& out) {
-    FILE* fp = std::fopen(path.c_str(), "rb");
-    if (!fp) return false;
-    uint64_t hdr_key = 0;
-    uint32_t hdr_m = 0, hdr_pad = 0;
-    bool ok = (std::fread(&hdr_key, sizeof(uint64_t), 1, fp) == 1)
-           && (std::fread(&hdr_m, sizeof(uint32_t), 1, fp) == 1)
-           && (std::fread(&hdr_pad, sizeof(uint32_t), 1, fp) == 1)
-           && (hdr_key == expected_key && hdr_m == m);
-    if (ok) {
-        ok = (std::fread(out.mu.data(), sizeof(uint32_t), m, fp) == m)
-          && (std::fread(out.md.data(), sizeof(uint32_t), m, fp) == m)
-          && (std::fread(out.mid_u.data(), sizeof(uint32_t), m, fp) == m)
-          && (std::fread(out.mid_d.data(), sizeof(uint32_t), m, fp) == m);
-    }
-    dropLinuxPageCache(fp);
-    std::fclose(fp);
-    return ok;
-}
-
-static void saveProfileMetricDisk(WeatherCacheState& wc, uint64_t key, uint32_t m, const CCHMetric& met) {
-    std::error_code ec;
-    std::filesystem::create_directories("/tmp/cch_prof_cache", ec);
-    if (ec) return;
-    std::string path = "/tmp/cch_prof_cache/prof_" + std::to_string(key) + ".bin";
-    FILE* fp = std::fopen(path.c_str(), "wb");
-    if (!fp) return;
-    uint32_t pad = 0;
-    bool ok = (std::fwrite(&key, sizeof(uint64_t), 1, fp) == 1)
-           && (std::fwrite(&m, sizeof(uint32_t), 1, fp) == 1)
-           && (std::fwrite(&pad, sizeof(uint32_t), 1, fp) == 1)
-           && (std::fwrite(met.mu.data(), sizeof(uint32_t), m, fp) == m)
-           && (std::fwrite(met.md.data(), sizeof(uint32_t), m, fp) == m)
-           && (std::fwrite(met.mid_u.data(), sizeof(uint32_t), m, fp) == m)
-           && (std::fwrite(met.mid_d.data(), sizeof(uint32_t), m, fp) == m);
-    dropLinuxPageCache(fp);
-    std::fclose(fp);
-    if (!ok) {
-        std::filesystem::remove(path, ec);
+static void ensureCachedOrigArcs(const CCHEngineContext& ctx,
+                                 const CCHTopology& topo,
+                                 const CCHMetric* base_met,
+                                 bool has_ac,
+                                 uint32_t threads)
+{
+    if (!ctx.weather_cache || !base_met || base_met->mu.size() != topo.num_arcs) return;
+    WeatherCacheState& wc = *ctx.weather_cache;
+    std::lock_guard<std::mutex> lk(wc.mtx);
+    if (!wc.orig_arcs.empty() && wc.topology_id == ctx.topology_id && wc.has_arc_classes == has_ac) {
         return;
     }
-    for (auto it = wc.disk_profile_lru.begin(); it != wc.disk_profile_lru.end(); ++it) {
-        if (it->first == key) {
-            wc.disk_profile_lru.erase(it);
-            break;
+    const uint32_t m = topo.num_arcs;
+    std::vector<std::vector<OrigWeatherArc>> parts(threads);
+    auto build_part = [&](uint32_t tid) {
+        uint32_t chunk = (m + threads - 1) / threads;
+        uint32_t ab = tid * chunk;
+        if (ab >= m) return;
+        uint32_t ae = std::min<uint32_t>(m, ab + chunk);
+        auto& local = parts[tid];
+        local.reserve((ae - ab) / 3 + 16);
+        for (uint32_t a = ab; a < ae; ++a) {
+            bool orig_u = (base_met->mid_u[a] == CCH_NO_NODE && base_met->mu[a] < W_INF);
+            bool orig_d = (base_met->mid_d[a] == CCH_NO_NODE && base_met->md[a] < W_INF);
+            if (!orig_u && !orig_d) continue;
+            uint32_t u_old = topo.order[topo.up_tail[a]];
+            uint32_t v_old = topo.order[topo.up_head[a]];
+            uint8_t cu = orig_u ? (has_ac && ctx.arc_class_u[a] < 4u ? ctx.arc_class_u[a] : 3u) : CCH_ARC_CLASS_NONE;
+            uint8_t cd = orig_d ? (has_ac && ctx.arc_class_d[a] < 4u ? ctx.arc_class_d[a] : 3u) : CCH_ARC_CLASS_NONE;
+            local.push_back(OrigWeatherArc{
+                a,
+                0u,
+                orig_u ? base_met->mu[a] : W_INF,
+                orig_d ? base_met->md[a] : W_INF,
+                static_cast<float>(haversine(ctx.lat[u_old], ctx.lon[u_old], ctx.lat[v_old], ctx.lon[v_old])),
+                cu,
+                cd,
+            });
         }
+    };
+    if (threads <= 1) build_part(0);
+    else {
+        std::vector<std::thread> bpool;
+        for (uint32_t t = 0; t < threads; ++t) bpool.emplace_back(build_part, t);
+        for (auto& th : bpool) th.join();
     }
-    wc.disk_profile_lru.emplace_front(key, path);
-    while (wc.disk_profile_lru.size() > 8) {
-        std::filesystem::remove(wc.disk_profile_lru.back().second, ec);
-        wc.disk_profile_lru.pop_back();
+    size_t total_orig = 0;
+    for (const auto& p : parts) total_orig += p.size();
+    std::vector<OrigWeatherArc> rebuilt;
+    rebuilt.reserve(total_orig);
+    for (auto& p : parts) {
+        rebuilt.insert(rebuilt.end(), p.begin(), p.end());
     }
+    wc.orig_arcs = std::move(rebuilt);
+    wc.topology_id = ctx.topology_id;
+    wc.grid_cells = 0; // Đánh dấu chưa gắn cell_id để applyWeatherGridOverrides gắn lại khi cần
+    wc.has_arc_classes = has_ac;
 }
 
-bool customizeProfileMetric(const CCHEngineContext& ctx,
-                            const RoutingVehicleProfile& profile,
-                            const CCHMetric& time_metric,
-                            CCHMetric& out_cost_metric,
-                            uint32_t num_threads)
+template <typename ArrayPairTarget>
+static void populateProfileOriginalArcs(const CCHEngineContext& ctx,
+                                        const CCHTopology& topo,
+                                        const RoutingVehicleProfile& profile,
+                                        const CCHMetric& time_metric,
+                                        const CCHMetric* base_met,
+                                        ArrayPairTarget& target,
+                                        uint32_t threads)
 {
-    if (!ctx.topo || time_metric.num_arcs != ctx.topo->num_arcs) return false;
-    const CCHTopology& topo = *ctx.topo;
     const uint32_t m = topo.num_arcs;
-    const CCHMetric* base_met = (ctx.base_snapshot && ctx.base_snapshot->metric) ? ctx.base_snapshot->metric.get() : nullptr;
-
-    if (out_cost_metric.mu.size() != m) {
-        out_cost_metric.num_arcs = m;
-        out_cost_metric.mu.resize(m);
-        out_cost_metric.md.resize(m);
-        out_cost_metric.mid_u.resize(m);
-        out_cost_metric.mid_d.resize(m);
-        out_cost_metric.keep_u.clear();
-        out_cost_metric.keep_d.clear();
-    }
-    out_cost_metric.pruned = false;
-    out_cost_metric.version = time_metric.version;
-
-    const uint64_t cache_key = computeProfileCacheKey(ctx, profile, time_metric);
-    const bool is_staging_buf = (ctx.weather_cache && ctx.weather_cache->profile_staging_metric.get() == &out_cost_metric);
-    if (is_staging_buf) {
-        WeatherCacheState& wc = *ctx.weather_cache;
-        if (wc.cached_profile_hash == cache_key && wc.cached_profile_weather_ver == time_metric.version) {
-            return true;
-        }
-        if (m >= 100000u) {
-            for (auto it = wc.disk_profile_lru.begin(); it != wc.disk_profile_lru.end(); ++it) {
-                if (it->first == cache_key) {
-                    std::string path = it->second;
-                    if (tryLoadProfileMetricDisk(path, cache_key, m, out_cost_metric)) {
-                        wc.disk_profile_lru.splice(wc.disk_profile_lru.begin(), wc.disk_profile_lru, it);
-                        wc.cached_profile_hash = cache_key;
-                        wc.cached_profile_weather_ver = time_metric.version;
-                        return true;
-                    }
-                    break;
-                }
-            }
-        }
-    }
-
-    uint32_t hw = std::max(1u, std::thread::hardware_concurrency());
-    uint32_t threads = (num_threads == 0) ? hw : std::max(num_threads, std::min(16u, hw));
-    threads = std::min<uint32_t>(threads, std::max<uint32_t>(1u, m / 4096u + 1u));
-
     const bool has_ac = (ctx.has_arc_classes && ctx.arc_class_u.size() == m && ctx.arc_class_d.size() == m);
     const double time_mdollars_per_ds = 0.1 * (profile.cost_per_hour_usd / 3600.0) * 1000.0;
 
-    // Reset song song toàn bộ mảng về W_INF + CCH_NO_NODE (rất nhanh với memset/fill)
-    auto reset_worker = [&](uint32_t t_idx) {
-        uint32_t chunk_m = (m + threads - 1) / threads;
-        uint32_t mb = t_idx * chunk_m;
-        if (mb < m) {
-            uint32_t me = std::min<uint32_t>(m, mb + chunk_m);
-            std::fill(out_cost_metric.mu.begin() + mb, out_cost_metric.mu.begin() + me, W_INF);
-            std::fill(out_cost_metric.md.begin() + mb, out_cost_metric.md.begin() + me, W_INF);
-            std::fill(out_cost_metric.mid_u.begin() + mb, out_cost_metric.mid_u.begin() + me, CCH_NO_NODE);
-            std::fill(out_cost_metric.mid_d.begin() + mb, out_cost_metric.mid_d.begin() + me, CCH_NO_NODE);
-        }
-    };
-    if (threads <= 1) {
-        reset_worker(0);
-    } else {
-        std::vector<std::thread> pool;
-        pool.reserve(threads);
-        for (uint32_t t = 0; t < threads; ++t) pool.emplace_back(reset_worker, t);
-        for (auto& th : pool) th.join();
-    }
-
     auto evalWithEntry = [&](const ArcRestrictionEntry* r, double dist_m, uint32_t t_ds, uint32_t base_ds, uint8_t rc) -> uint32_t {
         if (!checkRestrictionEntryAllowed(r, profile)) return W_INF;
-        double gamma = computeRoadFuelGamma(rc, t_ds, base_ds);
+        uint8_t norm_rc = (rc < 4u) ? rc : 3u;
+        double gamma = computeRoadFuelGamma(norm_rc, t_ds, base_ds);
         double fuel_md = dist_m * (profile.empty_fuel_l_per_km * profile.fuel_price_per_l_usd * gamma + profile.wear_cost_per_km_usd);
         double time_md = static_cast<double>(t_ds) * time_mdollars_per_ds;
         uint32_t toll_c = computeEntryTollCents(r, profile);
@@ -1282,58 +1287,10 @@ bool customizeProfileMetric(const CCHEngineContext& ctx,
         return static_cast<size_t>(it - restr_entries.begin());
     };
 
-    // Nếu đã có wc.orig_arcs (hoặc tự dựng song song 1 lần từ base_met), chỉ duyệt ~15M cạnh gốc thay vì 53M cung
     bool used_cached_orig = false;
-    if (ctx.weather_cache) {
+    if (ctx.weather_cache && base_met && base_met->mu.size() == m) {
+        ensureCachedOrigArcs(ctx, topo, base_met, has_ac, threads);
         WeatherCacheState& wc = *ctx.weather_cache;
-        {
-            std::lock_guard<std::mutex> lk(wc.mtx);
-            if (wc.orig_arcs.empty() && base_met && base_met->mu.size() == m) {
-                std::vector<std::vector<OrigWeatherArc>> parts(threads);
-                auto build_part = [&](uint32_t tid) {
-                    uint32_t chunk = (m + threads - 1) / threads;
-                    uint32_t ab = tid * chunk;
-                    if (ab >= m) return;
-                    uint32_t ae = std::min<uint32_t>(m, ab + chunk);
-                    auto& local = parts[tid];
-                    local.reserve((ae - ab) / 3 + 16);
-                    for (uint32_t a = ab; a < ae; ++a) {
-                        bool orig_u = (base_met->mid_u[a] == CCH_NO_NODE && base_met->mu[a] < W_INF);
-                        bool orig_d = (base_met->mid_d[a] == CCH_NO_NODE && base_met->md[a] < W_INF);
-                        if (!orig_u && !orig_d) continue;
-                        uint32_t u_old = topo.order[topo.up_tail[a]];
-                        uint32_t v_old = topo.order[topo.up_head[a]];
-                        uint8_t cu = orig_u ? (has_ac && ctx.arc_class_u[a] < 4u ? ctx.arc_class_u[a] : 3u) : CCH_ARC_CLASS_NONE;
-                        uint8_t cd = orig_d ? (has_ac && ctx.arc_class_d[a] < 4u ? ctx.arc_class_d[a] : 3u) : CCH_ARC_CLASS_NONE;
-                        local.push_back(OrigWeatherArc{
-                            a,
-                            0u,
-                            orig_u ? base_met->mu[a] : W_INF,
-                            orig_d ? base_met->md[a] : W_INF,
-                            static_cast<float>(haversine(ctx.lat[u_old], ctx.lon[u_old], ctx.lat[v_old], ctx.lon[v_old])),
-                            cu,
-                            cd,
-                        });
-                    }
-                };
-                if (threads <= 1) build_part(0);
-                else {
-                    std::vector<std::thread> bpool;
-                    for (uint32_t t = 0; t < threads; ++t) bpool.emplace_back(build_part, t);
-                    for (auto& th : bpool) th.join();
-                }
-                size_t total_orig = 0;
-                for (const auto& p : parts) total_orig += p.size();
-                std::vector<OrigWeatherArc> rebuilt;
-                rebuilt.reserve(total_orig);
-                for (auto& p : parts) {
-                    rebuilt.insert(rebuilt.end(), p.begin(), p.end());
-                }
-                wc.orig_arcs = std::move(rebuilt);
-                wc.topology_id = ctx.topology_id;
-                wc.has_arc_classes = has_ac;
-            }
-        }
         std::lock_guard<std::mutex> lk(wc.mtx);
         if (!wc.orig_arcs.empty() && wc.topology_id == ctx.topology_id) {
             used_cached_orig = true;
@@ -1359,12 +1316,12 @@ bool customizeProfileMetric(const CCHEngineContext& ctx,
                         }
                     }
                     if (oa.base_mu < W_INF && time_metric.mu[a] < W_INF) {
-                        uint8_t rc = has_ac ? ctx.arc_class_u[a] : oa.class_u;
-                        out_cost_metric.mu[a] = evalWithEntry(r_up, oa.dist_m, time_metric.mu[a], oa.base_mu, rc);
+                        uint8_t rc = (has_ac && ctx.arc_class_u[a] < 4u) ? ctx.arc_class_u[a] : oa.class_u;
+                        target.mu[a] = evalWithEntry(r_up, static_cast<double>(oa.dist_m), time_metric.mu[a], oa.base_mu, rc);
                     }
                     if (oa.base_md < W_INF && time_metric.md[a] < W_INF) {
-                        uint8_t rc = has_ac ? ctx.arc_class_d[a] : oa.class_d;
-                        out_cost_metric.md[a] = evalWithEntry(r_down, oa.dist_m, time_metric.md[a], oa.base_md, rc);
+                        uint8_t rc = (has_ac && ctx.arc_class_d[a] < 4u) ? ctx.arc_class_d[a] : oa.class_d;
+                        target.md[a] = evalWithEntry(r_down, static_cast<double>(oa.dist_m), time_metric.md[a], oa.base_md, rc);
                     }
                 }
             };
@@ -1387,8 +1344,12 @@ bool customizeProfileMetric(const CCHEngineContext& ctx,
             if (beg >= end) return;
             size_t e_idx = lowerBoundEntry(beg);
             for (uint32_t a = beg; a < end; ++a) {
-                bool orig_u = (time_metric.mid_u[a] == CCH_NO_NODE && time_metric.mu[a] < W_INF);
-                bool orig_d = (time_metric.mid_d[a] == CCH_NO_NODE && time_metric.md[a] < W_INF);
+                bool orig_u = (base_met && base_met->mu.size() == m)
+                    ? (base_met->mid_u[a] == CCH_NO_NODE && base_met->mu[a] < W_INF && time_metric.mu[a] < W_INF)
+                    : (time_metric.mid_u[a] == CCH_NO_NODE && time_metric.mu[a] < W_INF);
+                bool orig_d = (base_met && base_met->md.size() == m)
+                    ? (base_met->mid_d[a] == CCH_NO_NODE && base_met->md[a] < W_INF && time_metric.md[a] < W_INF)
+                    : (time_metric.mid_d[a] == CCH_NO_NODE && time_metric.md[a] < W_INF);
                 if (!orig_u && !orig_d) continue;
                 const ArcRestrictionEntry* r_down = nullptr;
                 const ArcRestrictionEntry* r_up = nullptr;
@@ -1405,16 +1366,17 @@ bool customizeProfileMetric(const CCHEngineContext& ctx,
                 }
                 uint32_t u_old = topo.order[topo.up_tail[a]];
                 uint32_t v_old = topo.order[topo.up_head[a]];
-                double dist_m = haversine(ctx.lat[u_old], ctx.lon[u_old], ctx.lat[v_old], ctx.lon[v_old]);
+                double dist_m = static_cast<double>(static_cast<float>(
+                    haversine(ctx.lat[u_old], ctx.lon[u_old], ctx.lat[v_old], ctx.lon[v_old])));
                 if (orig_u) {
-                    uint8_t rc = has_ac ? ctx.arc_class_u[a] : 3u;
+                    uint8_t rc = (has_ac && ctx.arc_class_u[a] < 4u) ? ctx.arc_class_u[a] : 3u;
                     uint32_t b_ds = base_met ? base_met->mu[a] : time_metric.mu[a];
-                    out_cost_metric.mu[a] = evalWithEntry(r_up, dist_m, time_metric.mu[a], b_ds, rc);
+                    target.mu[a] = evalWithEntry(r_up, dist_m, time_metric.mu[a], b_ds, rc);
                 }
                 if (orig_d) {
-                    uint8_t rc = has_ac ? ctx.arc_class_d[a] : 3u;
+                    uint8_t rc = (has_ac && ctx.arc_class_d[a] < 4u) ? ctx.arc_class_d[a] : 3u;
                     uint32_t b_ds = base_met ? base_met->md[a] : time_metric.md[a];
-                    out_cost_metric.md[a] = evalWithEntry(r_down, dist_m, time_metric.md[a], b_ds, rc);
+                    target.md[a] = evalWithEntry(r_down, dist_m, time_metric.md[a], b_ds, rc);
                 }
             }
         };
@@ -1430,20 +1392,773 @@ bool customizeProfileMetric(const CCHEngineContext& ctx,
             for (auto& th : pool) th.join();
         }
     }
+}
 
-    ensureCCHLevelSchedule(topo);
-    customizeBasicParallel(topo, out_cost_metric, threads);
+static uint32_t evalOriginalProfileArcCost(
+    const CCHEngineContext& ctx,
+    const CCHTopology& topo,
+    const CCHMetric& time_metric,
+    const CCHMetric* base_met,
+    const RoutingVehicleProfile& profile,
+    uint32_t arc,
+    bool is_up)
+{
+    if (arc >= topo.num_arcs) return W_INF;
+    const uint32_t m = topo.num_arcs;
+    bool is_orig = false;
+    uint32_t b_ds = W_INF;
+    if (base_met && base_met->mu.size() == m && base_met->md.size() == m) {
+        is_orig = is_up
+            ? (base_met->mid_u[arc] == CCH_NO_NODE && base_met->mu[arc] < W_INF)
+            : (base_met->mid_d[arc] == CCH_NO_NODE && base_met->md[arc] < W_INF);
+        b_ds = is_up ? base_met->mu[arc] : base_met->md[arc];
+    } else {
+        is_orig = is_up
+            ? (time_metric.mid_u[arc] == CCH_NO_NODE && time_metric.mu[arc] < W_INF)
+            : (time_metric.mid_d[arc] == CCH_NO_NODE && time_metric.md[arc] < W_INF);
+        b_ds = is_up ? time_metric.mu[arc] : time_metric.md[arc];
+    }
+    if (!is_orig) return W_INF;
+    uint32_t t_ds = is_up ? time_metric.mu[arc] : time_metric.md[arc];
+    if (t_ds >= W_INF) return W_INF;
 
-    if (is_staging_buf) {
-        WeatherCacheState& wc = *ctx.weather_cache;
-        wc.cached_profile_hash = cache_key;
-        wc.cached_profile_weather_ver = time_metric.version;
-        if (m >= 100000u) {
-            saveProfileMetricDisk(wc, cache_key, m, out_cost_metric);
+    const ArcRestrictionEntry* r = ctx.has_arc_restrictions
+        ? ctx.arc_restrictions.find(arc, is_up)
+        : nullptr;
+    if (!checkRestrictionEntryAllowed(r, profile)) return W_INF;
+
+    uint32_t u_old = topo.order[topo.up_tail[arc]];
+    uint32_t v_old = topo.order[topo.up_head[arc]];
+    double dist_m = static_cast<double>(static_cast<float>(
+        haversine(ctx.lat[u_old], ctx.lon[u_old], ctx.lat[v_old], ctx.lon[v_old])));
+
+    const bool has_ac = (ctx.has_arc_classes && ctx.arc_class_u.size() == m && ctx.arc_class_d.size() == m);
+    uint8_t rc = 3u;
+    if (has_ac) {
+        uint8_t c = is_up ? ctx.arc_class_u[arc] : ctx.arc_class_d[arc];
+        if (c < 4u) rc = c;
+    }
+
+    const double time_mdollars_per_ds = 0.1 * (profile.cost_per_hour_usd / 3600.0) * 1000.0;
+    double gamma = computeRoadFuelGamma(rc, t_ds, b_ds);
+    double fuel_md = dist_m * (profile.empty_fuel_l_per_km * profile.fuel_price_per_l_usd * gamma + profile.wear_cost_per_km_usd);
+    double time_md = static_cast<double>(t_ds) * time_mdollars_per_ds;
+    uint32_t toll_c = computeEntryTollCents(r, profile);
+    double toll_md = static_cast<double>(toll_c) * 10.0;
+    double dest_md = ((r && (r->flags & ARC_RESTR_HGV_DEST)) && profile.is_hgv)
+                     ? (profile.dest_only_penalty_usd * 1000.0) : 0.0;
+    double tot = std::round(time_md + fuel_md + toll_md + dest_md);
+    if (tot < 1.0) tot = 1.0;
+    if (tot >= static_cast<double>(W_INF)) tot = static_cast<double>(W_INF - 1);
+    return static_cast<uint32_t>(tot);
+}
+
+bool findCompactWitness(
+    const CCHEngineContext& ctx,
+    const CCHTopology& topo,
+    const CCHCompactProfileMetric& cost_metric,
+    const CCHMetric& time_metric,
+    const CCHMetric* base_met,
+    const RoutingVehicleProfile& profile,
+    uint32_t arc,
+    bool is_up,
+    uint32_t& out_arc1,
+    bool& out_up1,
+    uint32_t& out_arc2,
+    bool& out_up2)
+{
+    if (arc >= topo.num_arcs) return false;
+    uint32_t w = is_up ? cost_metric.mu[arc] : cost_metric.md[arc];
+    if (w >= W_INF) return false;
+
+    // 1. Kiểm tra cạnh đường gốc trước: nếu chi phí gốc đúng bằng w thì cung này không qua đỉnh trung gian
+    uint32_t orig_w = evalOriginalProfileArcCost(ctx, topo, time_metric, base_met, profile, arc, is_up);
+    if (orig_w == w) {
+        return false;
+    }
+
+    // 2. Quét tam giác dưới theo đúng thứ tự của customizeSingleCompactArc -> khớp bit-exact với mid_u/mid_d
+    uint32_t x = topo.up_tail[arc];
+    uint32_t y = topo.up_head[arc];
+
+    auto matchTriangle = [&](uint32_t arc_zx, uint32_t arc_zy) -> bool {
+        if (is_up) {
+            if (sat_add(cost_metric.md[arc_zx], cost_metric.mu[arc_zy]) == w) {
+                out_arc1 = arc_zx;
+                out_up1 = false; // x -> z (z < x)
+                out_arc2 = arc_zy;
+                out_up2 = true;  // z -> y (z < y)
+                return true;
+            }
+        } else {
+            if (sat_add(cost_metric.md[arc_zy], cost_metric.mu[arc_zx]) == w) {
+                out_arc1 = arc_zy;
+                out_up1 = false; // y -> z (z < y)
+                out_arc2 = arc_zx;
+                out_up2 = true;  // z -> x (z < x)
+                return true;
+            }
+        }
+        return false;
+    };
+
+    if (topo.level[x] < topo.level_threshold && arc + 1 < topo.pre_tri_offsets.size()) {
+        uint32_t ts = topo.pre_tri_offsets[arc];
+        uint32_t te = topo.pre_tri_offsets[arc + 1];
+        for (uint32_t t = ts; t < te; ++t) {
+            const auto& tri = topo.pre_triangles[t];
+            if (matchTriangle(tri.arc_zx, tri.arc_zy)) return true;
+        }
+    } else {
+        // Quét ngược từ rank cao xuống rank thấp: ở tầng separator đỉnh (>= level_threshold),
+        // đỉnh trung gian z của các cung tắt đường trục hầu hết nằm ở nhóm rank cao cuối mảng down_entries,
+        // giúp tìm thấy witness chỉ sau vài phép so sánh thay vì duyệt hàng nghìn đỉnh bậc thấp.
+        uint32_t bx = topo.down_offsets[x], ix = topo.down_offsets[x + 1];
+        uint32_t by = topo.down_offsets[y], iy = topo.down_offsets[y + 1];
+        while (ix > bx && iy > by) {
+            uint32_t zx = topo.down_entries[ix - 1].tail;
+            uint32_t zy = topo.down_entries[iy - 1].tail;
+            if (zx == zy) {
+                if (matchTriangle(topo.down_entries[ix - 1].arc_id, topo.down_entries[iy - 1].arc_id)) {
+                    return true;
+                }
+                --ix;
+                --iy;
+            } else if (zx > zy) {
+                --ix;
+            } else {
+                --iy;
+            }
         }
     }
+    return false;
+}
+
+bool customizeProfileMetric(const CCHEngineContext& ctx,
+                            const RoutingVehicleProfile& profile,
+                            const CCHMetric& time_metric,
+                            CCHMetric& out_cost_metric,
+                            uint32_t num_threads)
+{
+    if (!ctx.topo || time_metric.num_arcs != ctx.topo->num_arcs) return false;
+    const CCHTopology& topo = *ctx.topo;
+    const uint32_t m = topo.num_arcs;
+    const CCHMetric* base_met = (ctx.base_snapshot && ctx.base_snapshot->metric) ? ctx.base_snapshot->metric.get() : nullptr;
+
+    if (out_cost_metric.mu.size() != m) {
+        out_cost_metric.num_arcs = m;
+        out_cost_metric.mu.resize(m);
+        out_cost_metric.md.resize(m);
+        out_cost_metric.mid_u.resize(m);
+        out_cost_metric.mid_d.resize(m);
+        out_cost_metric.keep_u.clear();
+        out_cost_metric.keep_d.clear();
+    }
+    out_cost_metric.pruned = false;
+    out_cost_metric.version = time_metric.version;
+
+    uint32_t hw = std::max(1u, std::thread::hardware_concurrency());
+    uint32_t threads = (num_threads == 0) ? hw : std::max(num_threads, std::min(16u, hw));
+    threads = std::min<uint32_t>(threads, std::max<uint32_t>(1u, m / 4096u + 1u));
+
+    auto reset_worker = [&](uint32_t t_idx) {
+        uint32_t chunk_m = (m + threads - 1) / threads;
+        uint32_t mb = t_idx * chunk_m;
+        if (mb < m) {
+            uint32_t me = std::min<uint32_t>(m, mb + chunk_m);
+            std::fill(out_cost_metric.mu.begin() + mb, out_cost_metric.mu.begin() + me, W_INF);
+            std::fill(out_cost_metric.md.begin() + mb, out_cost_metric.md.begin() + me, W_INF);
+            std::fill(out_cost_metric.mid_u.begin() + mb, out_cost_metric.mid_u.begin() + me, CCH_NO_NODE);
+            std::fill(out_cost_metric.mid_d.begin() + mb, out_cost_metric.mid_d.begin() + me, CCH_NO_NODE);
+        }
+    };
+    if (threads <= 1) reset_worker(0);
+    else {
+        std::vector<std::thread> pool;
+        pool.reserve(threads);
+        for (uint32_t t = 0; t < threads; ++t) pool.emplace_back(reset_worker, t);
+        for (auto& th : pool) th.join();
+    }
+
+    populateProfileOriginalArcs(ctx, topo, profile, time_metric, base_met, out_cost_metric, threads);
+    ensureCCHLevelSchedule(topo);
+    customizeBasicParallel(topo, out_cost_metric, threads);
     return true;
 }
+
+static bool customizeCompactProfileMetric(const CCHEngineContext& ctx,
+                                          const RoutingVehicleProfile& profile,
+                                          const CCHMetric& time_metric,
+                                          CCHCompactProfileMetric& out_compact,
+                                          uint32_t num_threads)
+{
+    if (!ctx.topo || time_metric.num_arcs != ctx.topo->num_arcs) return false;
+    const CCHTopology& topo = *ctx.topo;
+    const uint32_t m = topo.num_arcs;
+    const CCHMetric* base_met = (ctx.base_snapshot && ctx.base_snapshot->metric) ? ctx.base_snapshot->metric.get() : nullptr;
+
+    if (out_compact.mu.size() != m) {
+        out_compact.num_arcs = m;
+        out_compact.mu.resize(m);
+        out_compact.md.resize(m);
+    }
+    out_compact.version = time_metric.version;
+    {
+        std::unique_lock<std::shared_mutex> aux_lk(out_compact.aux_mtx);
+        out_compact.aux_cache.clear();
+    }
+
+    uint32_t hw = std::max(1u, std::thread::hardware_concurrency());
+    uint32_t threads = (num_threads == 0) ? hw : std::max(num_threads, std::min(16u, hw));
+    threads = std::min<uint32_t>(threads, std::max<uint32_t>(1u, m / 4096u + 1u));
+
+    auto reset_worker = [&](uint32_t t_idx) {
+        uint32_t chunk_m = (m + threads - 1) / threads;
+        uint32_t mb = t_idx * chunk_m;
+        if (mb < m) {
+            uint32_t me = std::min<uint32_t>(m, mb + chunk_m);
+            std::fill(out_compact.mu.begin() + mb, out_compact.mu.begin() + me, W_INF);
+            std::fill(out_compact.md.begin() + mb, out_compact.md.begin() + me, W_INF);
+        }
+    };
+    if (threads <= 1) reset_worker(0);
+    else {
+        std::vector<std::thread> pool;
+        pool.reserve(threads);
+        for (uint32_t t = 0; t < threads; ++t) pool.emplace_back(reset_worker, t);
+        for (auto& th : pool) th.join();
+    }
+
+    populateProfileOriginalArcs(ctx, topo, profile, time_metric, base_met, out_compact, threads);
+    ensureCCHLevelSchedule(topo);
+    customizeCompactBasicParallel(topo, out_compact, threads);
+    return true;
+}
+
+static std::shared_ptr<const CCHCompactProfileMetric> acquireCompactProfileMetricInternal(
+    const CCHEngineContext& ctx,
+    const RoutingVehicleProfile& profile,
+    const CCHMetric& time_metric,
+    uint32_t num_threads,
+    bool* out_cache_hit,
+    bool is_warm_refresh)
+{
+    if (out_cache_hit) *out_cache_hit = false;
+    if (!ctx.topo || time_metric.num_arcs != ctx.topo->num_arcs) return nullptr;
+    if (!ctx.weather_cache) {
+        ctx.weather_cache = std::make_shared<WeatherCacheState>();
+    }
+    WeatherCacheState& wc = *ctx.weather_cache;
+
+    const uint64_t base_key = computeProfileBaseKey(ctx, profile);
+    const uint64_t full_key = computeProfileCacheKey(ctx, profile, time_metric);
+    uint64_t my_score = 0;
+
+    {
+        std::unique_lock<std::mutex> lk(wc.profile_mtx);
+        while (true) {
+            // Dọn các bản hết hạn do đổi phiên bản thời tiết
+            wc.ram_profiles.erase(
+                std::remove_if(wc.ram_profiles.begin(), wc.ram_profiles.end(),
+                               [&](const CachedCompactProfileEntry& e) {
+                                   return e.weather_version != time_metric.version;
+                               }),
+                wc.ram_profiles.end());
+
+            // Kiểm tra RAM HIT (O(K), K <= 3..6)
+            for (const auto& e : wc.ram_profiles) {
+                if (e.full_key == full_key && e.metric) {
+                    if (!is_warm_refresh) {
+                        auto& fm = wc.freq_table[base_key];
+                        fm.base_key = base_key;
+                        fm.profile = profile;
+                        fm.hit_count += 1;
+                        fm.active_units = std::max(1u, profile.active_units_hint);
+                        fm.last_access_seq = ++wc.access_seq;
+                        if ((wc.access_seq & 63ULL) == 0ULL) {
+                            for (auto& kv : wc.freq_table) kv.second.hit_count >>= 1;
+                        }
+                        wc.stat_hits += 1;
+                    }
+                    if (out_cache_hit) *out_cache_hit = true;
+                    return e.metric;
+                }
+            }
+
+            // Nếu một luồng khác đang customize đúng hồ sơ full_key này -> chờ dùng chung kết quả
+            if (wc.building_keys.count(full_key) > 0) {
+                wc.build_cv.wait(lk);
+                continue;
+            }
+
+            // Ghi nhận lượt gọi vào bảng tần suất Aging-LFU
+            auto& fm = wc.freq_table[base_key];
+            fm.base_key = base_key;
+            fm.profile = profile;
+            fm.active_units = std::max(1u, profile.active_units_hint);
+            if (!is_warm_refresh) {
+                fm.hit_count += 1;
+                fm.last_access_seq = ++wc.access_seq;
+                if ((wc.access_seq & 63ULL) == 0ULL) {
+                    for (auto& kv : wc.freq_table) kv.second.hit_count >>= 1;
+                }
+                wc.stat_misses += 1;
+            } else {
+                wc.stat_warm_refreshes += 1;
+            }
+            my_score = fm.score();
+            wc.building_keys.insert(full_key);
+            break;
+        }
+    }
+
+    // Bảo vệ hoàn trả trạng thái building_keys kể cả khi có ngoại lệ
+    struct BuildKeyGuard {
+        WeatherCacheState& wc;
+        uint64_t key;
+        ~BuildKeyGuard() {
+            std::lock_guard<std::mutex> lk(wc.profile_mtx);
+            wc.building_keys.erase(key);
+            wc.build_cv.notify_all();
+        }
+    } guard{wc, full_key};
+
+    // Tuần tự hóa việc cấp phát & customize 406.5 MiB để không bao giờ vọt đỉnh RAM đa luồng;
+    // các luồng RAM HIT ở trên hoàn toàn KHÔNG đi qua customize_mtx này.
+    std::lock_guard<std::mutex> cust_lk(wc.customize_mtx);
+
+    // Nếu bể RAM đã đầy và điểm LFU của hồ sơ này đủ thăng hạng (>= nạn nhân điểm thấp nhất),
+    // giải phóng nạn nhân TRƯỚC khi cấp phát 406.5 MiB mới để giữ trần RAM phẳng.
+    bool pre_evicted = false;
+    {
+        std::lock_guard<std::mutex> lk(wc.profile_mtx);
+        if (wc.max_ram_profiles > 0 && wc.ram_profiles.size() >= wc.max_ram_profiles) {
+            size_t victim_idx = 0;
+            uint64_t victim_score = UINT64_MAX;
+            uint64_t victim_seq = UINT64_MAX;
+            for (size_t i = 0; i < wc.ram_profiles.size(); ++i) {
+                uint64_t sc = 0, sq = 0;
+                auto fit = wc.freq_table.find(wc.ram_profiles[i].base_key);
+                if (fit != wc.freq_table.end()) {
+                    sc = fit->second.score();
+                    sq = fit->second.last_access_seq;
+                }
+                if (sc < victim_score || (sc == victim_score && sq < victim_seq)) {
+                    victim_score = sc;
+                    victim_seq = sq;
+                    victim_idx = i;
+                }
+            }
+            // Chỉ thăng hạng vào bể RAM chính khi điểm vượt trội (hoặc bằng điểm ở ca nhỏ / warm-refresh).
+            // Ngược lại (xe đặc thù điểm thấp hơn cả 3 xe chủ lực đang ghim) -> chạy trên ô nháp tạm, không đá xe chủ lực!
+            if (my_score > victim_score || (is_warm_refresh && my_score == victim_score)) {
+                wc.ram_profiles.erase(wc.ram_profiles.begin() + static_cast<std::ptrdiff_t>(victim_idx));
+                wc.stat_evictions += 1;
+                pre_evicted = true;
+            }
+        }
+    }
+    if (pre_evicted) trimProcessHeap();
+
+    auto built = std::make_shared<CCHCompactProfileMetric>();
+    built->cache_key = full_key;
+    built->base_key = base_key;
+    if (!customizeCompactProfileMetric(ctx, profile, time_metric, *built, num_threads)) {
+        return nullptr;
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(wc.profile_mtx);
+        if (wc.max_ram_profiles > 0 && wc.ram_profiles.size() < wc.max_ram_profiles) {
+            wc.ram_profiles.push_back(CachedCompactProfileEntry{
+                full_key, base_key, time_metric.version, built
+            });
+        } else if (wc.max_ram_profiles > 0) {
+            // Re-check sau khi customize xong phòng trường hợp slot vừa trống hoặc điểm vượt lên
+            size_t victim_idx = 0;
+            uint64_t victim_score = UINT64_MAX;
+            uint64_t victim_seq = UINT64_MAX;
+            for (size_t i = 0; i < wc.ram_profiles.size(); ++i) {
+                uint64_t sc = 0, sq = 0;
+                auto fit = wc.freq_table.find(wc.ram_profiles[i].base_key);
+                if (fit != wc.freq_table.end()) {
+                    sc = fit->second.score();
+                    sq = fit->second.last_access_seq;
+                }
+                if (sc < victim_score || (sc == victim_score && sq < victim_seq)) {
+                    victim_score = sc;
+                    victim_seq = sq;
+                    victim_idx = i;
+                }
+            }
+            if (my_score > victim_score) {
+                wc.ram_profiles[victim_idx] = CachedCompactProfileEntry{
+                    full_key, base_key, time_metric.version, built
+                };
+                wc.stat_evictions += 1;
+            } else {
+                // Chạy trên Transient Scratch Slot: trả về cho caller trích ma trận rồi tự thu hồi 406.5 MiB!
+                wc.stat_scratch_runs += 1;
+            }
+        } else {
+            wc.stat_scratch_runs += 1;
+        }
+    }
+    return built;
+}
+
+std::shared_ptr<const CCHCompactProfileMetric> acquireCompactProfileMetric(
+    const CCHEngineContext& ctx,
+    const RoutingVehicleProfile& profile,
+    const CCHMetric& time_metric,
+    uint32_t num_threads,
+    bool* out_cache_hit)
+{
+    return acquireCompactProfileMetricInternal(ctx, profile, time_metric, num_threads, out_cache_hit, false);
+}
+
+bool isProfileCached(const CCHEngineContext& ctx,
+                     const RoutingVehicleProfile& profile,
+                     bool use_base_metric)
+{
+    if (!ctx.topo || !ctx.weather_cache) return false;
+    auto snap = (use_base_metric && ctx.base_snapshot) ? ctx.base_snapshot : ctx.store.acquire();
+    if (!snap || !snap->metric) return false;
+    const uint64_t full_key = computeProfileCacheKey(ctx, profile, *snap->metric);
+    WeatherCacheState& wc = *ctx.weather_cache;
+    std::lock_guard<std::mutex> lk(wc.profile_mtx);
+    for (const auto& e : wc.ram_profiles) {
+        if (e.full_key == full_key && e.weather_version == snap->metric->version && e.metric) {
+            return true;
+        }
+    }
+    return false;
+}
+
+ProfileCacheStats getProfileCacheStats(const CCHEngineContext& ctx) {
+    ProfileCacheStats st;
+    if (!ctx.weather_cache) return st;
+    WeatherCacheState& wc = *ctx.weather_cache;
+    std::lock_guard<std::mutex> lk(wc.profile_mtx);
+    st.max_ram_slots = wc.max_ram_profiles;
+    st.resident_profiles = wc.ram_profiles.size();
+    st.hits = wc.stat_hits;
+    st.misses = wc.stat_misses;
+    st.scratch_runs = wc.stat_scratch_runs;
+    st.evictions = wc.stat_evictions;
+    st.warm_refreshes = wc.stat_warm_refreshes;
+    return st;
+}
+
+void clearProfileRamCache(const CCHEngineContext& ctx, bool reset_frequencies) {
+    if (!ctx.weather_cache) return;
+    WeatherCacheState& wc = *ctx.weather_cache;
+    {
+        std::lock_guard<std::mutex> lk(wc.profile_mtx);
+        wc.ram_profiles.clear();
+        if (reset_frequencies) {
+            wc.freq_table.clear();
+            wc.access_seq = 0;
+            wc.stat_hits = 0;
+            wc.stat_misses = 0;
+            wc.stat_scratch_runs = 0;
+            wc.stat_evictions = 0;
+            wc.stat_warm_refreshes = 0;
+        }
+    }
+    trimProcessHeap();
+}
+
+void setMaxProfileRamSlots(const CCHEngineContext& ctx, size_t max_slots) {
+    if (!ctx.weather_cache) {
+        ctx.weather_cache = std::make_shared<WeatherCacheState>();
+    }
+    WeatherCacheState& wc = *ctx.weather_cache;
+    {
+        std::lock_guard<std::mutex> lk(wc.profile_mtx);
+        wc.max_ram_profiles = max_slots;
+        while (wc.ram_profiles.size() > max_slots) {
+            size_t victim_idx = 0;
+            uint64_t victim_score = UINT64_MAX;
+            for (size_t i = 0; i < wc.ram_profiles.size(); ++i) {
+                uint64_t sc = 0;
+                auto fit = wc.freq_table.find(wc.ram_profiles[i].base_key);
+                if (fit != wc.freq_table.end()) sc = fit->second.score();
+                if (sc < victim_score) {
+                    victim_score = sc;
+                    victim_idx = i;
+                }
+            }
+            wc.ram_profiles.erase(wc.ram_profiles.begin() + static_cast<std::ptrdiff_t>(victim_idx));
+            wc.stat_evictions += 1;
+        }
+    }
+    trimProcessHeap();
+}
+
+namespace {
+
+// Bảng băm phẳng O(1) (~256 KB thay vì 208 MiB) phục vụ truy vấn điểm-tới-điểm trên CCHCompactProfileMetric
+struct CompactETreeMap {
+    struct Slot {
+        uint32_t key = 0;
+        uint32_t dist = W_INF;
+        uint32_t pred = CCH_NO_NODE;
+        uint32_t gen = 0;
+    };
+    std::vector<Slot> table;
+    uint32_t mask = 0;
+    uint32_t cur_gen = 1;
+    uint32_t used = 0;
+
+    void initCap(size_t cap_pow2) {
+        table.assign(cap_pow2, Slot{});
+        mask = static_cast<uint32_t>(cap_pow2 - 1);
+        cur_gen = 1;
+        used = 0;
+    }
+
+    void reset() {
+        if (table.empty()) {
+            initCap(16384);
+            return;
+        }
+        ++cur_gen;
+        if (cur_gen == 0) {
+            for (auto& s : table) s.gen = 0;
+            cur_gen = 1;
+        }
+        used = 0;
+    }
+
+    void rehash() {
+        std::vector<Slot> old = std::move(table);
+        uint32_t old_gen = cur_gen;
+        initCap(old.size() * 2);
+        for (const auto& s : old) {
+            if (s.gen == old_gen) {
+                set(s.key, s.dist, s.pred);
+            }
+        }
+    }
+
+    inline uint32_t getDist(uint32_t k) const {
+        uint32_t idx = (k * 2654435761u) & mask;
+        while (table[idx].gen == cur_gen) {
+            if (table[idx].key == k) return table[idx].dist;
+            idx = (idx + 1) & mask;
+        }
+        return W_INF;
+    }
+
+    inline uint32_t getPred(uint32_t k) const {
+        uint32_t idx = (k * 2654435761u) & mask;
+        while (table[idx].gen == cur_gen) {
+            if (table[idx].key == k) return table[idx].pred;
+            idx = (idx + 1) & mask;
+        }
+        return CCH_NO_NODE;
+    }
+
+    inline void set(uint32_t k, uint32_t d, uint32_t p) {
+        if ((used + 1) * 2 > table.size()) rehash();
+        uint32_t idx = (k * 2654435761u) & mask;
+        while (table[idx].gen == cur_gen) {
+            if (table[idx].key == k) {
+                table[idx].dist = d;
+                table[idx].pred = p;
+                return;
+            }
+            idx = (idx + 1) & mask;
+        }
+        table[idx] = Slot{k, d, p, cur_gen};
+        ++used;
+    }
+};
+
+static void unpackCompactCCHSegment(
+    const CCHEngineContext& ctx,
+    const CCHTopology& topo,
+    const CCHCompactProfileMetric& cm,
+    const CCHMetric& time_metric,
+    const CCHMetric* base_met,
+    const RoutingVehicleProfile& profile,
+    uint32_t u_rank,
+    uint32_t v_rank,
+    std::vector<uint32_t>& out_rank_path)
+{
+    if (u_rank == v_rank) return;
+    bool init_up = (u_rank < v_rank);
+    uint32_t init_arc = init_up ? topo.findArc(u_rank, v_rank) : topo.findArc(v_rank, u_rank);
+    if (init_arc == CCH_NO_ARC) {
+        if (out_rank_path.empty() || out_rank_path.back() != v_rank) out_rank_path.push_back(v_rank);
+        return;
+    }
+
+    std::vector<std::pair<uint32_t, bool>> stk;
+    stk.reserve(64);
+    stk.emplace_back(init_arc, init_up);
+
+    while (!stk.empty()) {
+        auto [a, up] = stk.back();
+        stk.pop_back();
+
+        uint32_t arc1 = CCH_NO_ARC, arc2 = CCH_NO_ARC;
+        bool up1 = false, up2 = false;
+        if (!findCompactWitness(ctx, topo, cm, time_metric, base_met, profile, a, up, arc1, up1, arc2, up2)) {
+            uint32_t to_r = up ? topo.up_head[a] : topo.up_tail[a];
+            if (out_rank_path.empty() || out_rank_path.back() != to_r) {
+                out_rank_path.push_back(to_r);
+            }
+        } else {
+            stk.emplace_back(arc2, up2);
+            stk.emplace_back(arc1, up1);
+        }
+    }
+}
+
+static BackendRouteResult routeNodesCompact(
+    const CCHEngineContext& ctx,
+    const CCHTopology& topo,
+    const CCHCompactProfileMetric& cm,
+    const CCHMetric& time_metric,
+    const CCHMetric* base_met,
+    const RoutingVehicleProfile& profile,
+    uint32_t source,
+    uint32_t target)
+{
+    BackendRouteResult res;
+    res.metric_version = cm.version;
+    if (source >= topo.num_nodes || target >= topo.num_nodes) return res;
+    if (source == target) {
+        res.valid = true;
+        res.dist_ds = 0;
+        res.path_nodes = {source};
+        return res;
+    }
+
+    uint32_t rs = topo.rank[source];
+    uint32_t rt = topo.rank[target];
+    uint32_t u = rs, v = rt;
+    while (u != v) {
+        if (u < v) {
+            u = topo.parent[u];
+            if (u == CCH_NO_NODE) return res;
+        } else {
+            v = topo.parent[v];
+            if (v == CCH_NO_NODE) return res;
+        }
+    }
+    uint32_t lca = u;
+
+    static thread_local CompactETreeMap tl_fwd, tl_bwd;
+    tl_fwd.reset();
+    tl_bwd.reset();
+
+    tl_fwd.set(rs, 0u, CCH_NO_NODE);
+    for (uint32_t cur = rs; cur != lca; cur = topo.parent[cur]) {
+        uint32_t d = tl_fwd.getDist(cur);
+        if (d >= W_INF) continue;
+        uint32_t as = topo.up_offsets[cur], ae = topo.up_offsets[cur + 1];
+        for (uint32_t a = as; a < ae; ++a) {
+            uint32_t w = cm.mu[a];
+            if (w >= W_INF) continue;
+            uint32_t nd = sat_add(d, w);
+            uint32_t head = topo.up_head[a];
+            if (nd < tl_fwd.getDist(head)) {
+                tl_fwd.set(head, nd, cur);
+            }
+        }
+    }
+
+    tl_bwd.set(rt, 0u, CCH_NO_NODE);
+    for (uint32_t cur = rt; cur != lca; cur = topo.parent[cur]) {
+        uint32_t d = tl_bwd.getDist(cur);
+        if (d >= W_INF) continue;
+        uint32_t as = topo.up_offsets[cur], ae = topo.up_offsets[cur + 1];
+        for (uint32_t a = as; a < ae; ++a) {
+            uint32_t w = cm.md[a];
+            if (w >= W_INF) continue;
+            uint32_t nd = sat_add(d, w);
+            uint32_t head = topo.up_head[a];
+            if (nd < tl_bwd.getDist(head)) {
+                tl_bwd.set(head, nd, cur);
+            }
+        }
+    }
+
+    uint32_t best_dist = W_INF;
+    uint32_t meeting = CCH_NO_NODE;
+    for (uint32_t cur = lca; cur != CCH_NO_NODE; cur = topo.parent[cur]) {
+        uint32_t df = tl_fwd.getDist(cur);
+        uint32_t db = tl_bwd.getDist(cur);
+        if (df < W_INF && db < W_INF) {
+            uint32_t total = sat_add(df, db);
+            if (total < best_dist) {
+                best_dist = total;
+                meeting = cur;
+            }
+        }
+        uint32_t as = topo.up_offsets[cur], ae = topo.up_offsets[cur + 1];
+        if (df < best_dist) {
+            for (uint32_t a = as; a < ae; ++a) {
+                uint32_t w = cm.mu[a];
+                if (w >= W_INF) continue;
+                uint32_t nd = sat_add(df, w);
+                uint32_t head = topo.up_head[a];
+                if (nd < tl_fwd.getDist(head)) {
+                    tl_fwd.set(head, nd, cur);
+                }
+            }
+        }
+        if (db < best_dist) {
+            for (uint32_t a = as; a < ae; ++a) {
+                uint32_t w = cm.md[a];
+                if (w >= W_INF) continue;
+                uint32_t nd = sat_add(db, w);
+                uint32_t head = topo.up_head[a];
+                if (nd < tl_bwd.getDist(head)) {
+                    tl_bwd.set(head, nd, cur);
+                }
+            }
+        }
+    }
+
+    if (best_dist < W_INF && meeting != CCH_NO_NODE) {
+        res.valid = true;
+        res.dist_ds = best_dist;
+
+        std::vector<uint32_t> up_chain;
+        for (uint32_t cur = meeting; cur != CCH_NO_NODE; cur = tl_fwd.getPred(cur)) {
+            up_chain.push_back(cur);
+            if (cur == rs) break;
+        }
+        std::reverse(up_chain.begin(), up_chain.end());
+
+        std::vector<uint32_t> down_chain;
+        for (uint32_t cur = meeting; cur != CCH_NO_NODE; cur = tl_bwd.getPred(cur)) {
+            down_chain.push_back(cur);
+            if (cur == rt) break;
+        }
+
+        std::vector<uint32_t> rank_path;
+        rank_path.push_back(rs);
+        for (size_t i = 0; i + 1 < up_chain.size(); ++i) {
+            unpackCompactCCHSegment(ctx, topo, cm, time_metric, base_met, profile, up_chain[i], up_chain[i + 1], rank_path);
+        }
+        for (size_t i = 0; i + 1 < down_chain.size(); ++i) {
+            unpackCompactCCHSegment(ctx, topo, cm, time_metric, base_met, profile, down_chain[i], down_chain[i + 1], rank_path);
+        }
+
+        res.path_nodes.reserve(rank_path.size());
+        for (uint32_t rk : rank_path) {
+            res.path_nodes.push_back(topo.order[rk]);
+        }
+    }
+    return res;
+}
+
+} // namespace
 
 CCHRouteResult findShortestPathCCHProfile(const CCHEngineContext& ctx,
                                           const SnapResult& snap_from,
@@ -1461,10 +2176,8 @@ CCHRouteResult findShortestPathCCHProfile(const CCHEngineContext& ctx,
     const CCHMetric& time_metric = *snap->metric;
     const CCHMetric* base_met = (ctx.base_snapshot && ctx.base_snapshot->metric) ? ctx.base_snapshot->metric.get() : nullptr;
 
-    auto staging = acquireProfileStagingBuffer(ctx);
-    std::lock_guard<std::mutex> prof_lk(*staging.first);
-    auto cost_metric = staging.second;
-    if (!customizeProfileMetric(ctx, profile, time_metric, *cost_metric, 0)) {
+    auto cost_metric = acquireCompactProfileMetric(ctx, profile, time_metric, 0, nullptr);
+    if (!cost_metric) {
         return result;
     }
 
@@ -1472,10 +2185,10 @@ CCHRouteResult findShortestPathCCHProfile(const CCHEngineContext& ctx,
     uint32_t u_t = snap_to.edge_u,   v_t = snap_to.edge_v;
     double t_s = snap_from.t, t_t = snap_to.t;
 
-    uint32_t cw_s_fwd = lookupEdgeWeightDS(topo, *cost_metric, u_s, v_s);
-    uint32_t cw_s_rev = lookupEdgeWeightDS(topo, *cost_metric, v_s, u_s);
-    uint32_t cw_t_fwd = lookupEdgeWeightDS(topo, *cost_metric, u_t, v_t);
-    uint32_t cw_t_rev = lookupEdgeWeightDS(topo, *cost_metric, v_t, u_t);
+    uint32_t cw_s_fwd = lookupCompactEdgeWeightDS(topo, *cost_metric, u_s, v_s);
+    uint32_t cw_s_rev = lookupCompactEdgeWeightDS(topo, *cost_metric, v_s, u_s);
+    uint32_t cw_t_fwd = lookupCompactEdgeWeightDS(topo, *cost_metric, u_t, v_t);
+    uint32_t cw_t_rev = lookupCompactEdgeWeightDS(topo, *cost_metric, v_t, u_t);
 
     if (u_s == u_t && v_s == v_t) {
         if (t_s <= t_t && cw_s_fwd < W_INF) {
@@ -1509,22 +2222,41 @@ CCHRouteResult findShortestPathCCHProfile(const CCHEngineContext& ctx,
     uint32_t tw_t_fwd = lookupEdgeWeightDS(topo, time_metric, u_t, v_t);
     uint32_t tw_t_rev = lookupEdgeWeightDS(topo, time_metric, v_t, u_t);
 
-    if (cw_s_rev < W_INF) sources.push_back({u_s, static_cast<uint32_t>(std::round(t_s * cw_s_rev)), static_cast<uint32_t>(std::round(t_s * tw_s_rev))});
-    if (cw_s_fwd < W_INF) sources.push_back({v_s, static_cast<uint32_t>(std::round((1.0 - t_s) * cw_s_fwd)), static_cast<uint32_t>(std::round((1.0 - t_s) * tw_s_fwd))});
+    if (t_s <= 1e-6) {
+        sources.push_back({u_s, 0u, 0u});
+    } else if (t_s >= 1.0 - 1e-6) {
+        sources.push_back({v_s, 0u, 0u});
+    } else {
+        if (cw_s_rev < W_INF) {
+            sources.push_back({u_s, static_cast<uint32_t>(std::round(t_s * cw_s_rev)), static_cast<uint32_t>(std::round(t_s * tw_s_rev))});
+        }
+        if (cw_s_fwd < W_INF) {
+            sources.push_back({v_s, static_cast<uint32_t>(std::round((1.0 - t_s) * cw_s_fwd)), static_cast<uint32_t>(std::round((1.0 - t_s) * tw_s_fwd))});
+        }
+    }
     if (sources.empty()) sources.push_back({(t_s < 0.5 ? u_s : v_s), 0u, 0u});
 
-    if (cw_t_fwd < W_INF) targets.push_back({u_t, static_cast<uint32_t>(std::round(t_t * cw_t_fwd)), static_cast<uint32_t>(std::round(t_t * tw_t_fwd))});
-    if (cw_t_rev < W_INF) targets.push_back({v_t, static_cast<uint32_t>(std::round((1.0 - t_t) * cw_t_rev)), static_cast<uint32_t>(std::round((1.0 - t_t) * tw_t_rev))});
+    if (t_t <= 1e-6) {
+        targets.push_back({u_t, 0u, 0u});
+    } else if (t_t >= 1.0 - 1e-6) {
+        targets.push_back({v_t, 0u, 0u});
+    } else {
+        if (cw_t_fwd < W_INF) {
+            targets.push_back({u_t, static_cast<uint32_t>(std::round(t_t * cw_t_fwd)), static_cast<uint32_t>(std::round(t_t * tw_t_fwd))});
+        }
+        if (cw_t_rev < W_INF) {
+            targets.push_back({v_t, static_cast<uint32_t>(std::round((1.0 - t_t) * cw_t_rev)), static_cast<uint32_t>(std::round((1.0 - t_t) * tw_t_rev))});
+        }
+    }
     if (targets.empty()) targets.push_back({(t_t < 0.5 ? u_t : v_t), 0u, 0u});
 
-    CchBackend cch(ctx.topo, cost_metric);
     uint32_t best_cost = W_INF;
     uint32_t best_time_off = 0;
     BackendRouteResult best_core;
 
     for (const auto& s : sources) {
         for (const auto& t : targets) {
-            BackendRouteResult r = cch.route_nodes(s.node, t.node);
+            BackendRouteResult r = routeNodesCompact(ctx, topo, *cost_metric, time_metric, base_met, profile, s.node, t.node);
             if (!r.valid) continue;
             uint32_t total_c = sat_add(sat_add(s.cost_off, r.dist_ds), t.cost_off);
             if (total_c < best_cost) {
@@ -1568,7 +2300,8 @@ CCHRouteResult findShortestPathCCHProfile(const CCHEngineContext& ctx,
             uint32_t t_ds = is_up ? time_metric.mu[arc] : time_metric.md[arc];
             if (t_ds < W_INF) sum_time_ds += t_ds;
             uint32_t b_ds = base_met ? (is_up ? base_met->mu[arc] : base_met->md[arc]) : t_ds;
-            uint8_t rc = has_ac ? (is_up ? ctx.arc_class_u[arc] : ctx.arc_class_d[arc]) : 3u;
+            uint8_t rc = (has_ac && (is_up ? ctx.arc_class_u[arc] : ctx.arc_class_d[arc]) < 4u)
+                ? (is_up ? ctx.arc_class_u[arc] : ctx.arc_class_d[arc]) : 3u;
             double gamma = computeRoadFuelGamma(rc, t_ds, b_ds);
             sum_fuel_usd += (seg_d / 1000.0) * profile.empty_fuel_l_per_km * profile.fuel_price_per_l_usd * gamma;
             if (ctx.has_arc_restrictions) {

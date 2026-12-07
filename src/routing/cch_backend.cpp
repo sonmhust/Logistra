@@ -1,25 +1,91 @@
 #include "routing/cch_backend.h"
 #include <algorithm>
+#include <vector>
 
 namespace {
 
-struct CCHQueryWorkspace {
-    std::vector<uint32_t> df;
-    std::vector<uint32_t> db;
-    std::vector<uint32_t> pred_f;
-    std::vector<uint32_t> pred_b;
+// Bảng băm phẳng theo thế hệ (generation-stamped open-addressing) cho truy vấn cây khử CCH:
+// Mỗi truy vấn trên bản đồ 13.04M đỉnh chỉ chạm <= 3.395 tổ tiên, nên bảng 16.384 slot chỉ tốn 256 KB/chiều
+// (512 KB/luồng cho cả fwd + bwd thay vì 199 MiB/luồng mảng dày df/db/pred_f/pred_b gây OOM khi chạy 8 luồng batch).
+struct CompactBackendETreeMap {
+    struct Slot {
+        uint32_t key = 0;
+        uint32_t gen = 0;
+        uint32_t dist = W_INF;
+        uint32_t pred = CCH_NO_NODE;
+    };
 
-    void ensureSize(uint32_t n) {
-        if (df.size() < n) {
-            df.assign(n, W_INF);
-            db.assign(n, W_INF);
-            pred_f.assign(n, CCH_NO_NODE);
-            pred_b.assign(n, CCH_NO_NODE);
+    std::vector<Slot> table;
+    uint32_t mask = 0;
+    uint32_t cur_gen = 1;
+    uint32_t used = 0;
+
+    void initCap(size_t cap_pow2) {
+        table.assign(cap_pow2, Slot{});
+        mask = static_cast<uint32_t>(cap_pow2 - 1);
+        cur_gen = 1;
+        used = 0;
+    }
+
+    void reset() {
+        if (table.empty()) {
+            initCap(16384);
+            return;
         }
+        ++cur_gen;
+        if (cur_gen == 0) {
+            for (auto& s : table) s.gen = 0;
+            cur_gen = 1;
+        }
+        used = 0;
+    }
+
+    void rehash() {
+        std::vector<Slot> old = std::move(table);
+        uint32_t old_gen = cur_gen;
+        initCap(old.size() * 2);
+        for (const auto& s : old) {
+            if (s.gen == old_gen) set(s.key, s.dist, s.pred);
+        }
+    }
+
+    inline const Slot* find(uint32_t k) const {
+        uint32_t idx = (k * 2654435761u) & mask;
+        while (table[idx].gen == cur_gen) {
+            if (table[idx].key == k) return &table[idx];
+            idx = (idx + 1u) & mask;
+        }
+        return nullptr;
+    }
+
+    inline uint32_t getDist(uint32_t k) const {
+        const Slot* s = find(k);
+        return s ? s->dist : W_INF;
+    }
+
+    inline uint32_t getPred(uint32_t k) const {
+        const Slot* s = find(k);
+        return s ? s->pred : CCH_NO_NODE;
+    }
+
+    inline void set(uint32_t k, uint32_t dist, uint32_t pred) {
+        if ((used + 1u) * 2u > table.size()) rehash();
+        uint32_t idx = (k * 2654435761u) & mask;
+        while (table[idx].gen == cur_gen) {
+            if (table[idx].key == k) {
+                table[idx].dist = dist;
+                table[idx].pred = pred;
+                return;
+            }
+            idx = (idx + 1u) & mask;
+        }
+        table[idx] = Slot{k, cur_gen, dist, pred};
+        ++used;
     }
 };
 
-static thread_local CCHQueryWorkspace tl_cch_ws;
+static thread_local CompactBackendETreeMap tl_cch_fwd;
+static thread_local CompactBackendETreeMap tl_cch_bwd;
 
 } // namespace
 
@@ -58,7 +124,7 @@ BackendRouteResult CchBackend::queryInternal(uint32_t source, uint32_t target, b
     while (u != v) {
         if (u < v) {
             u = topo.parent[u];
-            if (u == CCH_NO_NODE) return res; // Khác thành phần liên thông -> không có đường
+            if (u == CCH_NO_NODE) return res;
         } else {
             v = topo.parent[v];
             if (v == CCH_NO_NODE) return res;
@@ -66,19 +132,15 @@ BackendRouteResult CchBackend::queryInternal(uint32_t source, uint32_t target, b
     }
     uint32_t lca = u;
 
-    tl_cch_ws.ensureSize(topo.num_nodes);
-    auto& df = tl_cch_ws.df;
-    auto& db = tl_cch_ws.db;
-    auto& pred_f = tl_cch_ws.pred_f;
-    auto& pred_b = tl_cch_ws.pred_b;
-
+    tl_cch_fwd.reset();
+    tl_cch_bwd.reset();
     const bool use_pruned = metric.pruned;
 
     // Bước 2: Relax nhánh s -> lca (chỉ đi lên theo G^+_pi dùng mu)
-    df[rs] = 0;
+    tl_cch_fwd.set(rs, 0u, CCH_NO_NODE);
     for (uint32_t cur = rs; cur != lca; cur = topo.parent[cur]) {
-        uint32_t d = df[cur];
-        if (d >= W_INF) continue; // Bỏ qua đỉnh không tới được (bắt buộc khi pruned, Section 8.3)
+        uint32_t d = tl_cch_fwd.getDist(cur);
+        if (d >= W_INF) continue;
         uint32_t as = topo.up_offsets[cur];
         uint32_t ae = topo.up_offsets[cur + 1];
         for (uint32_t a = as; a < ae; ++a) {
@@ -87,17 +149,16 @@ BackendRouteResult CchBackend::queryInternal(uint32_t source, uint32_t target, b
             if (w >= W_INF) continue;
             uint32_t nd = sat_add(d, w);
             uint32_t head = topo.up_head[a];
-            if (nd < df[head]) {
-                df[head] = nd;
-                pred_f[head] = cur;
+            if (nd < tl_cch_fwd.getDist(head)) {
+                tl_cch_fwd.set(head, nd, cur);
             }
         }
     }
 
     // Bước 3: Relax nhánh t -> lca (chỉ đi lên theo G^+_pi dùng md)
-    db[rt] = 0;
+    tl_cch_bwd.set(rt, 0u, CCH_NO_NODE);
     for (uint32_t cur = rt; cur != lca; cur = topo.parent[cur]) {
-        uint32_t d = db[cur];
+        uint32_t d = tl_cch_bwd.getDist(cur);
         if (d >= W_INF) continue;
         uint32_t as = topo.up_offsets[cur];
         uint32_t ae = topo.up_offsets[cur + 1];
@@ -107,9 +168,8 @@ BackendRouteResult CchBackend::queryInternal(uint32_t source, uint32_t target, b
             if (w >= W_INF) continue;
             uint32_t nd = sat_add(d, w);
             uint32_t head = topo.up_head[a];
-            if (nd < db[head]) {
-                db[head] = nd;
-                pred_b[head] = cur;
+            if (nd < tl_cch_bwd.getDist(head)) {
+                tl_cch_bwd.set(head, nd, cur);
             }
         }
     }
@@ -118,8 +178,8 @@ BackendRouteResult CchBackend::queryInternal(uint32_t source, uint32_t target, b
     uint32_t best_dist = W_INF;
     uint32_t meeting = CCH_NO_NODE;
     for (uint32_t cur = lca; cur != CCH_NO_NODE; cur = topo.parent[cur]) {
-        uint32_t d_f = df[cur];
-        uint32_t d_b = db[cur];
+        uint32_t d_f = tl_cch_fwd.getDist(cur);
+        uint32_t d_b = tl_cch_bwd.getDist(cur);
         if (d_f < W_INF && d_b < W_INF) {
             uint32_t total = sat_add(d_f, d_b);
             if (total < best_dist) {
@@ -136,9 +196,8 @@ BackendRouteResult CchBackend::queryInternal(uint32_t source, uint32_t target, b
                 if (w >= W_INF) continue;
                 uint32_t nd = sat_add(d_f, w);
                 uint32_t head = topo.up_head[a];
-                if (nd < df[head]) {
-                    df[head] = nd;
-                    pred_f[head] = cur;
+                if (nd < tl_cch_fwd.getDist(head)) {
+                    tl_cch_fwd.set(head, nd, cur);
                 }
             }
         }
@@ -149,9 +208,8 @@ BackendRouteResult CchBackend::queryInternal(uint32_t source, uint32_t target, b
                 if (w >= W_INF) continue;
                 uint32_t nd = sat_add(d_b, w);
                 uint32_t head = topo.up_head[a];
-                if (nd < db[head]) {
-                    db[head] = nd;
-                    pred_b[head] = cur;
+                if (nd < tl_cch_bwd.getDist(head)) {
+                    tl_cch_bwd.set(head, nd, cur);
                 }
             }
         }
@@ -164,7 +222,7 @@ BackendRouteResult CchBackend::queryInternal(uint32_t source, uint32_t target, b
         if (need_path) {
             // Truy vết nhánh lên rs -> meeting
             std::vector<uint32_t> up_chain;
-            for (uint32_t cur = meeting; cur != CCH_NO_NODE; cur = pred_f[cur]) {
+            for (uint32_t cur = meeting; cur != CCH_NO_NODE; cur = tl_cch_fwd.getPred(cur)) {
                 up_chain.push_back(cur);
                 if (cur == rs) break;
             }
@@ -172,7 +230,7 @@ BackendRouteResult CchBackend::queryInternal(uint32_t source, uint32_t target, b
 
             // Truy vết nhánh xuống meeting -> rt
             std::vector<uint32_t> down_chain;
-            for (uint32_t cur = meeting; cur != CCH_NO_NODE; cur = pred_b[cur]) {
+            for (uint32_t cur = meeting; cur != CCH_NO_NODE; cur = tl_cch_bwd.getPred(cur)) {
                 down_chain.push_back(cur);
                 if (cur == rt) break;
             }
@@ -191,16 +249,6 @@ BackendRouteResult CchBackend::queryInternal(uint32_t source, uint32_t target, b
                 res.path_nodes.push_back(topo.order[rk]);
             }
         }
-    }
-
-    // Bước 5: Cleanup O(depth) chỉ trên các tổ tiên của rs và rt (Section 8.3)
-    for (uint32_t cur = rs; cur != CCH_NO_NODE; cur = topo.parent[cur]) {
-        df[cur] = W_INF;
-        pred_f[cur] = CCH_NO_NODE;
-    }
-    for (uint32_t cur = rt; cur != CCH_NO_NODE; cur = topo.parent[cur]) {
-        db[cur] = W_INF;
-        pred_b[cur] = CCH_NO_NODE;
     }
 
     return res;

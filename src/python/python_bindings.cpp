@@ -176,7 +176,39 @@ PYBIND11_MODULE(routing_engine, m) {
         .def_readwrite("fuel_price_per_l_usd", &RoutingVehicleProfile::fuel_price_per_l_usd)
         .def_readwrite("wear_cost_per_km_usd", &RoutingVehicleProfile::wear_cost_per_km_usd)
         .def_readwrite("dest_only_penalty_usd", &RoutingVehicleProfile::dest_only_penalty_usd)
-        .def_readwrite("gantry_2axle_cents", &RoutingVehicleProfile::gantry_2axle_cents);
+        .def_readwrite("gantry_2axle_cents", &RoutingVehicleProfile::gantry_2axle_cents)
+        .def_readwrite("active_units_hint", &RoutingVehicleProfile::active_units_hint);
+
+    py::class_<ProfileCacheStats>(m, "ProfileCacheStats")
+        .def_readonly("max_ram_slots", &ProfileCacheStats::max_ram_slots)
+        .def_readonly("resident_profiles", &ProfileCacheStats::resident_profiles)
+        .def_readonly("hits", &ProfileCacheStats::hits)
+        .def_readonly("misses", &ProfileCacheStats::misses)
+        .def_readonly("scratch_runs", &ProfileCacheStats::scratch_runs)
+        .def_readonly("evictions", &ProfileCacheStats::evictions)
+        .def_readonly("warm_refreshes", &ProfileCacheStats::warm_refreshes);
+
+    m.def("is_profile_cached", &isProfileCached,
+          "Check if RoutingVehicleProfile compact metric is already hot in RAM for current weather version",
+          py::arg("ctx"), py::arg("profile"), py::arg("use_base_metric") = false);
+    m.def("get_profile_cache_stats", &getProfileCacheStats,
+          "Get Aging-LFU RAM profile cache statistics", py::arg("ctx"));
+    m.def("clear_profile_ram_cache", &clearProfileRamCache,
+          "Clear in-RAM compact profile cache", py::arg("ctx"), py::arg("reset_frequencies") = true);
+    m.def("set_max_profile_ram_slots", &setMaxProfileRamSlots,
+          "Configure maximum pinned compact profiles in RAM", py::arg("ctx"), py::arg("max_slots"));
+    m.def("prewarm_profile_metric",
+          [](const CCHEngineContext& ctx, const RoutingVehicleProfile& profile,
+             uint32_t num_threads, bool use_base_metric) {
+              auto snap_ptr = (use_base_metric && ctx.base_snapshot) ? ctx.base_snapshot : ctx.store.acquire();
+              if (!snap_ptr || !snap_ptr->metric) return false;
+              bool hit = false;
+              py::gil_scoped_release release;
+              auto cm = acquireCompactProfileMetric(ctx, profile, *snap_ptr->metric, num_threads, &hit);
+              return cm != nullptr;
+          },
+          "Pre-warm a RoutingVehicleProfile compact metric in RAM (GIL released)",
+          py::arg("ctx"), py::arg("profile"), py::arg("num_threads") = 4, py::arg("use_base_metric") = false);
 
     py::class_<CCHRouteResult>(m, "CCHRouteResult")
         .def_readonly("valid", &CCHRouteResult::valid)
@@ -374,6 +406,7 @@ PYBIND11_MODULE(routing_engine, m) {
         .def_readwrite("metric_version", &CCHMatrixResult::metric_version)
         .def_readwrite("valid", &CCHMatrixResult::valid)
         .def_readwrite("recomputed_full", &CCHMatrixResult::recomputed_full)
+        .def_readwrite("profile_cache_hit", &CCHMatrixResult::profile_cache_hit)
         .def_readwrite("stops", &CCHMatrixResult::stops)
         .def_readwrite("time_s", &CCHMatrixResult::time_s)
         .def_readwrite("dist_m", &CCHMatrixResult::dist_m)
@@ -401,6 +434,30 @@ PYBIND11_MODULE(routing_engine, m) {
           },
           "Compute N x N multi-channel generalized-cost matrix for a RoutingVehicleProfile (GIL released)",
           py::arg("ctx"), py::arg("tree"), py::arg("stops"), py::arg("profile"),
+          py::arg("num_threads") = 4, py::arg("max_snap_dist_m") = 5000.0,
+          py::arg("use_base_metric") = false);
+
+    m.def("expand_cch_matrix_for_profile",
+          [](const CCHEngineContext& ctx, const SnapTree& tree,
+             const CCHMatrixResult& prev_matrix, const py::list& py_new_stops,
+             const RoutingVehicleProfile& profile,
+             uint32_t num_threads, double max_snap_dist_m, bool use_base_metric) {
+              std::vector<MatrixStopInput> new_stops;
+              new_stops.reserve(py_new_stops.size());
+              for (const auto& obj : py_new_stops) {
+                  if (py::isinstance<MatrixStopInput>(obj)) {
+                      new_stops.push_back(obj.cast<MatrixStopInput>());
+                  } else {
+                      auto tup = obj.cast<std::pair<double, double>>();
+                      new_stops.push_back(MatrixStopInput{tup.first, tup.second});
+                  }
+              }
+              py::gil_scoped_release release;
+              return expandCCHMatrixForProfile(
+                  ctx, tree, prev_matrix, new_stops, profile, num_threads, max_snap_dist_m, use_base_metric);
+          },
+          "Incrementally expand 4-channel profile CCH matrix from N x N to (N+m) x (N+m) using in-RAM compact metric (GIL released)",
+          py::arg("ctx"), py::arg("tree"), py::arg("prev_matrix"), py::arg("new_stops"), py::arg("profile"),
           py::arg("num_threads") = 4, py::arg("max_snap_dist_m") = 5000.0,
           py::arg("use_base_metric") = false);
 

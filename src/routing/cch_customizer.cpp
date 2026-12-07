@@ -82,6 +82,48 @@ inline void customizeSingleArc(const CCHTopology& topo, CCHMetric& metric, uint3
     }
 }
 
+inline void customizeSingleCompactArc(const CCHTopology& topo, CCHCompactProfileMetric& metric, uint32_t a) {
+    uint32_t x = topo.up_tail[a];
+    uint32_t y = topo.up_head[a];
+
+    auto relaxTriangle = [&](uint32_t arc_zx, uint32_t arc_zy) {
+        uint32_t cand_u = sat_add(metric.md[arc_zx], metric.mu[arc_zy]);
+        if (cand_u < metric.mu[a]) {
+            metric.mu[a] = cand_u;
+        }
+        uint32_t cand_d = sat_add(metric.md[arc_zy], metric.mu[arc_zx]);
+        if (cand_d < metric.md[a]) {
+            metric.md[a] = cand_d;
+        }
+    };
+
+    if (topo.level[x] < topo.level_threshold) {
+        uint32_t ts = topo.pre_tri_offsets[a];
+        uint32_t te = topo.pre_tri_offsets[a + 1];
+        for (uint32_t t = ts; t < te; ++t) {
+            const auto& tri = topo.pre_triangles[t];
+            relaxTriangle(tri.arc_zx, tri.arc_zy);
+        }
+    } else {
+        uint32_t ix = topo.down_offsets[x], ex = topo.down_offsets[x + 1];
+        uint32_t iy = topo.down_offsets[y], ey = topo.down_offsets[y + 1];
+        while (ix < ex && iy < ey) {
+            uint32_t zx = topo.down_entries[ix].tail;
+            uint32_t zy = topo.down_entries[iy].tail;
+            if (zx == zy) {
+                relaxTriangle(topo.down_entries[ix].arc_id,
+                              topo.down_entries[iy].arc_id);
+                ++ix;
+                ++iy;
+            } else if (zx < zy) {
+                ++ix;
+            } else {
+                ++iy;
+            }
+        }
+    }
+}
+
 } // namespace
 
 void customizeBasic(const CCHTopology& topo, CCHMetric& metric) {
@@ -180,6 +222,96 @@ void customizeBasicParallel(const CCHTopology& topo, CCHMetric& metric, uint32_t
         if (count < 256) {
             for (uint32_t i = begin; i < end; ++i) {
                 customizeSingleArc(topo, metric, level_arcs[i]);
+            }
+        } else {
+            cur_end = end;
+            cur_batch = (lv >= topo.level_threshold && count < 4096) ? 16u : 64u;
+            cur_idx.store(begin, std::memory_order_relaxed);
+            workers_done.store(0, std::memory_order_relaxed);
+            work_seq.fetch_add(1, std::memory_order_release);
+            runChunks();
+            uint32_t spins = 0;
+            while (workers_done.load(std::memory_order_acquire) < pool_size) {
+                if (++spins > 256) std::this_thread::yield();
+            }
+        }
+    }
+
+    stop_pool.store(true, std::memory_order_relaxed);
+    work_seq.fetch_add(1, std::memory_order_release);
+    for (auto& th : pool) th.join();
+}
+
+void customizeCompactBasic(const CCHTopology& topo, CCHCompactProfileMetric& metric) {
+    for (uint32_t a = 0; a < topo.num_arcs; ++a) {
+        customizeSingleCompactArc(topo, metric, a);
+    }
+}
+
+void customizeCompactBasicParallel(const CCHTopology& topo, CCHCompactProfileMetric& metric, uint32_t num_threads) {
+    if (topo.num_arcs == 0) return;
+    if (num_threads == 0) {
+        num_threads = std::max(1u, std::thread::hardware_concurrency());
+    }
+    if (num_threads <= 1) {
+        customizeCompactBasic(topo, metric);
+        return;
+    }
+
+    ensureCCHLevelSchedule(topo);
+    uint32_t max_lv = topo.max_level;
+
+    const auto& level_offsets = topo.cached_level_offsets;
+    const auto& level_arcs = topo.cached_level_arcs;
+
+    uint32_t pool_size = std::min<uint32_t>(num_threads, 12u);
+    std::atomic<uint64_t> work_seq{0};
+    std::atomic<bool> stop_pool{false};
+    std::atomic<uint32_t> cur_idx{0};
+    std::atomic<uint32_t> workers_done{0};
+    uint32_t cur_end = 0;
+    uint32_t cur_batch = 64;
+
+    auto runChunks = [&]() {
+        const uint32_t end_v = cur_end;
+        const uint32_t bsz = cur_batch;
+        while (true) {
+            uint32_t s = cur_idx.fetch_add(bsz, std::memory_order_relaxed);
+            if (s >= end_v) break;
+            uint32_t e = std::min(end_v, s + bsz);
+            for (uint32_t i = s; i < e; ++i) {
+                customizeSingleCompactArc(topo, metric, level_arcs[i]);
+            }
+        }
+    };
+
+    std::vector<std::thread> pool;
+    pool.reserve(pool_size);
+    for (uint32_t w = 0; w < pool_size; ++w) {
+        pool.emplace_back([&]() {
+            uint64_t next_seq = 1;
+            while (true) {
+                uint32_t spins = 0;
+                while (work_seq.load(std::memory_order_acquire) < next_seq) {
+                    if (++spins > 256) std::this_thread::yield();
+                }
+                if (stop_pool.load(std::memory_order_relaxed)) return;
+                runChunks();
+                workers_done.fetch_add(1, std::memory_order_release);
+                ++next_seq;
+            }
+        });
+    }
+
+    for (uint32_t lv = 0; lv <= max_lv; ++lv) {
+        uint32_t begin = level_offsets[lv];
+        uint32_t end   = level_offsets[lv + 1];
+        uint32_t count = end - begin;
+        if (count == 0) continue;
+
+        if (count < 256) {
+            for (uint32_t i = begin; i < end; ++i) {
+                customizeSingleCompactArc(topo, metric, level_arcs[i]);
             }
         } else {
             cur_end = end;

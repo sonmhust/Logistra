@@ -87,8 +87,50 @@ bool customizeProfileMetric(const CCHEngineContext& ctx,
                             CCHMetric& out_cost_metric,
                             uint32_t num_threads = 4);
 
-// Mượn vùng đệm staging 852 MB dùng lại (tránh cấp phát mới mỗi hồ sơ xe)
-std::pair<std::mutex*, std::shared_ptr<CCHMetric>> acquireProfileStagingBuffer(const CCHEngineContext& ctx);
+// Thống kê bể cache RAM đa hồ sơ xe (Aging-LFU + Transient Scratch Slot)
+struct ProfileCacheStats {
+    size_t max_ram_slots = 3;
+    size_t resident_profiles = 0;
+    uint64_t hits = 0;
+    uint64_t misses = 0;
+    uint64_t scratch_runs = 0;
+    uint64_t evictions = 0;
+    uint64_t warm_refreshes = 0;
+};
+
+// Lấy hoặc dựng bản đồ rút gọn CCHCompactProfileMetric (406.5 MiB) trên RAM theo thuật toán Aging-LFU + Scratch Slot.
+// Không ghi đĩa /tmp; an toàn đa luồng (dedup các luồng gọi trùng cùng 1 hồ sơ đang build).
+std::shared_ptr<const CCHCompactProfileMetric> acquireCompactProfileMetric(
+    const CCHEngineContext& ctx,
+    const RoutingVehicleProfile& profile,
+    const CCHMetric& time_metric,
+    uint32_t num_threads = 4,
+    bool* out_cache_hit = nullptr);
+
+// Kiểm tra nhanh 1 hồ sơ xe đã nằm sẵn trên RAM với phiên bản thời tiết hiện tại chưa (O(1), không customize)
+bool isProfileCached(const CCHEngineContext& ctx,
+                     const RoutingVehicleProfile& profile,
+                     bool use_base_metric = false);
+
+ProfileCacheStats getProfileCacheStats(const CCHEngineContext& ctx);
+void clearProfileRamCache(const CCHEngineContext& ctx, bool reset_frequencies = true);
+void setMaxProfileRamSlots(const CCHEngineContext& ctx, size_t max_slots);
+
+// Khôi phục cặp cung con (arc1, up1) + (arc2, up2) cho cung tắt (arc, is_up) trên CCHCompactProfileMetric
+// mà không cần lưu mảng mid_u / mid_d (trả false nếu cung là cạnh đường gốc trực tiếp hoặc W_INF).
+bool findCompactWitness(
+    const CCHEngineContext& ctx,
+    const CCHTopology& topo,
+    const CCHCompactProfileMetric& cost_metric,
+    const CCHMetric& time_metric,
+    const CCHMetric* base_met,
+    const RoutingVehicleProfile& profile,
+    uint32_t arc,
+    bool is_up,
+    uint32_t& out_arc1,
+    bool& out_up1,
+    uint32_t& out_arc2,
+    bool& out_up2);
 
 // Tìm đường tối ưu chi phí tổng quát giữa 2 điểm snap theo hồ sơ xe
 CCHRouteResult findShortestPathCCHProfile(const CCHEngineContext& ctx,
