@@ -124,6 +124,7 @@ class DispatchSession:
     cpp_routes: List[Any]
     last_solution: Any
     profile_matrices: List[Any] = field(default_factory=list)
+    profile_base_matrices: List[Any] = field(default_factory=list)
     routing_profiles: List[Any] = field(default_factory=list)
     weather_cch_updates: int = 0
     weather_reopt_count: int = 0

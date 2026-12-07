@@ -47,6 +47,7 @@ from app.vrp.planner import (
     rolling_tick_session,
     sync_session_metric_and_check_drift,
 )
+from app.vrp.progress import plan_job_registry
 from app.vrp.session_store import DispatchSessionManager, export_next_day_backlog_xlsx, export_session_orders_xlsx
 from app.vrp.us_address import parse_us_address
 from app.vrp.xlsx_importer import import_vrp_workbook
@@ -58,7 +59,7 @@ ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
 DYNAMIC_METRIC = os.environ.get("DYNAMIC_METRIC", "1") != "0"
 BATCHING_ENABLED = os.environ.get("BATCHING", "1") != "0"
 ENGINE_THREADS = int(os.environ.get("ENGINE_THREADS", str(min(os.cpu_count() or 2, 2))))
-MATRIX_THREADS = int(os.environ.get("MATRIX_THREADS", str(min(os.cpu_count() or 4, 4))))
+MATRIX_THREADS = int(os.environ.get("MATRIX_THREADS", str(min(os.cpu_count() or 4, 8))))
 MAX_SNAP_DIST_M = float(os.environ.get("MAX_SNAP_DIST_M", "5000.0"))
 MAX_INTERIOR_SNAP_DIST_M = float(os.environ.get("MAX_INTERIOR_SNAP_DIST_M", "30000.0"))
 
@@ -260,12 +261,101 @@ def load_data():
         svc = _ensure_weather_service()
         print(
             f"[startup] Phase7WeatherService ready: mode={svc.model.mode}, "
-            f"model={svc.model.model_version}, has_arc_classes={getattr(cch_ctx, 'has_arc_classes', False)}"
+            f"model={svc.model.model_version}, has_arc_classes={getattr(cch_ctx, 'has_arc_classes', False)}",
+            flush=True,
         )
         if PHASE7_BG_ENABLED and cch_ctx is not None and weather_grid is not None:
             svc.start_background()
     except Exception as e:
         print(f"[startup] Lỗi khởi tạo Phase7WeatherService: {e}")
+
+    # --- Làm ấm trước (Pre-warm) tối đa 3 hồ sơ xe chủ lực lên RAM ngay sau khi container khởi động ---
+    if (
+        cch_ctx is not None
+        and getattr(cch_ctx, "has_arc_restrictions", False)
+        and hasattr(routing_engine, "prewarm_profile_metric")
+        and os.environ.get("PREWARM_FLEET_PROFILES", "1") != "0"
+    ):
+        import threading as _th
+        import time as _tm
+        from app.routing.tolls import (
+            WsdotTollSchedule as _TollSched,
+            anchor_toll_datetime as _anchor_toll_dt,
+            build_cpp_routing_profile as _build_prof,
+            infer_vehicle_defaults as _infer_def,
+            profile_signature_for_vehicle as _prof_sig,
+        )
+
+        def _bg_prewarm_fleet() -> None:
+            try:
+                # Đợi chu kỳ thời tiết đầu tiên hoàn tất (tối đa 16s) để nạp thẳng trên metric_version mới nhất, tránh bị xoá ngay khi v1 -> v2
+                t_wait0 = _tm.perf_counter()
+                if PHASE7_BG_ENABLED and weather_service is not None:
+                    while (_tm.perf_counter() - t_wait0) < 16.0:
+                        st_d = weather_service.status_dict()
+                        cyc = st_d.get("cycles_total") if "cycles_total" in st_d else st_d.get("cycle_count", 0)
+                        if int(cyc or 0) >= 1:
+                            break
+                        _tm.sleep(0.3)
+                else:
+                    _tm.sleep(1.0)
+                fstore = _ensure_fleet_store()
+                if not fstore.list_types():
+                    return
+                vehs, _ = fstore.expand_daily_fleet()
+                if not vehs:
+                    return
+                sched = _TollSched()
+                default_shift_when = _anchor_toll_dt(25200.0)
+                grouped: dict = {}
+                for order_idx, v in enumerate(vehs):
+                    sg = _prof_sig(v, fuel_price_per_l_usd=1.15)
+                    if sg not in grouped:
+                        grouped[sg] = [0, order_idx, v]
+                    grouped[sg][0] += 1
+                # Chọn 3 loại xe nhiều đầu xe nhất, nhưng build theo đúng thứ tự danh mục để nếu user bấm Run ngay lúc đang làm ấm thì dùng chung build_cv tức thì
+                top3 = sorted(grouped.values(), key=lambda item: item[0], reverse=True)[:3]
+                ranked = [(cnt, v) for cnt, _oidx, v in sorted(top3, key=lambda item: item[1])]
+                t0_pw = _tm.perf_counter()
+                warmed = 0
+                for pidx, (cnt, v) in enumerate(ranked):
+                    defs = _infer_def(v.cap_weight_kg, v.features)
+                    h_m = float(v.height_m if v.height_m is not None else defs["height_m"])
+                    l_m = float(v.length_m if v.length_m is not None else defs["length_m"])
+                    emp_kg = float(v.empty_weight_kg if v.empty_weight_kg is not None else defs["empty_weight_kg"])
+                    gr_kg = float(v.max_gross_weight_kg if v.max_gross_weight_kg is not None else (emp_kg + v.cap_weight_kg))
+                    ax = int(v.axles if v.axles is not None else defs["axles"])
+                    ef = float(v.empty_fuel_l_per_km if v.empty_fuel_l_per_km is not None else defs["empty_fuel_l_per_km"])
+                    prof = _build_prof(
+                        routing_engine,
+                        sched,
+                        height_m=h_m,
+                        gross_weight_kg=gr_kg,
+                        length_m=l_m,
+                        axles=ax,
+                        is_hgv=bool(defs["is_hgv"] or gr_kg > 3500.0),
+                        is_hazmat=bool(defs["is_hazmat"] or ("hazmat" in [f.lower() for f in v.features])),
+                        avoid_tolls=not bool(getattr(v, "allow_tolls", True)),
+                        cost_per_hour_usd=float(v.cost_per_hour),
+                        empty_fuel_l_per_km=ef,
+                        fuel_price_per_l_usd=1.15,
+                        wear_cost_per_km_usd=float(defs["wear_cost_per_km_usd"]),
+                        payment_method="good_to_go",
+                        when=default_shift_when,
+                        profile_id=pidx,
+                    )
+                    prof.active_units_hint = max(1, int(cnt))
+                    if routing_engine.prewarm_profile_metric(cch_ctx, prof, MATRIX_THREADS, False):
+                        warmed += 1
+                print(
+                    f"[startup] Pre-warmed {warmed} core fleet road maps in RAM in "
+                    f"{_tm.perf_counter() - t0_pw:.2f}s (metric_version={cch_ctx.metric_version()})",
+                    flush=True,
+                )
+            except Exception as pw_exc:
+                print(f"[startup] Fleet profile pre-warm skipped: {pw_exc}", flush=True)
+
+        _th.Thread(target=_bg_prewarm_fleet, name="fleet-profile-prewarm", daemon=True).start()
 
 
 @app.on_event("shutdown")
@@ -768,25 +858,50 @@ def compute_route_matrix(req: MatrixRequest, response: Response):
         entry = matrix_sessions.get(req.matrix_id)
         if entry is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy matrix_id hoặc session đã hết hạn.")
-        prev_mat, prev_ids = entry
+        if len(entry) == 3:
+            prev_mat, prev_ids, prev_prof = entry
+        else:
+            prev_mat, prev_ids = entry
+            prev_prof = None
         new_inputs = [routing_engine.MatrixStopInput(p.lat, p.lon) for p in req.new_points]
-        mat = routing_engine.expand_cch_matrix(
-            cch_ctx, snap, prev_mat, new_inputs, MATRIX_THREADS, MAX_INTERIOR_SNAP_DIST_M, use_base
-        )
+        use_prof = prev_prof
+        if use_prof is None and has_prof_ovr:
+            sched = WsdotTollSchedule()
+            use_prof = build_cpp_routing_profile(
+                routing_engine,
+                sched,
+                profile_name=req.profile,
+                height_m=req.height_m,
+                gross_weight_kg=req.weight_kg,
+                length_m=req.length_m,
+                axles=req.axles,
+                is_hazmat=req.hazmat,
+                avoid_tolls=req.avoid_tolls,
+                payment_method=req.payment_method,
+            )
+        if use_prof is not None and hasattr(routing_engine, "expand_cch_matrix_for_profile"):
+            mat = routing_engine.expand_cch_matrix_for_profile(
+                cch_ctx, snap, prev_mat, new_inputs, use_prof, MATRIX_THREADS, MAX_INTERIOR_SNAP_DIST_M, use_base
+            )
+        else:
+            mat = routing_engine.expand_cch_matrix(
+                cch_ctx, snap, prev_mat, new_inputs, MATRIX_THREADS, MAX_INTERIOR_SNAP_DIST_M, use_base
+            )
         all_ids = list(prev_ids) + [p.id for p in req.new_points]
         mid = req.matrix_id
         if req.store_session:
             matrix_sessions.move_to_end(mid)
-            matrix_sessions[mid] = (mat, all_ids)
+            matrix_sessions[mid] = (mat, all_ids, use_prof)
     else:
         if not req.points:
             raise HTTPException(status_code=400, detail="Cần cung cấp danh sách points hoặc matrix_id.")
         if len(req.points) > 2500:
             raise HTTPException(status_code=400, detail="Số điểm vượt quá giới hạn an toàn (2500 điểm).")
         inputs = [routing_engine.MatrixStopInput(p.lat, p.lon) for p in req.points]
+        saved_prof = None
         if has_prof_ovr and hasattr(routing_engine, "compute_cch_matrix_for_profile"):
             sched = WsdotTollSchedule()
-            prof = build_cpp_routing_profile(
+            saved_prof = build_cpp_routing_profile(
                 routing_engine,
                 sched,
                 profile_name=req.profile,
@@ -799,7 +914,7 @@ def compute_route_matrix(req: MatrixRequest, response: Response):
                 payment_method=req.payment_method,
             )
             mat = routing_engine.compute_cch_matrix_for_profile(
-                cch_ctx, snap, inputs, prof, MATRIX_THREADS, MAX_INTERIOR_SNAP_DIST_M, use_base
+                cch_ctx, snap, inputs, saved_prof, MATRIX_THREADS, MAX_INTERIOR_SNAP_DIST_M, use_base
             )
         else:
             mat = routing_engine.compute_cch_matrix(
@@ -809,7 +924,7 @@ def compute_route_matrix(req: MatrixRequest, response: Response):
         mid = None
         if req.store_session:
             mid = uuid.uuid4().hex[:12]
-            matrix_sessions[mid] = (mat, all_ids)
+            matrix_sessions[mid] = (mat, all_ids, saved_prof)
             while len(matrix_sessions) > MAX_MATRIX_SESSIONS:
                 matrix_sessions.popitem(last=False)
 
@@ -1138,6 +1253,52 @@ def _ensure_session_manager() -> DispatchSessionManager:
     return vrp_session_manager
 
 
+@app.get("/vrp/plan/jobs/{job_id}", summary="Truy vấn trạng thái tiến trình thực tế (Trace / TodoQueue) của tác vụ lập lịch")
+def vrp_get_plan_job_progress(job_id: str):
+    tr = plan_job_registry.get(job_id)
+    if tr is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy job_id '{job_id}'.")
+    return tr.snapshot()
+
+
+@app.post("/vrp/plan/jobs/{job_id}/cancel", summary="Đánh dấu hủy theo dõi tiến trình tác vụ lập lịch")
+def vrp_cancel_plan_job(job_id: str):
+    tr = plan_job_registry.get(job_id)
+    if tr is None:
+        return {"ok": True, "cancelled": False}
+    tr.cancel()
+    return {"ok": True, "cancelled": True}
+
+
+@app.get("/vrp/plan/jobs/{job_id}/stream", summary="Luồng SSE thời gian thực cho Trace / TodoQueue lập lịch")
+async def vrp_stream_plan_job_progress(job_id: str, request: Request):
+    tr = plan_job_registry.get_or_create(job_id)
+
+    async def _gen():
+        last_seq = -1
+        while True:
+            if await request.is_disconnected():
+                break
+            snap_data = await asyncio.to_thread(tr.wait_next, last_seq, 2.0)
+            if snap_data["seq"] != last_seq:
+                last_seq = int(snap_data["seq"])
+                yield f"data: {json.dumps(snap_data, ensure_ascii=False)}\n\n"
+            else:
+                yield ": keep-alive\n\n"
+            if snap_data["state"] in ("completed", "failed", "cancelled"):
+                break
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @app.post("/vrp/plan/day-start", summary="Tiền xử lý XLSX + chọn xe khả dụng + chia lộ trình PDPTW Hybrid (Phase 6.1-B)")
 async def vrp_plan_day_start(
     file: UploadFile = File(...),
@@ -1148,38 +1309,49 @@ async def vrp_plan_day_start(
     num_starts: int = Form(default=4),
     current_time: str = Form(default="07:00"),
     time_to_wait_min: float = Form(default=15.0),
+    job_id: Optional[str] = Form(default=None),
 ):
     if not cch_ctx or not snap or not hasattr(routing_engine, "solve_pdptw_hybrid"):
         raise HTTPException(status_code=503, detail="C++ Hybrid PDPTW Solver chưa sẵn sàng.")
     raw = await file.read()
+    tracker = plan_job_registry.get_or_create(job_id) if (job_id and str(job_id).strip()) else None
     try:
         ovr_raw = json.loads(off_overrides_json or "[]")
         overrides = [VehicleOffOverride(**x) for x in ovr_raw]
     except Exception as exc:
+        if tracker is not None:
+            tracker.fail(f"Invalid off_overrides_json: {exc}")
         raise HTTPException(status_code=400, detail=f"off_overrides_json không hợp lệ: {exc}")
 
     geo = _ensure_vrp_geocoder()
     fstore = _ensure_fleet_store()
     sm = _ensure_session_manager()
-    res = plan_day_start_from_workbook(
-        raw_xlsx=raw,
-        geocoder=geo,
-        fleet_store=fstore,
-        routing_engine_mod=routing_engine,
-        cch_ctx=cch_ctx,
-        snap_tree=snap,
-        off_overrides=overrides,
-        use_catalog_fleet=use_catalog_fleet,
-        alns_max_iterations=alns_max_iterations,
-        time_limit_s=time_limit_s,
-        num_starts=num_starts,
-        max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
-        matrix_threads=MATRIX_THREADS,
-        session_manager=sm,
-        current_time_str=current_time,
-        time_to_wait_min=time_to_wait_min,
-        redis_client=cache,
-    )
+    try:
+        res = await asyncio.to_thread(
+            plan_day_start_from_workbook,
+            raw_xlsx=raw,
+            geocoder=geo,
+            fleet_store=fstore,
+            routing_engine_mod=routing_engine,
+            cch_ctx=cch_ctx,
+            snap_tree=snap,
+            off_overrides=overrides,
+            use_catalog_fleet=use_catalog_fleet,
+            alns_max_iterations=alns_max_iterations,
+            time_limit_s=time_limit_s,
+            num_starts=num_starts,
+            max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
+            matrix_threads=MATRIX_THREADS,
+            session_manager=sm,
+            current_time_str=current_time,
+            time_to_wait_min=time_to_wait_min,
+            redis_client=cache,
+            progress_tracker=tracker,
+        )
+    except Exception as exc:
+        if tracker is not None:
+            tracker.fail(str(exc))
+        raise
     if isinstance(res, dict) and res.get("ok") and res.get("session_id"):
         _publish_changed_vehicles(res["session_id"], res, "DAY_START")
     return res
@@ -1226,6 +1398,10 @@ def vrp_retry_deferred(
         routing_engine_mod=routing_engine,
         current_time_str=current_time,
         force_all=force_all,
+        cch_ctx=cch_ctx,
+        snap_tree=snap,
+        matrix_threads=MATRIX_THREADS,
+        max_snap_dist_m=MAX_INTERIOR_SNAP_DIST_M,
     )
     _publish_changed_vehicles(session_id, res, "RETRY_DEFERRED")
     return res

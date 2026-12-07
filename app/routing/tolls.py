@@ -149,6 +149,15 @@ class WsdotTollSchedule:
         return out
 
 
+def anchor_toll_datetime(shift_time_s: Optional[float] = None) -> dt.datetime:
+    """Neo mốc giờ tra biểu phí cầu đường WSDOT theo giờ bắt đầu ca lập lịch (mặc định 07:00)
+    trên ngày hiện tại ở múi giờ Seattle để khóa băm hồ sơ xe không bị lệch khi đồng hồ thực bước qua phút :00."""
+    sec = 25200.0 if shift_time_s is None else float(shift_time_s)
+    hour = int((max(0.0, sec) // 3600.0) % 24)
+    now_local = dt.datetime.now(SEATTLE_TZ)
+    return now_local.replace(hour=hour, minute=0, second=0, microsecond=0)
+
+
 def infer_vehicle_defaults(cap_weight_kg: float, features: Optional[List[str]] = None) -> Dict[str, Any]:
     feats = {f.strip().lower() for f in (features or []) if f and f.strip()}
     if cap_weight_kg >= 10000.0 or "heavy" in feats or "semi" in feats:

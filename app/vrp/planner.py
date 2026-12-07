@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from collections import OrderedDict
 import json
+import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.routing.tolls import (
     WsdotTollSchedule,
+    anchor_toll_datetime,
     build_cpp_routing_profile,
     infer_vehicle_defaults,
     profile_signature_for_vehicle,
@@ -213,6 +216,102 @@ def _serialize_routes_and_summary(
     }
 
 
+# ── Bộ đệm LRU Ma trận Phiên Đa Hồ sơ Xe (Session Matrix Memoization, <= 12 bản ≈ 16–20 MB RAM) ──
+MAX_CACHED_PROFILE_MATRICES = 12
+MAX_CACHEABLE_MATRIX_STOPS = 600
+_PROFILE_MATRIX_LRU_LOCK = threading.Lock()
+# Key: (prof_env_key, coords_tup) -> (metric_ver, prof_env_key, coords_tup, CCHMatrixResult)
+_PROFILE_MATRIX_LRU: "OrderedDict[Tuple[Any, ...], Tuple[int, Tuple[Any, ...], Tuple[Tuple[int, int], ...], Any]]" = OrderedDict()
+
+
+def clear_profile_matrix_cache() -> None:
+    with _PROFILE_MATRIX_LRU_LOCK:
+        _PROFILE_MATRIX_LRU.clear()
+
+
+def get_profile_matrix_cache_size() -> int:
+    with _PROFILE_MATRIX_LRU_LOCK:
+        return len(_PROFILE_MATRIX_LRU)
+
+
+def _profile_exact_cache_tuple(prof: Any) -> Tuple[Any, ...]:
+    return (
+        int(getattr(prof, "height_cm", 0)),
+        int(getattr(prof, "gross_weight_100kg", 0)),
+        int(getattr(prof, "length_cm", 0)),
+        int(getattr(prof, "axles", 2)),
+        bool(getattr(prof, "is_hgv", False)),
+        bool(getattr(prof, "is_hazmat", False)),
+        bool(getattr(prof, "avoid_tolls", False)),
+        bool(getattr(prof, "allow_dest_only", True)),
+        round(float(getattr(prof, "cost_per_hour_usd", 0.0)), 4),
+        round(float(getattr(prof, "empty_fuel_l_per_km", 0.0)), 5),
+        round(float(getattr(prof, "fuel_price_per_l_usd", 0.0)), 4),
+        round(float(getattr(prof, "wear_cost_per_km_usd", 0.0)), 5),
+        round(float(getattr(prof, "dest_only_penalty_usd", 0.0)), 4),
+        tuple(int(c) for c in getattr(prof, "gantry_2axle_cents", [])),
+    )
+
+
+def _quantize_matrix_stops(stops_in: List[Any]) -> Tuple[Tuple[int, int], ...]:
+    return tuple(
+        (int(round(float(s.lat) * 1_000_000)), int(round(float(s.lon) * 1_000_000)))
+        for s in stops_in
+    )
+
+
+def _lookup_cached_or_prefix_matrix(
+    prof_env_key: Tuple[Any, ...],
+    coords_tup: Tuple[Tuple[int, int], ...],
+    live_ver: int,
+) -> Tuple[Optional[Any], int]:
+    """Trả về (exact_mat, -1) nếu khớp 100% điểm dừng, hoặc (prefix_mat, prefix_len) nếu khớp tiền tố >= 70%."""
+    n_req = len(coords_tup)
+    if n_req == 0 or n_req > MAX_CACHEABLE_MATRIX_STOPS:
+        return None, 0
+    full_key = (prof_env_key, coords_tup)
+    with _PROFILE_MATRIX_LRU_LOCK:
+        if live_ver > 0:
+            stale_keys = [k for k, v in _PROFILE_MATRIX_LRU.items() if v[0] != live_ver]
+            for sk in stale_keys:
+                _PROFILE_MATRIX_LRU.pop(sk, None)
+
+        exact = _PROFILE_MATRIX_LRU.get(full_key)
+        if exact is not None:
+            _PROFILE_MATRIX_LRU.move_to_end(full_key)
+            return exact[3], -1
+
+        best_mat = None
+        best_len = 0
+        min_prefix = max(4, int(n_req * 0.7))
+        for _k, (ver_e, pkey_e, prev_coords, mat_e) in reversed(list(_PROFILE_MATRIX_LRU.items())):
+            if pkey_e != prof_env_key or (live_ver > 0 and ver_e != live_ver):
+                continue
+            plen = len(prev_coords)
+            if min_prefix <= plen < n_req and plen > best_len and coords_tup[:plen] == prev_coords:
+                best_mat = mat_e
+                best_len = plen
+        return best_mat, best_len
+
+
+def _store_cached_profile_matrix(
+    prof_env_key: Tuple[Any, ...],
+    coords_tup: Tuple[Tuple[int, int], ...],
+    live_ver: int,
+    mat_obj: Any,
+) -> None:
+    n_req = len(coords_tup)
+    if n_req == 0 or n_req > MAX_CACHEABLE_MATRIX_STOPS or not bool(getattr(mat_obj, "valid", False)):
+        return
+    eff_ver = int(getattr(mat_obj, "metric_version", live_ver) or live_ver)
+    full_key = (prof_env_key, coords_tup)
+    with _PROFILE_MATRIX_LRU_LOCK:
+        _PROFILE_MATRIX_LRU[full_key] = (eff_ver, prof_env_key, coords_tup, mat_obj)
+        _PROFILE_MATRIX_LRU.move_to_end(full_key)
+        while len(_PROFILE_MATRIX_LRU) > MAX_CACHED_PROFILE_MATRICES:
+            _PROFILE_MATRIX_LRU.popitem(last=False)
+
+
 def _compute_profile_matrices(
     routing_engine_mod: Any,
     cch_ctx: Any,
@@ -222,6 +321,9 @@ def _compute_profile_matrices(
     rules: Any,
     matrix_threads: int,
     max_snap_dist_m: float,
+    progress_tracker: Optional[Any] = None,
+    solver_budget_s: float = 15.0,
+    shift_time_s: Optional[float] = None,
 ) -> Tuple[List[Any], List[Any], List[int]]:
     """Gom các xe có cùng giới hạn vật lý/cầu đường và tính ma trận N x N riêng theo từng hồ sơ."""
     use_gen = (
@@ -229,30 +331,55 @@ def _compute_profile_matrices(
         and bool(getattr(cch_ctx, "has_arc_restrictions", False))
         and hasattr(routing_engine_mod, "compute_cch_matrix_for_profile")
     )
+    n_stops = len(stops_in)
     if not use_gen:
+        if progress_tracker is not None:
+            progress_tracker.update_todo(
+                "map_base",
+                status="in_progress",
+                description=f"Calculating driving times between {n_stops} stops...",
+                pct=20,
+                eta_s=solver_budget_s + 1.0,
+                phase="Calculating driving times between stops...",
+            )
         mat_res = routing_engine_mod.compute_cch_matrix(
             cch_ctx, snap_tree, stops_in, matrix_threads, max_snap_dist_m, False
         )
+        if progress_tracker is not None:
+            ms = float(getattr(mat_res, "compute_ms", 0.0))
+            progress_tracker.update_todo(
+                "map_base",
+                status="completed",
+                description=f"Driving times ready for {n_stops} stops in {ms/1000.0:.1f}s.",
+                cache_hit=True,
+                elapsed_ms=ms,
+                pct=54,
+            )
         return [mat_res], [], [0] * len(vehicles)
 
     fuel_price = float(getattr(rules, "fuel_price_per_l_usd", 1.15))
     pay_method = str(getattr(rules, "toll_payment_method", "good_to_go"))
     toll_sched = WsdotTollSchedule()
+    toll_when = anchor_toll_datetime(shift_time_s)
     if not vehicles:
         def_prof = build_cpp_routing_profile(
-            routing_engine_mod, toll_sched, fuel_price_per_l_usd=fuel_price, payment_method=pay_method
+            routing_engine_mod, toll_sched, fuel_price_per_l_usd=fuel_price, payment_method=pay_method, when=toll_when
         )
         mat_res = routing_engine_mod.compute_cch_matrix_for_profile(
             cch_ctx, snap_tree, stops_in, def_prof, matrix_threads, max_snap_dist_m, False
         )
         return [mat_res], [def_prof], []
+
+    # Bước 1: Gom chữ ký hồ sơ trước để biết số lượng xe hoạt động & nhãn loại xe cho Aging-LFU + UI Trace
     sig_to_pidx: Dict[Tuple[Any, ...], int] = {}
     profiles: List[Any] = []
-    mats: List[Any] = []
+    prof_unit_counts: List[int] = []
+    prof_type_names: List[List[str]] = []
     veh_pidx: List[int] = []
 
     for v in vehicles:
         sig = profile_signature_for_vehicle(v, fuel_price_per_l_usd=fuel_price)
+        base_tid = v.vehicle_id.rsplit("_", 1)[0] if "_" in v.vehicle_id else v.vehicle_id
         if sig not in sig_to_pidx:
             pidx = len(profiles)
             sig_to_pidx[sig] = pidx
@@ -278,17 +405,283 @@ def _compute_profile_matrices(
                 fuel_price_per_l_usd=fuel_price,
                 wear_cost_per_km_usd=float(defaults["wear_cost_per_km_usd"]),
                 payment_method=pay_method,
+                when=toll_when,
                 profile_id=pidx,
             )
             profiles.append(prof)
-            mats.append(
-                routing_engine_mod.compute_cch_matrix_for_profile(
-                    cch_ctx, snap_tree, stops_in, prof, matrix_threads, max_snap_dist_m, False
+            prof_unit_counts.append(0)
+            prof_type_names.append([])
+        pidx = sig_to_pidx[sig]
+        prof_unit_counts[pidx] += 1
+        if base_tid not in prof_type_names[pidx]:
+            prof_type_names[pidx].append(base_tid)
+        veh_pidx.append(pidx)
+
+    has_cache_probe = hasattr(routing_engine_mod, "is_profile_cached")
+    has_expand_prof = hasattr(routing_engine_mod, "expand_cch_matrix_for_profile")
+    live_ver = int(cch_ctx.metric_version()) if hasattr(cch_ctx, "metric_version") else 0
+    coords_tup = _quantize_matrix_stops(stops_in)
+
+    pre_cached_flags: List[bool] = []
+    prof_env_keys: List[Tuple[Any, ...]] = []
+    for pidx, prof in enumerate(profiles):
+        if hasattr(prof, "active_units_hint"):
+            prof.active_units_hint = max(1, int(prof_unit_counts[pidx]))
+        pe_key = (id(cch_ctx), live_ver, round(float(max_snap_dist_m), 1), _profile_exact_cache_tuple(prof))
+        prof_env_keys.append(pe_key)
+        mat_probe, p_mode = _lookup_cached_or_prefix_matrix(pe_key, coords_tup, live_ver)
+        is_hit = bool(
+            (mat_probe is not None and p_mode == -1)
+            or (has_cache_probe and routing_engine_mod.is_profile_cached(cch_ctx, prof, False))
+        )
+        pre_cached_flags.append(is_hit)
+
+    num_profs = len(profiles)
+    cold_remaining = sum(0 if fl else 1 for fl in pre_cached_flags)
+    mats: List[Any] = []
+
+    for pidx, prof in enumerate(profiles):
+        label = " / ".join(prof_type_names[pidx][:2]) or f"PROFILE_{pidx + 1}"
+        if len(prof_type_names[pidx]) > 2:
+            label += f" (+{len(prof_type_names[pidx]) - 2})"
+        units = prof_unit_counts[pidx]
+        todo_id = f"map_prof_{pidx}"
+        was_cached = pre_cached_flags[pidx]
+        pe_key = prof_env_keys[pidx]
+        cached_mat, prefix_mode = _lookup_cached_or_prefix_matrix(pe_key, coords_tup, live_ver)
+
+        if progress_tracker is not None:
+            pct_start = 15 + int(round((39.0 * pidx) / max(1, num_profs)))
+            eta_est = solver_budget_s + (cold_remaining * 4.2) + (0.01 if prefix_mode == -1 else ((num_profs - pidx) * 0.35))
+            veh_word = "vehicle" if units == 1 else "vehicles"
+            step_title = f"Calculate travel times · {label}" if was_cached else f"Set up road rules · {label}"
+            desc_in = (
+                f"{units} {veh_word} · Reusing cached travel times for {n_stops} stops..."
+                if prefix_mode == -1
+                else (
+                    f"{units} {veh_word} · Using saved road rules to calculate travel times and tolls across {n_stops} stops..."
+                    if was_cached
+                    else f"{units} {veh_word} · Checking bridge clearances, weight limits, and tolls ({pidx + 1} of {num_profs})..."
                 )
             )
-        veh_pidx.append(sig_to_pidx[sig])
+            progress_tracker.update_todo(
+                todo_id,
+                status="in_progress",
+                title=step_title,
+                description=desc_in,
+                cache_hit=was_cached,
+                pct=pct_start,
+                eta_s=eta_est,
+                phase=(
+                    f"Calculating travel times for {label}..."
+                    if was_cached
+                    else f"Setting up road rules for {label} ({pidx + 1} of {num_profs})..."
+                ),
+            )
+
+        t_mat0 = time.perf_counter()
+        reused_full_matrix = False
+        if cached_mat is not None and prefix_mode == -1:
+            if has_expand_prof:
+                # m=0 tạo bản sao độc lập O(1) trong C++ (~0.2 ms) và tự kiểm tra lại metric_version nguyên tử
+                mat_k = routing_engine_mod.expand_cch_matrix_for_profile(
+                    cch_ctx, snap_tree, cached_mat, [], prof, matrix_threads, max_snap_dist_m, False
+                )
+                reused_full_matrix = not bool(getattr(mat_k, "recomputed_full", False))
+                if not reused_full_matrix:
+                    _store_cached_profile_matrix(pe_key, coords_tup, int(getattr(mat_k, "metric_version", live_ver)), mat_k)
+            else:
+                mat_k = cached_mat
+                reused_full_matrix = True
+        elif cached_mat is not None and prefix_mode > 0 and has_expand_prof:
+            mat_k = routing_engine_mod.expand_cch_matrix_for_profile(
+                cch_ctx, snap_tree, cached_mat, stops_in[prefix_mode:], prof, matrix_threads, max_snap_dist_m, False
+            )
+            _store_cached_profile_matrix(pe_key, coords_tup, int(getattr(mat_k, "metric_version", live_ver)), mat_k)
+        else:
+            mat_k = routing_engine_mod.compute_cch_matrix_for_profile(
+                cch_ctx, snap_tree, stops_in, prof, matrix_threads, max_snap_dist_m, False
+            )
+            _store_cached_profile_matrix(pe_key, coords_tup, int(getattr(mat_k, "metric_version", live_ver)), mat_k)
+        wall_ms = (time.perf_counter() - t_mat0) * 1000.0
+        mats.append(mat_k)
+
+        if not was_cached and cold_remaining > 0:
+            cold_remaining -= 1
+
+        if progress_tracker is not None:
+            actual_hit = bool(reused_full_matrix or getattr(mat_k, "profile_cache_hit", was_cached))
+            ms = wall_ms if reused_full_matrix else float(getattr(mat_k, "compute_ms", wall_ms))
+            pct_done = 15 + int(round((39.0 * (pidx + 1)) / max(1, num_profs)))
+            eta_after = solver_budget_s + (cold_remaining * 4.2) + 0.3
+            veh_word = "vehicle" if units == 1 else "vehicles"
+            done_title = f"Calculate travel times · {label}" if actual_hit else f"Set up road rules · {label}"
+            if reused_full_matrix:
+                done_desc = f"{units} {veh_word} · Reused cached travel times for {n_stops} stops."
+            elif actual_hit:
+                done_desc = f"{units} {veh_word} · Used saved road rules for {n_stops} stops in {ms/1000.0:.1f}s."
+            else:
+                done_desc = f"{units} {veh_word} · Saved road rules and travel times for {n_stops} stops in {ms/1000.0:.1f}s."
+            progress_tracker.update_todo(
+                todo_id,
+                status="completed",
+                title=done_title,
+                description=done_desc,
+                cache_hit=actual_hit,
+                elapsed_ms=ms,
+                pct=pct_done,
+                eta_s=eta_after,
+            )
 
     return mats, profiles, veh_pidx
+
+
+def _pad_profile_matrix_unreachable(routing_engine_mod: Any, base_mat: Any, target_n: int) -> Any:
+    """Tạo bản đệm M x M nhẹ cho hồ sơ xe đặc thù chưa nạp RAM khi đơn mới không tương thích với loại xe đó."""
+    old_n = int(base_mat.n)
+    if old_n == target_n:
+        return base_mat
+    padded = routing_engine_mod.CCHMatrixResult()
+    padded.n = target_n
+    padded.metric_version = int(base_mat.metric_version)
+    padded.valid = bool(base_mat.valid)
+    padded.recomputed_full = False
+    tot = target_n * target_n
+    ts = [-1.0] * tot
+    dm = [-1.0] * tot
+    tl = [0.0] * tot
+    ed = [-1.0] * tot
+    rc = [0] * tot
+
+    old_ts = list(base_mat.time_s)
+    old_dm = list(base_mat.dist_m)
+    old_tl = list(base_mat.toll_usd) if len(base_mat.toll_usd) == old_n * old_n else [0.0] * (old_n * old_n)
+    old_ed = list(base_mat.energy_dist_m) if len(base_mat.energy_dist_m) == old_n * old_n else list(old_dm)
+    old_rc = list(base_mat.reachable)
+
+    for i in range(old_n):
+        d_off = i * target_n
+        s_off = i * old_n
+        ts[d_off : d_off + old_n] = old_ts[s_off : s_off + old_n]
+        dm[d_off : d_off + old_n] = old_dm[s_off : s_off + old_n]
+        tl[d_off : d_off + old_n] = old_tl[s_off : s_off + old_n]
+        ed[d_off : d_off + old_n] = old_ed[s_off : s_off + old_n]
+        rc[d_off : d_off + old_n] = old_rc[s_off : s_off + old_n]
+
+    padded.time_s = ts
+    padded.dist_m = dm
+    padded.toll_usd = tl
+    padded.energy_dist_m = ed
+    padded.reachable = rc
+    return padded
+
+
+def _expand_or_sync_session_profile_matrices(
+    *,
+    session: DispatchSession,
+    routing_engine_mod: Any,
+    cch_ctx: Any,
+    snap_tree: Any,
+    matrix_threads: int,
+    max_snap_dist_m: float,
+    compatible_profile_indices: Optional[Set[int]] = None,
+    force_all_profiles: bool = False,
+) -> None:
+    """
+    Mở rộng tăng dần (N -> N+m) ma trận 4 kênh theo hồ sơ xe mà không tính lại từ đầu:
+    - Nếu hồ sơ đã nằm sẵn trên RAM (`is_profile_cached == True`) hoặc tương thích với đơn hàng mới
+      (ví dụ gặp đơn `hazmat` cần xe `HAZMAT` chưa nạp): gọi `expand_cch_matrix_for_profile` ngay lập tức.
+    - Nếu hồ sơ đặc thù chưa nằm trên RAM VÀ không tương thích với đơn lẻ vừa chèn: chỉ pad nhẹ sang M x M,
+      giữ nguyên vết gốc để tới khi thực sự có đơn đặc thù hoặc reoptimize toàn đội mới nạp on-demand.
+    """
+    target_m = len(session.active_loc_ids)
+    profiles = getattr(session, "routing_profiles", None) or []
+    if not profiles or not hasattr(routing_engine_mod, "expand_cch_matrix_for_profile"):
+        cur_n = int(session.mat_res.n)
+        if cur_n < target_m:
+            new_in = [
+                routing_engine_mod.MatrixStopInput(
+                    float(session.loc_by_id[lid].snapped_lat),
+                    float(session.loc_by_id[lid].snapped_lon),
+                )
+                for lid in session.active_loc_ids[cur_n:target_m]
+            ]
+            session.mat_res = routing_engine_mod.expand_cch_matrix(
+                cch_ctx, snap_tree, session.mat_res, new_in, matrix_threads, max_snap_dist_m, False
+            )
+            session.profile_matrices = [session.mat_res]
+        return
+
+    base_mats = getattr(session, "profile_base_matrices", None)
+    if not base_mats or len(base_mats) != len(profiles):
+        base_mats = list(getattr(session, "profile_matrices", None) or [])
+    if len(base_mats) != len(profiles):
+        all_stops_in = [
+            routing_engine_mod.MatrixStopInput(
+                float(session.loc_by_id[lid].snapped_lat),
+                float(session.loc_by_id[lid].snapped_lon),
+            )
+            for lid in session.active_loc_ids
+        ]
+        new_pmats, _, _ = _compute_profile_matrices(
+            routing_engine_mod, cch_ctx, snap_tree, all_stops_in,
+            session.vehicles, session.rules, matrix_threads, max_snap_dist_m,
+            shift_time_s=float(getattr(session, "current_time_s", 25200.0)),
+        )
+        session.profile_base_matrices = list(new_pmats)
+        session.profile_matrices = list(new_pmats)
+        session.mat_res = new_pmats[0]
+        session._applied_metric_ver = int(new_pmats[0].metric_version)
+        return
+
+    live_ver = int(cch_ctx.metric_version()) if hasattr(cch_ctx, "metric_version") else int(base_mats[0].metric_version)
+    has_probe = hasattr(routing_engine_mod, "is_profile_cached")
+    new_base_mats = list(base_mats)
+    new_view_mats = list(getattr(session, "profile_matrices", None) or base_mats)
+    if len(new_view_mats) != len(profiles):
+        new_view_mats = list(base_mats)
+
+    active_route_pidxs: Set[int] = set()
+    cpp_vehs = getattr(session, "cpp_vehicles", None) or []
+    for r_idx, r_obj in enumerate(getattr(session, "cpp_routes", None) or []):
+        if getattr(r_obj, "stops", None) and r_idx < len(cpp_vehs):
+            active_route_pidxs.add(int(getattr(cpp_vehs[r_idx], "routing_profile_idx", 0)))
+
+    for p_i, prof in enumerate(profiles):
+        bmat = new_base_mats[p_i]
+        cur_n = int(bmat.n)
+        ver_stale = int(bmat.metric_version) != live_ver
+        if cur_n == target_m and not ver_stale and int(new_view_mats[p_i].n) == target_m:
+            continue
+
+        is_hot = bool(has_probe and routing_engine_mod.is_profile_cached(cch_ctx, prof, False))
+        is_needed = (
+            force_all_profiles
+            or compatible_profile_indices is None
+            or (p_i in compatible_profile_indices)
+            or is_hot
+            or (ver_stale and p_i in active_route_pidxs)
+        )
+        if is_needed:
+            delta_stops = [
+                routing_engine_mod.MatrixStopInput(
+                    float(session.loc_by_id[lid].snapped_lat),
+                    float(session.loc_by_id[lid].snapped_lon),
+                )
+                for lid in session.active_loc_ids[cur_n:target_m]
+            ]
+            expanded = routing_engine_mod.expand_cch_matrix_for_profile(
+                cch_ctx, snap_tree, bmat, delta_stops, prof, matrix_threads, max_snap_dist_m, False
+            )
+            new_base_mats[p_i] = expanded
+            new_view_mats[p_i] = expanded
+        else:
+            new_view_mats[p_i] = _pad_profile_matrix_unreachable(routing_engine_mod, bmat, target_m)
+
+    session.profile_base_matrices = new_base_mats
+    session.profile_matrices = new_view_mats
+    session.mat_res = new_view_mats[0]
+    session._applied_metric_ver = live_ver
 
 
 def _solve_hybrid_session(
@@ -384,9 +777,45 @@ def plan_day_start_from_workbook(
     max_snap_dist_m: float = 30000.0,
     matrix_threads: int = 4,
     redis_client: Any = None,
+    progress_tracker: Optional[Any] = None,
 ) -> Dict[str, Any]:
+    t_plan_0 = time.perf_counter()
+    if progress_tracker is not None:
+        progress_tracker.set_todos(
+            [
+                {
+                    "id": "validate_xlsx",
+                    "title": "Check orders and fleet",
+                    "description": "Reading your spreadsheet and checking available vehicles...",
+                    "status": "in_progress",
+                },
+                {
+                    "id": "snap_stops",
+                    "title": "Match addresses to roads",
+                    "description": "Finding depot and customer stops on the road map...",
+                    "status": "pending",
+                },
+                {
+                    "id": "alns_solve",
+                    "title": "Assign orders to vehicles",
+                    "description": "Balancing delivery windows, capacity, and driving costs.",
+                    "status": "pending",
+                },
+                {
+                    "id": "finalize_plan",
+                    "title": "Save schedule and toll summary",
+                    "description": "Calculating stop arrival times, bridge tolls, and fuel estimates.",
+                    "status": "pending",
+                },
+            ],
+            pct=3,
+            phase="Checking orders and available vehicles...",
+        )
+
     imp: WorkbookImportResult = import_vrp_workbook(raw_xlsx, require_order_items=True)
     if not imp.ok:
+        if progress_tracker is not None:
+            progress_tracker.fail("Workbook validation failed.")
         return {
             "ok": False,
             "stage": "xlsx_validation",
@@ -397,6 +826,24 @@ def plan_day_start_from_workbook(
     cur_s, _, ok_t = parse_time_to_seconds(current_time_str)
     if not ok_t:
         cur_s = 25200
+
+    t_val_ms = (time.perf_counter() - t_plan_0) * 1000.0
+    t_geo_0 = time.perf_counter()
+    if progress_tracker is not None:
+        progress_tracker.update_todo(
+            "validate_xlsx",
+            status="completed",
+            description=f"Checked {len(imp.orders)} orders and {len(imp.locations)} locations.",
+            elapsed_ms=t_val_ms,
+            pct=8,
+        )
+        progress_tracker.update_todo(
+            "snap_stops",
+            status="in_progress",
+            description=f"Matching {len(imp.locations)} addresses to the Washington road map...",
+            pct=9,
+            phase="Matching addresses to roads...",
+        )
 
     resolved_locs: List[GeocodedLocation] = geocoder.resolve_batch(imp.locations)
     loc_by_id: Dict[str, GeocodedLocation] = {r.location_id: r for r in resolved_locs}
@@ -419,6 +866,8 @@ def plan_day_start_from_workbook(
             "source": "xlsx_vehicles_sheet",
         }
     else:
+        if progress_tracker is not None:
+            progress_tracker.fail("No active vehicle types available.")
         return {
             "ok": False,
             "stage": "fleet_catalog",
@@ -464,12 +913,127 @@ def plan_day_start_from_workbook(
             valid_orders.append(o)
 
     if not active_loc_ids:
+        if progress_tracker is not None:
+            progress_tracker.fail("No valid geocoded stops found.")
         return {
             "ok": False,
             "stage": "geocoding",
             "detail": "Không có địa điểm hợp lệ nào để dựng ma trận đường.",
             "unassigned": pre_rejected_orders,
         }
+
+    t_geo_ms = (time.perf_counter() - t_geo_0) * 1000.0
+    if progress_tracker is not None:
+        # Dựng danh sách todo động cho từng hồ sơ xe riêng biệt trước khi bước vào tính ma trận
+        use_gen = (
+            not bool(getattr(imp.rules, "legacy_cost_mode", False))
+            and bool(getattr(cch_ctx, "has_arc_restrictions", False))
+            and hasattr(routing_engine_mod, "compute_cch_matrix_for_profile")
+        )
+        fuel_p = float(getattr(imp.rules, "fuel_price_per_l_usd", 1.15))
+        map_todos: List[Dict[str, Any]] = []
+        if use_gen and vehicles_used:
+            seen_sigs: Dict[Tuple[Any, ...], int] = {}
+            p_names: List[List[str]] = []
+            p_counts: List[int] = []
+            pay_m = str(getattr(imp.rules, "toll_payment_method", "good_to_go"))
+            t_sched_probe = WsdotTollSchedule()
+            toll_when_probe = anchor_toll_datetime(float(cur_s))
+            has_probe = hasattr(routing_engine_mod, "is_profile_cached")
+            p_sample_vehs: List[VehicleRow] = []
+            for v in vehicles_used:
+                sg = profile_signature_for_vehicle(v, fuel_price_per_l_usd=fuel_p)
+                btid = v.vehicle_id.rsplit("_", 1)[0] if "_" in v.vehicle_id else v.vehicle_id
+                if sg not in seen_sigs:
+                    seen_sigs[sg] = len(p_names)
+                    p_names.append([])
+                    p_counts.append(0)
+                    p_sample_vehs.append(v)
+                pi_tmp = seen_sigs[sg]
+                p_counts[pi_tmp] += 1
+                if btid not in p_names[pi_tmp]:
+                    p_names[pi_tmp].append(btid)
+            for pi_tmp, names in enumerate(p_names):
+                lbl = " / ".join(names[:2]) or f"PROFILE_{pi_tmp + 1}"
+                if len(names) > 2:
+                    lbl += f" (+{len(names) - 2})"
+                uc = p_counts[pi_tmp]
+                v_word = "vehicle" if uc == 1 else "vehicles"
+                sv = p_sample_vehs[pi_tmp]
+                defs_p = infer_vehicle_defaults(sv.cap_weight_kg, sv.features)
+                emp_p = float(sv.empty_weight_kg if sv.empty_weight_kg is not None else defs_p["empty_weight_kg"])
+                gr_p = float(sv.max_gross_weight_kg if sv.max_gross_weight_kg is not None else (emp_p + sv.cap_weight_kg))
+                probe_prof = build_cpp_routing_profile(
+                    routing_engine_mod,
+                    t_sched_probe,
+                    height_m=float(sv.height_m if sv.height_m is not None else defs_p["height_m"]),
+                    gross_weight_kg=gr_p,
+                    length_m=float(sv.length_m if sv.length_m is not None else defs_p["length_m"]),
+                    axles=int(sv.axles if sv.axles is not None else defs_p["axles"]),
+                    is_hgv=bool(defs_p["is_hgv"] or gr_p > 3500.0),
+                    is_hazmat=bool(defs_p["is_hazmat"] or ("hazmat" in [f.lower() for f in sv.features])),
+                    avoid_tolls=not bool(getattr(sv, "allow_tolls", True)),
+                    cost_per_hour_usd=float(sv.cost_per_hour),
+                    empty_fuel_l_per_km=float(sv.empty_fuel_l_per_km if sv.empty_fuel_l_per_km is not None else defs_p["empty_fuel_l_per_km"]),
+                    fuel_price_per_l_usd=fuel_p,
+                    wear_cost_per_km_usd=float(defs_p["wear_cost_per_km_usd"]),
+                    payment_method=pay_m,
+                    when=toll_when_probe,
+                    profile_id=pi_tmp,
+                )
+                cached_now = bool(has_probe and routing_engine_mod.is_profile_cached(cch_ctx, probe_prof, False))
+                map_todos.append({
+                    "id": f"map_prof_{pi_tmp}",
+                    "title": f"Calculate travel times · {lbl}" if cached_now else f"Set up road rules · {lbl}",
+                    "description": (
+                        f"{uc} {v_word} · Road rules already in memory."
+                        if cached_now
+                        else f"{uc} {v_word} · Waiting to check height, weight, and toll rules."
+                    ),
+                    "cache_hit": cached_now,
+                    "status": "pending",
+                })
+        else:
+            map_todos.append({
+                "id": "map_base",
+                "title": "Calculate driving times",
+                "description": f"Queued for {len(active_loc_ids)} stops.",
+                "status": "pending",
+            })
+
+        progress_tracker.set_todos(
+            [
+                {
+                    "id": "validate_xlsx",
+                    "title": "Check orders and fleet",
+                    "description": f"{len(valid_orders)} valid orders, {len(vehicles_used)} vehicles available.",
+                    "status": "completed",
+                    "elapsed_ms": round(t_val_ms, 1),
+                },
+                {
+                    "id": "snap_stops",
+                    "title": f"Match {len(active_loc_ids)} stops to roads",
+                    "description": f"Matched {len(active_loc_ids)} depots and customer stops.",
+                    "status": "completed",
+                    "elapsed_ms": round(t_geo_ms, 1),
+                },
+                *map_todos,
+                {
+                    "id": "alns_solve",
+                    "title": f"Assign orders across {len(vehicles_used)} vehicles",
+                    "description": f"Up to {time_limit_s:.0f}s to balance delivery windows, capacity, and driving costs.",
+                    "status": "pending",
+                },
+                {
+                    "id": "finalize_plan",
+                    "title": "Save schedule and toll summary",
+                    "description": "Calculating stop arrival times, bridge tolls, and fuel estimates.",
+                    "status": "pending",
+                },
+            ],
+            pct=15,
+            phase="Calculating vehicle travel times...",
+        )
 
     stops_in = [
         routing_engine_mod.MatrixStopInput(
@@ -479,7 +1043,11 @@ def plan_day_start_from_workbook(
         for lid in active_loc_ids
     ]
     profile_matrices, routing_profiles, veh_pidx = _compute_profile_matrices(
-        routing_engine_mod, cch_ctx, snap_tree, stops_in, vehicles_used, imp.rules, matrix_threads, max_snap_dist_m
+        routing_engine_mod, cch_ctx, snap_tree, stops_in, vehicles_used, imp.rules,
+        matrix_threads, max_snap_dist_m,
+        progress_tracker=progress_tracker,
+        solver_budget_s=float(time_limit_s),
+        shift_time_s=float(cur_s),
     )
     mat_res = profile_matrices[0]
 
@@ -537,7 +1105,38 @@ def plan_day_start_from_workbook(
     cfg.time_limit_s = time_limit_s
     cfg.num_starts = max(1, int(num_starts))
 
-    sol = _solve_hybrid_session(routing_engine_mod, None, cpp_vehicles, cpp_orders, profile_matrices, mat_res, cfg, None)
+    if progress_tracker is not None:
+        with progress_tracker.track_solver_budget(
+            todo_id="alns_solve",
+            start_pct=56,
+            end_pct=93,
+            budget_s=float(time_limit_s),
+            num_orders=len(cpp_orders),
+            num_vehicles=len(cpp_vehicles),
+        ):
+            sol = _solve_hybrid_session(routing_engine_mod, None, cpp_vehicles, cpp_orders, profile_matrices, mat_res, cfg, None)
+        used_cnt = sum(1 for r in sol.routes if r.stops)
+        served_cnt = sum(1 for r in sol.routes for s in r.stops if s.is_pickup)
+        progress_tracker.update_todo(
+            "alns_solve",
+            status="completed",
+            description=(
+                f"Assigned {served_cnt} of {len(cpp_orders)} orders across {used_cnt} {'vehicle' if used_cnt == 1 else 'vehicles'} in "
+                f"{float(sol.solve_ms)/1000.0:.1f}s."
+            ),
+            elapsed_ms=float(sol.solve_ms),
+            pct=95,
+            eta_s=0.3,
+        )
+        progress_tracker.update_todo(
+            "finalize_plan",
+            status="in_progress",
+            description="Calculating stop arrival times, bridge tolls, and fuel estimates...",
+            pct=96,
+            phase="Saving schedule and toll estimates...",
+        )
+    else:
+        sol = _solve_hybrid_session(routing_engine_mod, None, cpp_vehicles, cpp_orders, profile_matrices, mat_res, cfg, None)
 
     sess = DispatchSession(
         session_id=uuid.uuid4().hex[:12],
@@ -561,6 +1160,7 @@ def plan_day_start_from_workbook(
         cpp_routes=list(sol.routes),
         last_solution=sol,
         profile_matrices=profile_matrices,
+        profile_base_matrices=list(profile_matrices),
         routing_profiles=routing_profiles,
         baseline_dry_time_s={
             vehicles_used[i].vehicle_id: float(r.total_time_s)
@@ -604,7 +1204,17 @@ def plan_day_start_from_workbook(
     if session_manager is not None:
         session_manager.create_session(sess, redis_client=redis_client)
 
-    return _serialize_routes_and_summary(sess, sol, pre_rejected_orders)
+    out_payload = _serialize_routes_and_summary(sess, sol, pre_rejected_orders)
+    if progress_tracker is not None:
+        progress_tracker.update_todo(
+            "finalize_plan",
+            status="completed",
+            description=f"Ready to dispatch · {out_payload['summary']['served_orders']} orders scheduled.",
+            pct=100,
+            eta_s=0.0,
+        )
+        progress_tracker.complete("Schedule ready for dispatch.")
+    return out_payload
 
 
 def _resolve_order_stop(
@@ -750,34 +1360,35 @@ def add_order_to_session(
         session.rejected_orders.append(rej)
         return {"ok": True, "decision": "REJECTED", "order_id": oid, "reason_code": "NO_COMPATIBLE_VEHICLE", "plan": _serialize_routes_and_summary(session, session.last_solution)}
 
-    # Mở rộng ma trận CCH (N+m)x(N+m) chỉ với điểm mới
+    # Mở rộng ma trận CCH (N+m)x(N+m) chỉ với điểm mới (dùng in-RAM compact metric + vết cây khử)
     if new_stops:
-        dedup_new = []
-        for lid, la, lo in new_stops:
+        for lid, _la, _lo in new_stops:
             if lid not in session.loc_to_mat_idx:
                 session.loc_to_mat_idx[lid] = len(session.active_loc_ids)
                 session.active_loc_ids.append(lid)
-                dedup_new.append(routing_engine_mod.MatrixStopInput(la, lo))
-        if dedup_new:
-            if getattr(session, "routing_profiles", None):
-                all_stops_in = [
-                    routing_engine_mod.MatrixStopInput(
-                        float(session.loc_by_id[lid].snapped_lat),
-                        float(session.loc_by_id[lid].snapped_lon),
-                    )
-                    for lid in session.active_loc_ids
-                ]
-                new_pmats, _, _ = _compute_profile_matrices(
-                    routing_engine_mod, cch_ctx, snap_tree, all_stops_in,
-                    session.vehicles, session.rules, matrix_threads, max_snap_dist_m
-                )
-                session.profile_matrices = new_pmats
-                session.mat_res = new_pmats[0]
-            else:
-                session.mat_res = routing_engine_mod.expand_cch_matrix(
-                    cch_ctx, snap_tree, session.mat_res, dedup_new, matrix_threads, max_snap_dist_m, False
-                )
-                session.profile_matrices = [session.mat_res]
+
+    compat_pidxs: Set[int] = {
+        int(getattr(cv, "routing_profile_idx", 0))
+        for cv in session.cpp_vehicles
+        if (req_mask & cv.features_mask) == req_mask
+        and new_order.weight_kg <= cv.cap[0] + 1e-6
+        and new_order.volume_m3 <= cv.cap[1] + 1e-6
+        and new_order.pallets <= cv.cap[2] + 1e-6
+        and new_order.units <= cv.cap[3] + 1e-6
+    }
+    if not compat_pidxs:
+        compat_pidxs = {int(getattr(cv, "routing_profile_idx", 0)) for cv in session.cpp_vehicles if (req_mask & cv.features_mask) == req_mask}
+
+    _expand_or_sync_session_profile_matrices(
+        session=session,
+        routing_engine_mod=routing_engine_mod,
+        cch_ctx=cch_ctx,
+        snap_tree=snap_tree,
+        matrix_threads=matrix_threads,
+        max_snap_dist_m=max_snap_dist_m,
+        compatible_profile_indices=compat_pidxs,
+        force_all_profiles=False,
+    )
 
     new_idx = len(session.orders)
     session.orders.append(new_order)
@@ -903,6 +1514,10 @@ def retry_due_deferred(
     current_time_str: Optional[str] = None,
     force_all: bool = False,
     max_loss_cap: float = 100.0,
+    cch_ctx: Any = None,
+    snap_tree: Any = None,
+    matrix_threads: int = 4,
+    max_snap_dist_m: float = 30000.0,
 ) -> Dict[str, Any]:
     """Truy vấn Bucketed Min-Heap theo TTL tăng dần: ưu tiên đơn sắp hết TTL + áp dụng ngưỡng bù lỗ."""
     if current_time_str:
@@ -914,6 +1529,24 @@ def retry_due_deferred(
     oid_to_idx = {o.order_id: i for i, o in enumerate(session.orders)}
 
     due = session.deferred_queue.pop_due(session.current_time_s, force_all=force_all)
+    if due and cch_ctx is not None and snap_tree is not None:
+        due_pidxs: Set[int] = set()
+        for ent in due:
+            req_m = _mask_for(ent.order.required_features, session.tag_map)
+            for cv in session.cpp_vehicles:
+                if (req_m & cv.features_mask) == req_m:
+                    due_pidxs.add(int(getattr(cv, "routing_profile_idx", 0)))
+        if due_pidxs:
+            _expand_or_sync_session_profile_matrices(
+                session=session,
+                routing_engine_mod=routing_engine_mod,
+                cch_ctx=cch_ctx,
+                snap_tree=snap_tree,
+                matrix_threads=matrix_threads,
+                max_snap_dist_m=max_snap_dist_m,
+                compatible_profile_indices=due_pidxs,
+                force_all_profiles=False,
+            )
 
     accepted_ids: List[str] = []
     still_deferred: List[DeferredOrderEntry] = []
@@ -1020,10 +1653,12 @@ def sync_session_metric_and_check_drift(
     new_pmats, new_profs, _ = _compute_profile_matrices(
         routing_engine_mod, cch_ctx, snap_tree, stops_in,
         getattr(session, "vehicles", []), getattr(session, "rules", None),
-        matrix_threads, max_snap_dist_m
+        matrix_threads, max_snap_dist_m,
+        shift_time_s=float(getattr(session, "current_time_s", 25200.0)),
     )
     new_mat = new_pmats[0]
     session.profile_matrices = new_pmats
+    session.profile_base_matrices = list(new_pmats)
     if new_profs:
         session.routing_profiles = new_profs
     if cch_customized:
@@ -1163,6 +1798,16 @@ def reoptimize_session(
         max_snap_dist_m=max_snap_dist_m,
         matrix_threads=matrix_threads,
     )
+    if cch_ctx is not None and snap_tree is not None:
+        _expand_or_sync_session_profile_matrices(
+            session=session,
+            routing_engine_mod=routing_engine_mod,
+            cch_ctx=cch_ctx,
+            snap_tree=snap_tree,
+            matrix_threads=matrix_threads,
+            max_snap_dist_m=max_snap_dist_m,
+            force_all_profiles=True,
+        )
     is_pre_shift = (mode == "pre_shift")
     if is_pre_shift:
         for r in session.cpp_routes:
@@ -1832,32 +2477,20 @@ def batch_update_orders(
         applied_adds.append(oid)
 
     if new_stops:
-        dedup_new = []
-        for lid, la, lo in new_stops:
+        for lid, _la, _lo in new_stops:
             if lid not in session.loc_to_mat_idx:
                 session.loc_to_mat_idx[lid] = len(session.active_loc_ids)
                 session.active_loc_ids.append(lid)
-                dedup_new.append(routing_engine_mod.MatrixStopInput(la, lo))
-        if dedup_new:
-            if getattr(session, "routing_profiles", None):
-                all_stops_in = [
-                    routing_engine_mod.MatrixStopInput(
-                        float(session.loc_by_id[lid].snapped_lat),
-                        float(session.loc_by_id[lid].snapped_lon),
-                    )
-                    for lid in session.active_loc_ids
-                ]
-                new_pmats, _, _ = _compute_profile_matrices(
-                    routing_engine_mod, cch_ctx, snap_tree, all_stops_in,
-                    session.vehicles, session.rules, matrix_threads, max_snap_dist_m
-                )
-                session.profile_matrices = new_pmats
-                session.mat_res = new_pmats[0]
-            else:
-                session.mat_res = routing_engine_mod.expand_cch_matrix(
-                    cch_ctx, snap_tree, session.mat_res, dedup_new, matrix_threads, max_snap_dist_m, False
-                )
-                session.profile_matrices = [session.mat_res]
+
+    _expand_or_sync_session_profile_matrices(
+        session=session,
+        routing_engine_mod=routing_engine_mod,
+        cch_ctx=cch_ctx,
+        snap_tree=snap_tree,
+        matrix_threads=matrix_threads,
+        max_snap_dist_m=max_snap_dist_m,
+        force_all_profiles=True,
+    )
 
     old_orders = list(session.orders)
     kept_orders: List[OrderRow] = []
