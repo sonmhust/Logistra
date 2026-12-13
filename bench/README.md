@@ -15,6 +15,7 @@ Thư mục tổng hợp toàn bộ kết quả đo hiệu năng qua từng giai 
 | [`03-cch-matrix/`](./03-cch-matrix/matrix-and-memory-benchmarks.md) | Ma trận nhiều-nhiều Bucket-CCH, mở rộng tăng dần `(N+m) × (N+m)`, giải nén kênh phụ thưa `< 10 MB` và kiểm soát đỉnh RAM Docker `< 7,0 GiB`. |
 | [`04-vrp-pdptw/`](./04-vrp-pdptw/pdptw-solver-benchmarks.md) | Kiểm chứng `O(1)` `SegDesc`, tốc độ chèn đơn khẩn `insertOrdersFast`, giải đầu ngày 200–300 đơn, gom lô hình học `/geometry-batch`. |
 | [`05-weather-ml/`](./05-weather-ml/phase7-ml-and-interpolation.md) | Độ chính xác & tốc độ suy luận LightGBM `alpha`, nội suy thời tiết `knn_ridge` trên 2.292 ô có đường, độ bền 96 chu kỳ thời tiết trực tuyến. |
+| [`06-mmap-and-corridor/`](./06-mmap-and-corridor/phase75-mmap-ab-benchmarks.md) | Đối chứng A/B `fread v1` vs `mmap v2` tách Vùng Nóng/Lạnh `4 KB` trên bản đồ Washington (`13,04M` đỉnh) và cổng thời tiết hành lang `Active-Corridor + Lazy Dirty Sync`. |
 | [`load/`](./load/locust-http-stress.md) | Kết quả chịu tải HTTP với Locust (`locust_benchmark.png`) và lưu ý giới hạn phạm vi bài đo. |
 
 ---
@@ -33,3 +34,5 @@ Thư mục tổng hợp toàn bộ kết quả đo hiệu năng qua từng giai 
 | Tải hình học 12 xe sau đổi tuyến bão | `~1.412 ms` (12 GET lẻ) | `~550 ms` (warm) / `914 ms` (cold) | **1,5–2,5×** | Gộp 1 gọi `/geometry-batch` + Redis `MGET` + `route_batch_cch` |
 | Sai số MAE dự báo `alpha` cao tốc (`test`) | `0,1354` (bảng Phase 5) | `0,1018` (LightGBM v1) | **Giảm 24,8% sai số** | `105.904` dòng cảm biến WSDOT nửa cuối năm 2025 |
 | Nội suy thời tiết ngoài lưới `0,4°` (giờ mưa) | `0,04091` (`knn_idw`) | `0,02420` (`knn_ridge`) | **Giảm 40,8% sai số** | `423.216` mẫu kiểm tra độc lập tháng 12/2025 |
+| Nạp `3,32 GB` tệp đồ thị tĩnh lúc khởi động | `4.879,22 ms` (`fread`) | `442,82 ms` (`mmap v2`) | **11,02×** (riêng `SnapTree`: **626×**) | `cch_topo.bin` v2 + 3 sidecars + `snap_tree.bin` trên Washington |
+| Bộ nhớ Heap & RAM vật lý sau khởi động | `4.295,88 MiB` Heap / `4.290,54 MiB` WS | `923,94 MiB` Heap / `1.021,04 MiB` WS | **Giảm 3,29 GiB Heap (-78,5%)** | Giữ nóng `601 MiB` Hot Region; khi nạp đủ 3 hồ sơ xe tải giảm `50,0%` Private Heap (`6,74 → 3,37 GiB`) |

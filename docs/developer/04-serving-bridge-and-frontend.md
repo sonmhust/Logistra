@@ -1,0 +1,54 @@
+# Module 4: Hạ tầng phục vụ 1-Worker, cầu nối C++ và đồng bộ giao diện
+
+## Định vị tài liệu
+
+1. **Mô tả & Đối tượng đọc:** Đặc tả kỹ thuật của tầng phục vụ HTTP/WebSocket, cầu nối hiệu năng cao Python - C++17 (`pybind11`), bộ gom lô tự căn nhịp `SelfClockingBatcher`, cơ chế nén `Polyline5` + `/geometry-batch`, đồng bộ phiên bản `Redis route_epoch`, giao diện bản đồ Leaflet và cấu hình đóng gói Docker/Nginx. Dành cho kỹ sư Backend, Frontend, DevOps và tác giả hệ thống.
+2. **Vị trí trong sản phẩm & Liên kết:** Là lớp bao ngoài cùng kết nối người dùng với 3 module lõi dưới [Tổng quan kiến trúc Developer](./00-architecture-overview.md): bọc các hàm C++ của [Module 1](./01-routing-and-matrix-engine.md) và [Module 2](./02-vrp-solver-and-geocoding.md), điều phối luồng nền của [Module 3](./03-weather-ml-and-corridor-gate.md) và phục vụ trực tiếp trình duyệt web qua cổng `80`. Đi kèm hướng dẫn vận hành máy chủ tại [docs/deployment.md](../deployment.md) và bản giải thích cho khách hàng tại [Module 4 Phi kỹ thuật](../non-tech/04-van-hanh-va-giao-dien.md).
+3. **Độ xác thực & Giá trị sử dụng:** Các con số về băng thông gói tin, độ trễ gom lô, tốc độ tải hình học đội xe và mức tiêu thụ `VmRSS` trong container Linux đều được đo trực tiếp qua bộ test tải Locust, `test_phase4_batch.cpp`, `test_matrix_api.py` và `docker stats` ghi nhận tại [02-cch-engine](../../bench/02-cch-engine/cch-washington-benchmarks.md), [06-mmap-and-corridor](../../bench/06-mmap-and-corridor/phase75-mmap-ab-benchmarks.md) và [locust-http-stress.md](../../bench/load/locust-http-stress.md).
+
+## Mô tả từng thành phần nhỏ trong Module 4
+
+### 1. Mô hình `Uvicorn 1-Worker` chia sẻ bộ nhớ, `pybind11` nhả GIL và `SelfClockingBatcher`
+- **Nhiệm vụ:** Phục vụ đồng thời nhiều truy vấn HTTP và luồng cập nhật nền trên cùng một bản đồ thị duy nhất trong RAM mà không bị nghẽn khóa thông dịch Python (GIL).
+- **Cơ chế chính:** Container API chạy duy nhất một tiến trình `uvicorn --workers 1 --loop uvloop --http httptools` để giữ đúng 1 bản `CCHEngineContext` trên RAM. Toàn bộ hàm C++ nặng trong `python_bindings.cpp` đều gắn `py::gil_scoped_release` ngay sau khi chuyển đổi tham số xong. Đối với truy vấn tìm đường lẻ `/route/*`, lớp `SelfClockingBatcher` tự thích ứng theo tải: khi máy rảnh thì đẩy thẳng lô 1 yêu cầu xuống C++ (`0 ms` chờ gom); khi tải cao có nhiều yêu cầu đến trong lúc C++ đang bận, hàng đợi tự gom tối đa `64` yêu cầu vào một lô `routeBatchCCH`, gộp các yêu cầu trùng tọa độ (Singleflight) và sắp xếp theo ô nguồn để tận dụng cache CPU trên 4 luồng C++.
+- **Mã nguồn:** [python_bindings.cpp](file:///d:/Project/Google%20Maps/src/python/python_bindings.cpp), [batcher.py](file:///d:/Project/Google%20Maps/app/batcher.py), [cch_batch.cpp](file:///d:/Project/Google%20Maps/src/routing/cch_batch.cpp), [init-data.sh](file:///d:/Project/Google%20Maps/init-data.sh).
+
+### 2. Nén hình học `Polyline5` ngay trong C++ và endpoint gom lô `/geometry-batch`
+- **Nhiệm vụ:** Triệt tiêu nút thắt truyền tải JSON tọa độ thô của các tuyến đường dài hàng trăm km và tăng tốc vẽ lại toàn bộ đội xe sau khi tái tối ưu.
+- **Cơ chế chính:** Thay vì trả danh sách hàng nghìn cặp `[lat, lon]` dạng văn bản JSON qua Python (tốn hơn 80% tổng thời gian HTTP), hàm C++ `encodePolyline` nén thẳng chuỗi đỉnh đường đi sang định dạng Google `Polyline5` trước khi trả về Python, kết hợp bật `gzip` và `keepalive 32` tại tầng Nginx. Khi giao diện cần vẽ lộ trình của cả 12 xe trong phiên, endpoint `POST /vrp/plan/{session_id}/geometry-batch` đọc hàng loạt qua một lệnh Redis `MGET`, chỉ đẩy những chặng chưa có trong cache xuống `route_batch_cch` đa luồng một lượt rồi ghi ngược vào Redis (`TTL 2 giờ`) và `session.cached_vehicle_polylines`.
+- **Mã nguồn:** [polyline.cpp](file:///d:/Project/Google%20Maps/src/routing/polyline.cpp), [main.py](file:///d:/Project/Google%20Maps/app/main.py), [nginx.conf](file:///d:/Project/Google%20Maps/nginx.conf).
+
+### 3. Bộ đếm phiên bản đơn điệu `Redis route_epoch` và kênh tín hiệu nhẹ `VehicleEventHub`
+- **Nhiệm vụ:** Đảm bảo mọi màn hình điều vận luôn đồng bộ đúng bản lộ trình mới nhất mà không bị nghẽn băng thông WebSocket/SSE hoặc đè nhầm lịch cũ sau khi restart server.
+- **Cơ chế chính:** Mỗi phiên điều vận lấy tiền tố thế hệ từ khóa nguyên tử `INCR vrp:global_route_epoch` lưu bền vững trên Redis ghép với số thứ tự nội bộ `route_seq`, đảm bảo mã phiên bản lộ trình luôn tăng đơn điệu ngay cả khi container `routing_api` khởi động lại. Khi có sự kiện đổi tuyến (`DAY_START`, `ORDER_ADDED`, `WEATHER_REOPT`), `VehicleEventHub` chỉ phát gói JSON thông báo siêu nhẹ (`~180 bytes` gồm `session_id`, `route_epoch` và danh sách mã xe bị đổi; hàng đợi mỗi client tự bỏ bản thông báo cũ nếu client đọc chậm). Trong lúc xếp lịch đầu ngày, máy chủ mở thêm luồng SSE `/vrp/plan/jobs/{job_id}/stream` đẩy trạng thái từng bước (`TodoQueue`) lên giao diện theo thời gian thực.
+- **Mã nguồn:** [event_hub.py](file:///d:/Project/Google%20Maps/app/vrp/event_hub.py), [progress.py](file:///d:/Project/Google%20Maps/app/vrp/progress.py), [session_store.py](file:///d:/Project/Google%20Maps/app/vrp/session_store.py).
+
+### 4. Giao diện bản đồ ES Modules tách nhịp vẽ và đóng gói Docker Multi-stage
+- **Nhiệm vụ:** Giữ khung hình bản đồ mượt ở 60 FPS khi mô phỏng xe chạy song song với các đợt tải lộ trình mới, đồng thời tách gọn môi trường biên dịch khỏi image vận hành.
+- **Cơ chế chính:** Mã nguồn giao diện (`app/static/js/`) tách vòng lặp `requestAnimationFrame` nội suy vị trí xe trên bản đồ Leaflet độc lập hoàn toàn với cờ chờ mạng `fetch`, chỉ thay thế lớp đường vẽ của những xe nằm trong danh sách `changed_vehicles` khi `route_epoch` mới lớn hơn bản đang hiển thị. Ở tầng hạ tầng, `Dockerfile` chia 2 giai đoạn: `builder` biên dịch `routing_engine*.so` với `-O3 -flto`, `runner` chỉ giữ thư viện chạy (`libsqlite3-0`, `libgomp1`), đặt dưới giới hạn bộ nhớ rõ ràng `mem_limit: 6800m` trong `docker-compose.yml` và chặn toàn bộ đường dẫn nội bộ `/admin/*` ngay tại `nginx.conf`.
+- **Mã nguồn:** `app/static/`, [Dockerfile](file:///d:/Project/Google%20Maps/Dockerfile), [docker-compose.yml](file:///d:/Project/Google%20Maps/docker-compose.yml), [nginx.conf](file:///d:/Project/Google%20Maps/nginx.conf).
+
+## Dẫn chứng kiểm thử và hiệu năng thực nghiệm (Evidence)
+
+- **Cắt giảm `91%` kích thước gói tin và `4,4 - 5,0x` độ trễ HTTP E2E:** Tuyến xuyên bang dài `818 km` (`7.847` đỉnh) giảm từ `212,9 KB` JSON tọa độ thô xuống `19,4 KB` `Polyline5` + `gzip`, hạ thời gian phản hồi HTTP E2E từ `64,58 - 72,86 ms` xuống `14,52 ms`.
+- **Tăng thông lượng gom lô C++ `3,14x` và tải hình học đội xe `2,5x`:** Batch `640` truy vấn trong `route_batch_cch` giảm từ `25,01 ms` (1 luồng) xuống `7,96 ms` (4 luồng) ([test_phase4_batch.cpp](file:///d:/Project/Google%20Maps/tests/cpp/test_phase4_batch.cpp)); tải lại hình học 12 xe sau bão qua `/geometry-batch` giảm từ `~1.412 ms` (12 request lẻ) xuống `~550 ms`.
+- **Kiểm chứng trực tiếp trên container Linux đang vận hành:** Chạy trọn vẹn bộ kiểm thử HTTP trực tiếp [test_matrix_api.py](file:///d:/Project/Google%20Maps/tests/test_matrix_api.py) (gồm cả ma trận `1.000 x 1.000`) và bài giải 200 đơn `wa_stress_200_orders.xlsx` giữ mức bộ nhớ `docker stats` ở `3,92 - 4,06 GiB / 6,64 GiB`, không phát sinh lỗi hay rò rỉ bộ nhớ.
+
+## Điểm mạnh, đánh đổi thiết kế và điểm yếu kỹ thuật
+
+### Điểm mạnh
+- **Tỷ lệ hiệu năng trên chi phí phần cứng rất cao:** Nhờ chạy 1 tiến trình Python kết hợp C++ nhả GIL và `mmap` Zero-Copy, một máy ảo đơn lẻ 8 GB RAM xử lý trọn vẹn cả bản đồ 53,28 triệu cung lẫn bộ giải VRP đa luồng mà không cần cụm dịch vụ phân tán phức tạp.
+- **Chịu lỗi mất kết nối Redis êm ái (Graceful Degradation):** Nếu Redis tạm thời không khả dụng, `app/main.py` tự chuyển sang chạy trực tiếp không cache và cấp `route_epoch` cục bộ trong bộ nhớ thay vì làm sập API.
+- **Chống đua dữ liệu giao diện:** Kết hợp khóa phiên bản `route_epoch` đơn điệu với tín hiệu SSE/WS nhẹ giúp giao diện không bao giờ vẽ đè gói phản hồi mạng đến muộn lên lịch trình mới hơn.
+
+### Các đánh đổi thiết kế kỹ thuật (Trade-offs)
+
+| Quyết định chọn (A) thay vì (B) | Được gì | Cái giá phải trả | Khi nào cần đổi hướng |
+|:---|:---|:---|:---|
+| **Chạy `1 Uvicorn Worker` + C++ ThreadPool nhả GIL thay vì `4 - 8 Uvicorn Workers` đa tiến trình** | Tránh nhân bản `~3,6 GiB` dữ liệu trọng số động (`RssAnon`) lên nhiều lần và cho phép mọi request dùng chung trực tiếp bể cache hồ sơ xe tải trong C++. | Mất khả năng cách ly sự cố giữa các worker trên cùng máy (nếu tiến trình gặp lỗi segmentation fault thì toàn bộ cổng API phải đợi Docker khởi động lại vài giây) và các tác vụ thuần Python giữ GIL sẽ dùng chung 1 luồng sự kiện `uvloop`. | Khi cần độ sẵn sàng cao không gián đoạn (`99,99%`), phải chạy tối thiểu 2 máy chủ/container độc lập đặt sau bộ cân bằng tải. |
+| **Đẩy gói tín hiệu mỏng `~180 B` qua SSE/WS + client chủ động kéo `/geometry-batch` thay vì bơm thẳng hình học đường đi qua WebSocket** | Giữ kênh sự kiện thời gian thực cực nhẹ, tự gộp bỏ được các bản cập nhật cũ khi mạng khách chậm và tận dụng trọn vẹn nén `gzip` HTTP cùng cache Redis `MGET`. | Tốn thêm 1 vòng gọi HTTP RTT (`POST /geometry-batch`) từ trình duyệt lên máy chủ sau khi nhận tín hiệu báo đổi tuyến. | Khi chỉ truyền tọa độ chấm GPS đơn lẻ của từng đầu xe mỗi giây (dữ liệu nhỏ vài chục byte thì đẩy thẳng trong khung WebSocket lợi hơn). |
+| **Giữ trạng thái phiên điều vận trong RAM + SQLite WAL cục bộ thay vì đẩy toàn bộ sang PostgreSQL ngoài ở mọi thao tác** | Tốc độ đọc/ghi ma trận phiên và chèn đơn đạt mức vài phần nghìn giây mà không tốn chi phí tuần tự hóa mảng lớn qua mạng sang DB server. | Phiên điều vận đang mở gắn chặt với ổ đĩa và bộ nhớ của máy chủ hiện tại (stateful node), không thể chia tải ngẫu nhiên từng request của cùng một phiên sang máy chủ khác nếu chưa chuyển kho phiên ra DB tập trung. | Khi triển khai hệ thống đa chi nhánh và trợ lý AI đối soát tài chính có phân quyền theo dòng dữ liệu (đã lên kế hoạch chuyển phần dữ liệu vận hành sang PostgreSQL RLS ở Phase 8). |
+
+### Điểm yếu và nợ kỹ thuật còn tồn tại
+- **Hiệu năng lần chạm đĩa đầu tiên trên Windows Docker Desktop bị giới hạn bởi cầu `9p` WSL2:** Khi mount thư mục `./data` trực tiếp từ ổ NTFS của Windows sang máy ảo Linux qua giao thức `9p`, lượt quét tuần tự `1,27 GiB` đầu tiên lúc vừa bật container chậm hơn khoảng 2 - 3 lần so với đặt dữ liệu trên ổ `ext4` Linux gốc (sau khi đã vào Linux Page Cache thì tốc độ truy vấn ngang nhau).
+- **Chưa tích hợp tầng xác thực JWT và phân quyền RBAC/RLS:** Hiện mới khóa `/admin/*` ở tầng mạng nội bộ Nginx; toàn bộ cơ chế phân quyền người dùng ứng dụng, PostgreSQL Row-Level Security và cổng công cụ MCP đã được thiết kế riêng cho đợt triển khai Phase 8 - Phase 10 ([AgentOptimization.md](../../AgentOptimization.md), [UpcomingPlan.md](../../UpcomingPlan.md)).
