@@ -7,26 +7,12 @@ services:
     volumes:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
       - ./app/static:/usr/share/nginx/html:ro   # serve frontend trực tiếp
+    mem_limit: ${NGINX_MEM_LIMIT:-64m}
+    memswap_limit: ${NGINX_MEM_LIMIT:-64m}
     depends_on:
-      - api
-    restart: unless-stopped
-
-  api:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: routing_api
-    expose:
-      - "8000"
-    volumes:
-      - ./data:/app/data
-      - ./models:/app/models:ro
-      - ./config:/app/config:ro
-      - ./app:/app/app   # mount app code — thay đổi Python có hiệu lực ngay khi restart
-    env_file:
-      - .env
-    depends_on:
-      - redis
+      - weather-ml
+      - map-matrix
+      - vrp-solver
     restart: unless-stopped
 
   redis:
@@ -36,8 +22,109 @@ services:
       - "6379"
     volumes:
       - redis_data:/data
-    command: redis-server --save 60 1 --maxmemory 512mb --maxmemory-policy allkeys-lru
+    command: redis-server --save 60 1 --maxmemory 128mb --maxmemory-policy allkeys-lru
+    mem_limit: ${REDIS_MEM_LIMIT:-192m}
+    memswap_limit: ${REDIS_MEM_LIMIT:-192m}
+    restart: unless-stopped
+
+  weather-ml:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner-weather
+    container_name: routing_weather_ml
+    expose:
+      - "8003"
+    volumes:
+      - ./data:/app/data:ro
+      - ./models:/app/models:ro
+      - ./config:/app/config:ro
+      - ./app:/app/app:ro
+    env_file:
+      - .env
+    environment:
+      SERVICE_APP: "app.services.weather_app:app"
+      SERVICE_PORT: "8003"
+      DATA_DIR: "/app/data"
+      REDIS_URL: "redis://redis:6379"
+      PHASE7_BG_ENABLED: "${PHASE7_BG_ENABLED:-1}"
+    mem_limit: ${WEATHER_ML_MEM_LIMIT:-384m}
+    memswap_limit: ${WEATHER_ML_MEM_LIMIT:-384m}
+    depends_on:
+      - redis
+    restart: unless-stopped
+
+  map-matrix:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner-map
+    container_name: routing_map_matrix
+    expose:
+      - "8001"
+    volumes:
+      - ./data:/app/data:ro
+      - ./models:/app/models:ro
+      - ./config:/app/config:ro
+      - ./app:/app/app:ro
+      - map_bin_data:/var/lib/routing_data
+      - shared_routing_metrics:/dev/shm/routing_metrics
+    env_file:
+      - .env
+    environment:
+      SERVICE_APP: "app.services.map_matrix_app:app"
+      SERVICE_PORT: "8001"
+      DATA_DIR: "/app/data"
+      FAST_LOCAL_DATA_DIR: "${FAST_LOCAL_DATA_DIR:-/var/lib/routing_data}"
+      REDIS_URL: "redis://redis:6379"
+      SHARED_METRIC_DIR: "/dev/shm/routing_metrics"
+      ENABLE_WEATHER_APPLIER: "${ENABLE_WEATHER_APPLIER:-1}"
+      ROUTING_USE_MMAP: "${ROUTING_USE_MMAP:-1}"
+      ROUTING_CACHE_ORIG_ARCS: "${ROUTING_CACHE_ORIG_ARCS:-0}"
+      ROUTING_MAX_RAM_PROFILES: "${ROUTING_MAX_RAM_PROFILES:-0}"
+      ROUTING_EVICT_COLD_PAGES: "${ROUTING_EVICT_COLD_PAGES:-0}"
+      MALLOC_ARENA_MAX: "${MALLOC_ARENA_MAX:-2}"
+    mem_limit: ${MAP_MATRIX_MEM_LIMIT:-3400m}
+    memswap_limit: ${MAP_MATRIX_MEM_LIMIT:-3400m}
+    depends_on:
+      - redis
+    restart: unless-stopped
+
+  vrp-solver:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner-vrp
+    container_name: routing_vrp_solver
+    expose:
+      - "8002"
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models:ro
+      - ./config:/app/config:ro
+      - ./app:/app/app
+    env_file:
+      - .env
+    environment:
+      SERVICE_APP: "app.services.vrp_app:app"
+      SERVICE_PORT: "8002"
+      DATA_DIR: "/app/data"
+      REDIS_URL: "redis://redis:6379"
+      MAP_MATRIX_URL: "http://map-matrix:8001"
+      WEATHER_ML_URL: "http://weather-ml:8003"
+    mem_limit: ${VRP_SOLVER_MEM_LIMIT:-640m}
+    memswap_limit: ${VRP_SOLVER_MEM_LIMIT:-640m}
+    depends_on:
+      - redis
+      - map-matrix
     restart: unless-stopped
 
 volumes:
   redis_data:
+  map_bin_data:
+  shared_routing_metrics:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=2048m,mode=1777"
