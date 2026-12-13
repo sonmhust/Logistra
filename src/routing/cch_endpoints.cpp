@@ -9,6 +9,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -66,6 +67,7 @@ struct CachedCompactProfileEntry {
 
 struct WeatherCacheState {
     std::mutex mtx;
+    std::mutex reload_mtx;
     std::mutex profile_mtx;
     std::mutex customize_mtx;
     std::condition_variable build_cv;
@@ -77,7 +79,7 @@ struct WeatherCacheState {
     double grid_min_lat = 0.0;
     double grid_min_lon = 0.0;
     bool has_arc_classes = false;
-    std::vector<OrigWeatherArc> orig_arcs;
+    std::shared_ptr<const std::vector<OrigWeatherArc>> orig_arcs;
 
     // Bể RAM Aging-LFU cho CCHCompactProfileMetric (406.5 MiB / hồ sơ, không ghi đĩa)
     size_t max_ram_profiles = 3;
@@ -93,6 +95,32 @@ struct WeatherCacheState {
 };
 
 namespace {
+
+static bool isOrigArcCacheEnabled() noexcept {
+    const char* env = std::getenv("ROUTING_CACHE_ORIG_ARCS");
+    if (!env || env[0] == '\0') return true;
+    return !(env[0] == '0' || env[0] == 'f' || env[0] == 'F' || env[0] == 'n' || env[0] == 'N');
+}
+
+static WeatherCacheState& ensureWeatherCache(const CCHEngineContext& ctx) {
+    static std::mutex g_wc_init_mtx;
+    std::lock_guard<std::mutex> lk(g_wc_init_mtx);
+    if (!ctx.weather_cache) {
+        auto wc_ptr = std::make_shared<WeatherCacheState>();
+        if (const char* env_slots = std::getenv("ROUTING_MAX_RAM_PROFILES")) {
+            if (*env_slots != '\0') {
+                char* endp = nullptr;
+                unsigned long parsed = std::strtoul(env_slots, &endp, 10);
+                if (endp != env_slots) {
+                    if (parsed > 16UL) parsed = 16UL;
+                    wc_ptr->max_ram_profiles = static_cast<size_t>(parsed);
+                }
+            }
+        }
+        ctx.weather_cache = std::move(wc_ptr);
+    }
+    return *ctx.weather_cache;
+}
 
 // Sharded LRU Snap Cache riêng cho CCH (thread-safe, 16 shards × 64 entries)
 struct CCHSnapKey {
@@ -146,26 +174,38 @@ struct CCHSnapShard {
 static constexpr size_t CCH_SNAP_SHARDS = 16;
 static std::array<CCHSnapShard, CCH_SNAP_SHARDS> g_cch_snap_shards;
 
-// Tra cứu chi phí cạnh trực tiếp (old_u -> old_v) trong CCHMetric
+// Tra cứu chi phí cạnh gốc trực tiếp (old_u -> old_v) trong CCHMetric.
+// Nếu cung trên CCH chỉ là cung tắt qua đỉnh trung gian (mid != CCH_NO_NODE) hoặc không thuộc lớp đường gốc,
+// trả về W_INF để không bao giờ cho phép đi ngược chiều trên đường một chiều.
 static uint32_t lookupEdgeWeightDS(const CCHTopology& topo, const CCHMetric& metric,
-                                   uint32_t old_u, uint32_t old_v)
+                                   uint32_t old_u, uint32_t old_v,
+                                   const CCHEngineContext* ctx = nullptr)
 {
     if (old_u >= topo.num_nodes || old_v >= topo.num_nodes || old_u == old_v) return W_INF;
     uint32_t ru = topo.rank[old_u];
     uint32_t rv = topo.rank[old_v];
-    if (ru < rv) {
-        uint32_t arc = topo.findArc(ru, rv);
-        return (arc != CCH_NO_ARC) ? metric.mu[arc] : W_INF;
-    } else {
-        uint32_t arc = topo.findArc(rv, ru);
-        return (arc != CCH_NO_ARC) ? metric.md[arc] : W_INF;
+    const bool is_up = (ru < rv);
+    const uint32_t arc = is_up ? topo.findArc(ru, rv) : topo.findArc(rv, ru);
+    if (arc == CCH_NO_ARC) return W_INF;
+    if (ctx && ctx->has_arc_classes &&
+        ctx->arc_class_u.size() == topo.num_arcs && ctx->arc_class_d.size() == topo.num_arcs) {
+        const uint8_t c = is_up ? ctx->arc_class_u[arc] : ctx->arc_class_d[arc];
+        if (c == CCH_ARC_CLASS_NONE) return W_INF;
     }
+    const auto& mid_vec = is_up ? metric.mid_u : metric.mid_d;
+    if (arc < mid_vec.size() && mid_vec[arc] != CCH_NO_NODE) return W_INF;
+    return is_up ? metric.mu[arc] : metric.md[arc];
 }
 
-static uint32_t lookupCompactEdgeWeightDS(const CCHTopology& topo, const CCHCompactProfileMetric& metric,
-                                          uint32_t old_u, uint32_t old_v)
+static uint32_t lookupCompactEdgeWeightDS(const CCHTopology& topo,
+                                          const CCHCompactProfileMetric& metric,
+                                          const CCHMetric& time_metric,
+                                          uint32_t old_u, uint32_t old_v,
+                                          const CCHEngineContext* ctx = nullptr,
+                                          const RoutingVehicleProfile* profile = nullptr)
 {
-    if (old_u >= topo.num_nodes || old_v >= topo.num_nodes || old_u == old_v) return W_INF;
+    if (lookupEdgeWeightDS(topo, time_metric, old_u, old_v, ctx) >= W_INF) return W_INF;
+    if (ctx && profile && !isEdgeAllowedForProfile(*ctx, old_u, old_v, *profile)) return W_INF;
     uint32_t ru = topo.rank[old_u];
     uint32_t rv = topo.rank[old_v];
     if (ru < rv) {
@@ -335,8 +375,18 @@ uint32_t computeLargestSCC(const CCHTopology& topo,
     return best_count;
 }
 
+uint32_t computeLargestSCC(const CCHTopology& topo,
+                           const CCHMetric& metric,
+                           VecOrSpan<uint8_t>& out_in_largest_scc)
+{
+    std::vector<uint8_t> vec;
+    uint32_t cnt = computeLargestSCC(topo, metric, vec);
+    out_in_largest_scc = std::move(vec);
+    return cnt;
+}
+
 bool saveSCCMask(const std::string& mask_path, uint32_t num_nodes,
-                 uint32_t largest_scc_nodes, const std::vector<uint8_t>& mask)
+                 uint32_t largest_scc_nodes, const VecOrSpan<uint8_t>& mask)
 {
     if (mask.size() != num_nodes) return false;
     std::ofstream out(mask_path, std::ios::binary | std::ios::trunc);
@@ -354,9 +404,32 @@ bool saveSCCMask(const std::string& mask_path, uint32_t num_nodes,
     return static_cast<bool>(out);
 }
 
-bool loadSCCMask(const std::string& mask_path, uint32_t expected_num_nodes,
-                 uint32_t& out_largest_scc_nodes, std::vector<uint8_t>& out_mask)
+bool loadSCCMaskMapped(const std::string& mask_path, uint32_t expected_num_nodes,
+                       uint32_t& out_largest_scc_nodes, VecOrSpan<uint8_t>& out_mask)
 {
+    static constexpr size_t SCC_HDR_BYTES = 16;
+    if (isRoutingMmapEnabled()) {
+        auto mf = MappedFile::openReadOnly(mask_path);
+        if (!mf || mf->size() != SCC_HDR_BYTES + static_cast<size_t>(expected_num_nodes)) {
+            return false;
+        }
+        uint32_t magic = 0, version = 0, file_nodes = 0, largest = 0;
+        std::memcpy(&magic,      mf->data() + 0,  4);
+        std::memcpy(&version,    mf->data() + 4,  4);
+        std::memcpy(&file_nodes, mf->data() + 8,  4);
+        std::memcpy(&largest,    mf->data() + 12, 4);
+        if (magic != 0x4D434353u || version != 1u || file_nodes != expected_num_nodes) {
+            return false;
+        }
+        VecOrSpan<uint8_t> mapped;
+        if (!mapped.bindMapped(mf, mf->data() + SCC_HDR_BYTES, expected_num_nodes)) {
+            return false;
+        }
+        out_largest_scc_nodes = largest;
+        out_mask = std::move(mapped);
+        return true;
+    }
+
     std::ifstream in(mask_path, std::ios::binary);
     if (!in) return false;
 
@@ -374,8 +447,22 @@ bool loadSCCMask(const std::string& mask_path, uint32_t expected_num_nodes,
         in.read(reinterpret_cast<char*>(buf.data()), file_nodes);
         if (!in) return false;
     }
+    if (in.peek() != std::char_traits<char>::eof()) {
+        return false;
+    }
     out_largest_scc_nodes = largest;
     out_mask = std::move(buf);
+    return true;
+}
+
+bool loadSCCMask(const std::string& mask_path, uint32_t expected_num_nodes,
+                 uint32_t& out_largest_scc_nodes, std::vector<uint8_t>& out_mask)
+{
+    VecOrSpan<uint8_t> sp;
+    if (!loadSCCMaskMapped(mask_path, expected_num_nodes, out_largest_scc_nodes, sp)) {
+        return false;
+    }
+    out_mask = sp.toVector();
     return true;
 }
 
@@ -408,7 +495,7 @@ bool setCCHArcClasses(CCHEngineContext& ctx,
     ctx.arc_class_error.clear();
     if (ctx.weather_cache) {
         std::lock_guard<std::mutex> lk(ctx.weather_cache->mtx);
-        ctx.weather_cache->orig_arcs.clear();
+        ctx.weather_cache->orig_arcs.reset();
     }
     return true;
 }
@@ -421,9 +508,9 @@ bool loadCCHArcClassesContext(CCHEngineContext& ctx,
         ctx.has_arc_classes = false;
         return false;
     }
-    std::vector<uint8_t> cu, cd;
+    VecOrSpan<uint8_t> cu, cd;
     std::string err;
-    if (!loadCCHArcClasses(*ctx.topo, cu, cd, arc_class_path, &err)) {
+    if (!loadCCHArcClassesMapped(*ctx.topo, cu, cd, arc_class_path, &err)) {
         ctx.arc_class_u.clear();
         ctx.arc_class_d.clear();
         ctx.has_arc_classes = false;
@@ -438,7 +525,7 @@ bool loadCCHArcClassesContext(CCHEngineContext& ctx,
     ctx.arc_class_error.clear();
     if (ctx.weather_cache) {
         std::lock_guard<std::mutex> lk(ctx.weather_cache->mtx);
-        ctx.weather_cache->orig_arcs.clear();
+        ctx.weather_cache->orig_arcs.reset();
     }
     return true;
 }
@@ -450,13 +537,14 @@ bool loadCCHContext(CCHEngineContext& ctx,
                     const std::string& arc_restr_path)
 {
     auto topo = std::make_shared<CCHTopology>();
-    std::vector<double> lat_r, lon_r;
-    if (!loadCCHTopology(*topo, lat_r, lon_r, topo_path)) {
+    VecOrSpan<LatLonPair> loaded_coords;
+    double bounds6[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    if (!loadCCHTopologyMapped(*topo, loaded_coords, bounds6, topo_path, nullptr)) {
         return false;
     }
 
     auto metric = std::make_shared<CCHMetric>();
-    if (!loadCCHMetric(*metric, metric_path)) {
+    if (!loadCCHMetricMapped(*metric, metric_path)) {
         return false;
     }
     if (metric->num_arcs != topo->num_arcs) {
@@ -479,11 +567,11 @@ bool loadCCHContext(CCHEngineContext& ctx,
         }
     }
 
-    std::vector<uint8_t> loaded_cu, loaded_cd;
+    VecOrSpan<uint8_t> loaded_cu, loaded_cd;
     bool loaded_has_ac = false;
     if (!resolved_ac_path.empty()) {
         std::string err;
-        if (!loadCCHArcClasses(*topo, loaded_cu, loaded_cd, resolved_ac_path, &err)) {
+        if (!loadCCHArcClassesMapped(*topo, loaded_cu, loaded_cd, resolved_ac_path, &err)) {
             ctx.arc_class_error = err;
             ctx.has_arc_classes = false;
             std::cerr << "[loadCCHContext] Rejected arc class file '" << resolved_ac_path
@@ -530,34 +618,20 @@ bool loadCCHContext(CCHEngineContext& ctx,
     ctx.arc_restrictions_error.clear();
     if (ctx.weather_cache) {
         std::lock_guard<std::mutex> lk(ctx.weather_cache->mtx);
-        ctx.weather_cache->orig_arcs.clear();
+        ctx.weather_cache->orig_arcs.reset();
     }
-    ctx.lat.resize(topo->num_nodes);
-    ctx.lon.resize(topo->num_nodes);
-
-    double sum_lat = 0.0, sum_lon = 0.0;
-    double min_la = 90.0, max_la = -90.0;
-    double min_lo = 180.0, max_lo = -180.0;
-    for (uint32_t r = 0; r < topo->num_nodes; ++r) {
-        uint32_t old_id = topo->order[r];
-        double la = lat_r[r];
-        double lo = lon_r[r];
-        ctx.lat[old_id] = la;
-        ctx.lon[old_id] = lo;
-        sum_lat += la;
-        sum_lon += lo;
-        if (la < min_la) min_la = la;
-        if (la > max_la) max_la = la;
-        if (lo < min_lo) min_lo = lo;
-        if (lo > max_lo) max_lo = lo;
-    }
+    ctx.coords = std::move(loaded_coords);
+    ctx.lat.clear();
+    ctx.lat.shrink_to_fit();
+    ctx.lon.clear();
+    ctx.lon.shrink_to_fit();
     if (topo->num_nodes > 0) {
-        ctx.center_lat = sum_lat / static_cast<double>(topo->num_nodes);
-        ctx.center_lon = sum_lon / static_cast<double>(topo->num_nodes);
-        ctx.min_lat = min_la;
-        ctx.max_lat = max_la;
-        ctx.min_lon = min_lo;
-        ctx.max_lon = max_lo;
+        ctx.center_lat = bounds6[0];
+        ctx.center_lon = bounds6[1];
+        ctx.min_lat    = bounds6[2];
+        ctx.max_lat    = bounds6[3];
+        ctx.min_lon    = bounds6[4];
+        ctx.max_lon    = bounds6[5];
     }
 
     auto snap = std::make_shared<MetricSnapshot>();
@@ -570,6 +644,7 @@ bool loadCCHContext(CCHEngineContext& ctx,
     ctx.base_snapshot = snap;
     ctx.store.publish(std::move(snap));
 
+    (void)ensureWeatherCache(ctx);
     clearCCHSnapCache();
     ensureCCHLevelSchedule(*topo);
 
@@ -579,10 +654,13 @@ bool loadCCHContext(CCHEngineContext& ctx,
     if (slash != std::string::npos) {
         mask_path = topo_path.substr(0, slash + 1) + "scc_mask.bin";
     }
-    if (!loadSCCMask(mask_path, topo->num_nodes, ctx.largest_scc_nodes, ctx.in_largest_scc)) {
+    if (!loadSCCMaskMapped(mask_path, topo->num_nodes, ctx.largest_scc_nodes, ctx.in_largest_scc)) {
         ctx.largest_scc_nodes = computeLargestSCC(*topo, *metric, ctx.in_largest_scc);
-        saveSCCMask(mask_path, topo->num_nodes, ctx.largest_scc_nodes, ctx.in_largest_scc);
+        if (saveSCCMask(mask_path, topo->num_nodes, ctx.largest_scc_nodes, ctx.in_largest_scc)) {
+            (void)loadSCCMaskMapped(mask_path, topo->num_nodes, ctx.largest_scc_nodes, ctx.in_largest_scc);
+        }
     }
+    topo->releaseColdPages();
     return true;
 }
 
@@ -601,23 +679,33 @@ SnapResult snapNearestCCHCached(const SnapTree& tree,
     }
 
     // Chỉ snap vào cạnh thuộc Largest SCC của MODE_CAR (tránh đảo cô lập, ngõ cụt 1 chiều và footway)
-    auto snap_base = ctx.base_snapshot ? ctx.base_snapshot : ctx.store.acquire();
+    auto snap_base = (ctx.base_snapshot && ctx.base_snapshot->metric && !ctx.base_snapshot->metric->pages_evicted)
+        ? ctx.base_snapshot
+        : ctx.store.acquire();
     SnapResult res;
     if (ctx.topo && snap_base && snap_base->metric) {
         const CCHTopology& topo = *ctx.topo;
         const CCHMetric& met = *snap_base->metric;
         const bool use_scc = (ctx.in_largest_scc.size() == topo.num_nodes);
-        res = snapNearestCoordsFiltered(tree, ctx.lat, ctx.lon, lat, lon,
-            [&](uint32_t u, uint32_t v) -> bool {
-                if (use_scc && (u >= topo.num_nodes || v >= topo.num_nodes ||
-                                !ctx.in_largest_scc[u] || !ctx.in_largest_scc[v])) {
-                    return false;
-                }
-                return lookupEdgeWeightDS(topo, met, u, v) < W_INF ||
-                       lookupEdgeWeightDS(topo, met, v, u) < W_INF;
-            });
+        auto filter_fn = [&](uint32_t u, uint32_t v) -> bool {
+            if (use_scc && (u >= topo.num_nodes || v >= topo.num_nodes ||
+                            !ctx.in_largest_scc[u] || !ctx.in_largest_scc[v])) {
+                return false;
+            }
+            return lookupEdgeWeightDS(topo, met, u, v, &ctx) < W_INF ||
+                   lookupEdgeWeightDS(topo, met, v, u, &ctx) < W_INF;
+        };
+        if (!ctx.coords.empty()) {
+            res = snapNearestLatLonFiltered(tree, ctx.coords.data(), static_cast<uint32_t>(ctx.coords.size()), lat, lon, filter_fn);
+        } else {
+            res = snapNearestCoordsFiltered(tree, ctx.lat, ctx.lon, lat, lon, filter_fn);
+        }
     } else {
-        res = snapNearestCoords(tree, ctx.lat, ctx.lon, lat, lon);
+        if (!ctx.coords.empty()) {
+            res = snapNearestLatLon(tree, ctx.coords.data(), static_cast<uint32_t>(ctx.coords.size()), lat, lon);
+        } else {
+            res = snapNearestCoords(tree, ctx.lat, ctx.lon, lat, lon);
+        }
     }
 
     g_cch_snap_shards[idx].put(key, res);
@@ -645,10 +733,10 @@ CCHRouteResult findShortestPathCCHEndpoints(const CCHEngineContext& ctx,
     double t_s = snap_from.t;
     double t_t = snap_to.t;
 
-    uint32_t w_s_fwd = lookupEdgeWeightDS(topo, metric, u_s, v_s);
-    uint32_t w_s_rev = lookupEdgeWeightDS(topo, metric, v_s, u_s);
-    uint32_t w_t_fwd = lookupEdgeWeightDS(topo, metric, u_t, v_t);
-    uint32_t w_t_rev = lookupEdgeWeightDS(topo, metric, v_t, u_t);
+    uint32_t w_s_fwd = lookupEdgeWeightDS(topo, metric, u_s, v_s, &ctx);
+    uint32_t w_s_rev = lookupEdgeWeightDS(topo, metric, v_s, u_s, &ctx);
+    uint32_t w_t_fwd = lookupEdgeWeightDS(topo, metric, u_t, v_t, &ctx);
+    uint32_t w_t_rev = lookupEdgeWeightDS(topo, metric, v_t, u_t, &ctx);
 
     // 1. Trường hợp cùng cạnh (same edge)
     if (u_s == u_t && v_s == v_t) {
@@ -713,7 +801,7 @@ CCHRouteResult findShortestPathCCHEndpoints(const CCHEngineContext& ctx,
     result.path_coords.reserve(result.path_nodes.size() + 2);
     result.path_coords.push_back({snap_from.proj_lat, snap_from.proj_lon});
     for (uint32_t nid : result.path_nodes) {
-        result.path_coords.push_back({ctx.lat[nid], ctx.lon[nid]});
+        result.path_coords.push_back({ctx.nodeLat(nid), ctx.nodeLon(nid)});
     }
     result.path_coords.push_back({snap_to.proj_lat, snap_to.proj_lon});
 
@@ -726,60 +814,259 @@ CCHRouteResult findShortestPathCCHEndpoints(const CCHEngineContext& ctx,
     return result;
 }
 
-uint64_t applyWeatherGridOverrides(CCHEngineContext& ctx,
-                                   const WeatherGrid& grid,
-                                   const std::vector<double>& cell_speed_mult,
-                                   const std::string& source,
-                                   uint32_t num_threads)
-{
-    if (!ctx.topo || !ctx.base_snapshot || !ctx.base_snapshot->metric) {
-        return 0;
-    }
-    auto cur_snap = ctx.store.acquire();
-    uint64_t cur_ver = cur_snap ? cur_snap->version : ctx.base_snapshot->version;
-    cur_snap.reset(); // Giải phóng tham chiếu snapshot cũ ngay để publish() thu hồi RAM tức thì
-    uint64_t next_ver = cur_ver + 1;
-    int64_t unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+namespace {
 
-    bool any_modified = false;
-    uint32_t n_cells = grid.numCells();
-    uint32_t n_slots = n_cells * 4u;
+bool buildWeatherSlotTable(const WeatherGrid& grid,
+                           const std::vector<double>& cell_speed_mult,
+                           std::vector<double>& slot_inv_mult,
+                           std::vector<uint8_t>& slot_state)
+{
+    const uint32_t n_cells = grid.numCells();
+    const uint32_t n_slots = n_cells * 4u;
     const bool per_class_input = (n_cells > 0 && cell_speed_mult.size() == n_slots);
 
-    if (per_class_input) {
-        for (uint32_t idx = 0; idx < n_slots; ++idx) {
-            if (std::abs(cell_speed_mult[idx] - 1.0) > 1e-4) {
+    slot_inv_mult.assign(n_slots, 1.0);
+    slot_state.assign(n_slots, 0u);
+
+    bool any_modified = false;
+    for (uint32_t cid = 0; cid < n_cells; ++cid) {
+        for (uint32_t rc = 0; rc < 4u; ++rc) {
+            uint32_t idx = cid * 4u + rc;
+            double sp = 1.0;
+            if (per_class_input) {
+                sp = cell_speed_mult[idx];
+            } else if (cid < cell_speed_mult.size()) {
+                sp = cell_speed_mult[cid];
+            }
+            if (std::isnan(sp)) {
+                // NaN -> giữ nguyên 1.0 an toàn
+                continue;
+            }
+            if (std::isinf(sp)) {
                 any_modified = true;
-                break;
+                if (sp < 0.0) {
+                    slot_state[idx] = 2u; // Đóng đường W_INF
+                } else {
+                    slot_state[idx] = 1u;
+                    slot_inv_mult[idx] = 1.0 / 1.5;
+                }
+                continue;
+            }
+            if (sp <= 0.0) {
+                any_modified = true;
+                slot_state[idx] = 2u;
+            } else if (std::abs(sp - 1.0) > 1e-4) {
+                any_modified = true;
+                slot_state[idx] = 1u;
+                double clamped = std::max(0.2, std::min(1.5, sp));
+                slot_inv_mult[idx] = 1.0 / clamped;
             }
         }
-    } else if (cell_speed_mult.size() >= n_cells) {
-        for (uint32_t cid = 0; cid < n_cells; ++cid) {
-            if (std::abs(cell_speed_mult[cid] - 1.0) > 1e-4) {
-                any_modified = true;
-                break;
-            }
+    }
+    return any_modified;
+}
+
+std::shared_ptr<const std::vector<OrigWeatherArc>> ensureWeatherOrigArcs(
+    const CCHEngineContext& ctx,
+    const WeatherGrid& grid,
+    const CCHMetric& base_met,
+    WeatherCacheState& wc)
+{
+    const CCHTopology& topo = *ctx.topo;
+    const uint32_t m = topo.num_arcs;
+    const uint32_t n_cells = grid.numCells();
+    const bool ctx_has_ac = (ctx.has_arc_classes &&
+                             ctx.arc_class_u.size() == m &&
+                             ctx.arc_class_d.size() == m);
+
+    std::lock_guard<std::mutex> lk(wc.mtx);
+    bool need_build_orig = (
+        wc.topology_id != ctx.topology_id ||
+        wc.grid_cells != n_cells ||
+        std::abs(wc.grid_cell_deg - grid.cell_size_deg) > 1e-9 ||
+        std::abs(wc.grid_min_lat - grid.min_lat) > 1e-9 ||
+        std::abs(wc.grid_min_lon - grid.min_lon) > 1e-9 ||
+        wc.has_arc_classes != ctx_has_ac ||
+        !wc.orig_arcs ||
+        wc.orig_arcs->empty()
+    );
+    if (need_build_orig) {
+        auto rebuilt = std::make_shared<std::vector<OrigWeatherArc>>();
+        rebuilt->reserve(m / 3 + 1);
+        for (uint32_t a = 0; a < m; ++a) {
+            bool orig_u = (base_met.mid_u[a] == CCH_NO_NODE && base_met.mu[a] < W_INF);
+            bool orig_d = (base_met.mid_d[a] == CCH_NO_NODE && base_met.md[a] < W_INF);
+            if (!orig_u && !orig_d) continue;
+            uint32_t u_old = topo.order[topo.up_tail[a]];
+            uint32_t v_old = topo.order[topo.up_head[a]];
+            double u_la = ctx.nodeLat(u_old), u_lo = ctx.nodeLon(u_old);
+            double v_la = ctx.nodeLat(v_old), v_lo = ctx.nodeLon(v_old);
+            double mid_lat = 0.5 * (u_la + v_la);
+            double mid_lon = 0.5 * (u_lo + v_lo);
+            uint8_t cu = orig_u
+                ? (ctx_has_ac && ctx.arc_class_u[a] < 4u ? ctx.arc_class_u[a] : 3u)
+                : CCH_ARC_CLASS_NONE;
+            uint8_t cd = orig_d
+                ? (ctx_has_ac && ctx.arc_class_d[a] < 4u ? ctx.arc_class_d[a] : 3u)
+                : CCH_ARC_CLASS_NONE;
+            rebuilt->push_back(OrigWeatherArc{
+                a,
+                grid.getCellId(mid_lat, mid_lon),
+                orig_u ? base_met.mu[a] : W_INF,
+                orig_d ? base_met.md[a] : W_INF,
+                static_cast<float>(haversine(u_la, u_lo, v_la, v_lo)),
+                cu,
+                cd,
+            });
         }
+        wc.orig_arcs = rebuilt;
+        wc.topology_id = ctx.topology_id;
+        wc.grid_cells = n_cells;
+        wc.grid_cell_deg = grid.cell_size_deg;
+        wc.grid_min_lat = grid.min_lat;
+        wc.grid_min_lon = grid.min_lon;
+        wc.has_arc_classes = ctx_has_ac;
+    }
+    return wc.orig_arcs;
+}
+
+std::shared_ptr<CCHMetric> buildCustomizedWeatherMetric(
+    const CCHEngineContext& ctx,
+    const WeatherGrid& grid,
+    const CCHMetric& base_met,
+    const std::vector<double>& slot_inv_mult,
+    const std::vector<uint8_t>& slot_state,
+    uint64_t next_ver,
+    uint32_t threads,
+    bool compute_congestion_codes,
+    WeatherCacheState& wc,
+    std::shared_ptr<CCHMetric> target_metric = nullptr)
+{
+    const CCHTopology& topo = *ctx.topo;
+    const uint32_t m = topo.num_arcs;
+    const uint32_t n_cells = grid.numCells();
+
+    auto orig_arcs_sp = ensureWeatherOrigArcs(ctx, grid, base_met, wc);
+    const std::vector<OrigWeatherArc>& orig_arcs = *orig_arcs_sp;
+    const uint32_t n_orig = static_cast<uint32_t>(orig_arcs.size());
+
+    std::shared_ptr<CCHMetric> new_metric;
+    if (target_metric && target_metric->num_arcs == m &&
+        target_metric->mu.size() == m && target_metric->md.size() == m &&
+        target_metric->mid_u.size() == m && target_metric->mid_d.size() == m) {
+        new_metric = std::move(target_metric);
     } else {
-        for (size_t cid = 0; cid < cell_speed_mult.size(); ++cid) {
-            if (std::abs(cell_speed_mult[cid] - 1.0) > 1e-4) {
-                any_modified = true;
-                break;
+        new_metric = std::make_shared<CCHMetric>();
+        new_metric->num_arcs = m;
+        new_metric->mu.resize(m);
+        new_metric->md.resize(m);
+        new_metric->mid_u.resize(m);
+        new_metric->mid_d.resize(m);
+    }
+    new_metric->keep_u.clear();
+    new_metric->keep_d.clear();
+    new_metric->pruned = false;
+    new_metric->version = next_ver;
+
+    auto reset_worker = [&](uint32_t t_idx) {
+        uint32_t chunk_m = (m + threads - 1) / threads;
+        uint32_t mb = t_idx * chunk_m;
+        if (mb < m) {
+            uint32_t me = std::min<uint32_t>(m, mb + chunk_m);
+            std::fill(new_metric->mu.mutBegin() + mb, new_metric->mu.mutBegin() + me, W_INF);
+            std::fill(new_metric->md.mutBegin() + mb, new_metric->md.mutBegin() + me, W_INF);
+            std::fill(new_metric->mid_u.mutBegin() + mb, new_metric->mid_u.mutBegin() + me, CCH_NO_NODE);
+            std::fill(new_metric->mid_d.mutBegin() + mb, new_metric->mid_d.mutBegin() + me, CCH_NO_NODE);
+        }
+    };
+
+    if (threads <= 1) {
+        reset_worker(0);
+    } else {
+        std::vector<std::thread> pool;
+        pool.reserve(threads);
+        for (uint32_t t = 0; t < threads; ++t) pool.emplace_back(reset_worker, t);
+        for (auto& th : pool) th.join();
+    }
+
+    auto scaleW = [](uint32_t w, double inv_sp) -> uint32_t {
+        double nw = std::round(static_cast<double>(w) * inv_sp);
+        if (nw < 1.0) nw = 1.0;
+        if (nw >= static_cast<double>(W_INF)) nw = static_cast<double>(W_INF - 1);
+        return static_cast<uint32_t>(nw);
+    };
+
+    auto scale_worker = [&](uint32_t beg, uint32_t end) {
+        for (uint32_t i = beg; i < end; ++i) {
+            const OrigWeatherArc& oa = orig_arcs[i];
+            uint32_t cid = oa.cell_id;
+            if (cid >= n_cells) {
+                if (oa.base_mu < W_INF) new_metric->mu.mut(oa.arc_id) = oa.base_mu;
+                if (oa.base_md < W_INF) new_metric->md.mut(oa.arc_id) = oa.base_md;
+                continue;
+            }
+
+            if (oa.base_mu < W_INF) {
+                uint32_t idx_u = cid * 4u + static_cast<uint32_t>(oa.class_u < 4u ? oa.class_u : 3u);
+                uint8_t st_u = slot_state[idx_u];
+                if (st_u == 0u) {
+                    new_metric->mu.mut(oa.arc_id) = oa.base_mu;
+                } else if (st_u == 1u) {
+                    new_metric->mu.mut(oa.arc_id) = scaleW(oa.base_mu, slot_inv_mult[idx_u]);
+                }
+            }
+
+            if (oa.base_md < W_INF) {
+                uint32_t idx_d = cid * 4u + static_cast<uint32_t>(oa.class_d < 4u ? oa.class_d : 3u);
+                uint8_t st_d = slot_state[idx_d];
+                if (st_d == 0u) {
+                    new_metric->md.mut(oa.arc_id) = oa.base_md;
+                } else if (st_d == 1u) {
+                    new_metric->md.mut(oa.arc_id) = scaleW(oa.base_md, slot_inv_mult[idx_d]);
+                }
+            }
+        }
+    };
+
+    if (threads <= 1) {
+        scale_worker(0, n_orig);
+    } else {
+        std::vector<std::thread> pool;
+        pool.reserve(threads);
+        uint32_t chunk = (n_orig + threads - 1) / threads;
+        for (uint32_t t = 0; t < threads; ++t) {
+            uint32_t beg = t * chunk;
+            if (beg >= n_orig) break;
+            uint32_t end = std::min<uint32_t>(n_orig, beg + chunk);
+            pool.emplace_back(scale_worker, beg, end);
+        }
+        for (auto& th : pool) th.join();
+    }
+
+    if (compute_congestion_codes && m > 0) {
+        if (new_metric->cong_u.isMappedWritable() && new_metric->cong_d.isMappedWritable() &&
+            new_metric->cong_u.size() == m && new_metric->cong_d.size() == m) {
+            std::memset(new_metric->cong_u.mutData(), 0, m);
+            std::memset(new_metric->cong_d.mutData(), 0, m);
+        } else {
+            new_metric->cong_u.assign(m, 0u);
+            new_metric->cong_d.assign(m, 0u);
+        }
+        for (const OrigWeatherArc& oa : orig_arcs) {
+            if (oa.base_mu < W_INF && new_metric->mu[oa.arc_id] < W_INF) {
+                new_metric->cong_u.mut(oa.arc_id) = encodeFuelCongestionCode(new_metric->mu[oa.arc_id], oa.base_mu);
+            }
+            if (oa.base_md < W_INF && new_metric->md[oa.arc_id] < W_INF) {
+                new_metric->cong_d.mut(oa.arc_id) = encodeFuelCongestionCode(new_metric->md[oa.arc_id], oa.base_md);
             }
         }
     }
 
-    if (!ctx.weather_cache) {
-        ctx.weather_cache = std::make_shared<WeatherCacheState>();
-    }
-    WeatherCacheState& wc = *ctx.weather_cache;
-    uint32_t m = ctx.topo->num_arcs;
-    uint32_t threads = num_threads == 0 ? std::max(1u, std::thread::hardware_concurrency()) : num_threads;
-    threads = std::min<uint32_t>(threads, std::max<uint32_t>(1u, m / 4096u + 1u));
+    customizeBasicParallel(topo, *new_metric, threads);
+    return new_metric;
+}
 
-    // Bước 1: Ghi nhớ danh sách hồ sơ xe chủ lực đang nằm trên RAM (theo thứ tự điểm Aging-LFU giảm dần)
-    // rồi giải phóng ngay các bản cũ (-1.19 GiB) trước khi cấp phát bản trọng số thời tiết mới.
+std::vector<RoutingVehicleProfile> popHotProfilesAndClearRamCache(WeatherCacheState& wc) {
     std::vector<RoutingVehicleProfile> hot_profiles;
     {
         std::lock_guard<std::mutex> prof_lk(wc.profile_mtx);
@@ -799,6 +1086,38 @@ uint64_t applyWeatherGridOverrides(CCHEngineContext& ctx,
             wc.ram_profiles.clear();
         }
     }
+    trimProcessHeap();
+    return hot_profiles;
+}
+
+} // namespace
+
+uint64_t applyWeatherGridOverrides(CCHEngineContext& ctx,
+                                   const WeatherGrid& grid,
+                                   const std::vector<double>& cell_speed_mult,
+                                   const std::string& source,
+                                   uint32_t num_threads)
+{
+    if (!ctx.topo || !ctx.base_snapshot || !ctx.base_snapshot->metric) {
+        return 0;
+    }
+    auto cur_snap = ctx.store.acquire();
+    uint64_t cur_ver = cur_snap ? cur_snap->version : ctx.base_snapshot->version;
+    cur_snap.reset(); // Giải phóng tham chiếu snapshot cũ ngay để publish() thu hồi RAM tức thì
+    uint64_t next_ver = cur_ver + 1;
+    int64_t unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
+    std::vector<double> slot_inv_mult;
+    std::vector<uint8_t> slot_state;
+    const bool any_modified = buildWeatherSlotTable(grid, cell_speed_mult, slot_inv_mult, slot_state);
+
+    WeatherCacheState& wc = ensureWeatherCache(ctx);
+    uint32_t m = ctx.topo->num_arcs;
+    uint32_t threads = num_threads == 0 ? std::max(1u, std::thread::hardware_concurrency()) : num_threads;
+    threads = std::min<uint32_t>(threads, std::max<uint32_t>(1u, m / 4096u + 1u));
+
+    std::vector<RoutingVehicleProfile> hot_profiles = popHotProfilesAndClearRamCache(wc);
     trimProcessHeap();
 
     // Nếu mọi mục đều bình thường (1.0) -> khôi phục nhanh từ base_snapshot mà không cần chạy customize nền
@@ -825,175 +1144,8 @@ uint64_t applyWeatherGridOverrides(CCHEngineContext& ctx,
     auto t0 = std::chrono::steady_clock::now();
     const CCHTopology& topo = *ctx.topo;
     const CCHMetric& base_met = *ctx.base_snapshot->metric;
-    const bool ctx_has_ac = (ctx.has_arc_classes &&
-                             ctx.arc_class_u.size() == m &&
-                             ctx.arc_class_d.size() == m);
-
-    bool need_build_orig = false;
-    {
-        std::lock_guard<std::mutex> lk(wc.mtx);
-        need_build_orig = (
-            wc.topology_id != ctx.topology_id ||
-            wc.grid_cells != n_cells ||
-            std::abs(wc.grid_cell_deg - grid.cell_size_deg) > 1e-9 ||
-            std::abs(wc.grid_min_lat - grid.min_lat) > 1e-9 ||
-            std::abs(wc.grid_min_lon - grid.min_lon) > 1e-9 ||
-            wc.has_arc_classes != ctx_has_ac ||
-            wc.orig_arcs.empty()
-        );
-        if (need_build_orig) {
-            std::vector<OrigWeatherArc>().swap(wc.orig_arcs);
-            std::vector<OrigWeatherArc> rebuilt;
-            rebuilt.reserve(m / 3 + 1);
-            for (uint32_t a = 0; a < m; ++a) {
-                bool orig_u = (base_met.mid_u[a] == CCH_NO_NODE && base_met.mu[a] < W_INF);
-                bool orig_d = (base_met.mid_d[a] == CCH_NO_NODE && base_met.md[a] < W_INF);
-                if (!orig_u && !orig_d) continue;
-                uint32_t u_old = topo.order[topo.up_tail[a]];
-                uint32_t v_old = topo.order[topo.up_head[a]];
-                double mid_lat = 0.5 * (ctx.lat[u_old] + ctx.lat[v_old]);
-                double mid_lon = 0.5 * (ctx.lon[u_old] + ctx.lon[v_old]);
-                uint8_t cu = orig_u
-                    ? (ctx_has_ac && ctx.arc_class_u[a] < 4u ? ctx.arc_class_u[a] : 3u)
-                    : CCH_ARC_CLASS_NONE;
-                uint8_t cd = orig_d
-                    ? (ctx_has_ac && ctx.arc_class_d[a] < 4u ? ctx.arc_class_d[a] : 3u)
-                    : CCH_ARC_CLASS_NONE;
-                rebuilt.push_back(OrigWeatherArc{
-                    a,
-                    grid.getCellId(mid_lat, mid_lon),
-                    orig_u ? base_met.mu[a] : W_INF,
-                    orig_d ? base_met.md[a] : W_INF,
-                    static_cast<float>(haversine(ctx.lat[u_old], ctx.lon[u_old], ctx.lat[v_old], ctx.lon[v_old])),
-                    cu,
-                    cd,
-                });
-            }
-            wc.orig_arcs = std::move(rebuilt);
-            wc.topology_id = ctx.topology_id;
-            wc.grid_cells = n_cells;
-            wc.grid_cell_deg = grid.cell_size_deg;
-            wc.grid_min_lat = grid.min_lat;
-            wc.grid_min_lon = grid.min_lon;
-            wc.has_arc_classes = ctx_has_ac;
-        }
-    }
-
-    auto new_metric = std::make_shared<CCHMetric>();
-
-    if (new_metric->mu.size() != m) {
-        new_metric->num_arcs = m;
-        new_metric->mu.resize(m);
-        new_metric->md.resize(m);
-        new_metric->mid_u.resize(m);
-        new_metric->mid_d.resize(m);
-        new_metric->keep_u.clear();
-        new_metric->keep_d.clear();
-    }
-    new_metric->pruned = false;
-    new_metric->version = next_ver;
-
-    // Bảng scale nhanh kích thước n_cells * 4 (0 = giữ nguyên, 1 = nhân hệ số, 2 = đóng đường)
-    std::vector<double> slot_inv_mult(n_slots, 1.0);
-    std::vector<uint8_t> slot_state(n_slots, 0);
-    for (uint32_t cid = 0; cid < n_cells; ++cid) {
-        for (uint32_t rc = 0; rc < 4u; ++rc) {
-            uint32_t idx = cid * 4u + rc;
-            double sp = 1.0;
-            if (per_class_input) {
-                sp = cell_speed_mult[idx];
-            } else if (cid < cell_speed_mult.size()) {
-                sp = cell_speed_mult[cid];
-            }
-            if (sp <= 0.0) {
-                slot_state[idx] = 2u;
-            } else if (std::abs(sp - 1.0) > 1e-4) {
-                slot_state[idx] = 1u;
-                double clamped = std::max(0.2, std::min(1.5, sp));
-                slot_inv_mult[idx] = 1.0 / clamped;
-            }
-        }
-    }
-
-    const std::vector<OrigWeatherArc>& orig_arcs = wc.orig_arcs;
-    uint32_t n_orig = static_cast<uint32_t>(orig_arcs.size());
-
-    auto reset_worker = [&](uint32_t t_idx) {
-        uint32_t chunk_m = (m + threads - 1) / threads;
-        uint32_t mb = t_idx * chunk_m;
-        if (mb < m) {
-            uint32_t me = std::min<uint32_t>(m, mb + chunk_m);
-            std::fill(new_metric->mu.begin() + mb, new_metric->mu.begin() + me, W_INF);
-            std::fill(new_metric->md.begin() + mb, new_metric->md.begin() + me, W_INF);
-            std::fill(new_metric->mid_u.begin() + mb, new_metric->mid_u.begin() + me, CCH_NO_NODE);
-            std::fill(new_metric->mid_d.begin() + mb, new_metric->mid_d.begin() + me, CCH_NO_NODE);
-        }
-    };
-
-    if (threads <= 1) {
-        reset_worker(0);
-    } else {
-        std::vector<std::thread> pool;
-        pool.reserve(threads);
-        for (uint32_t t = 0; t < threads; ++t) pool.emplace_back(reset_worker, t);
-        for (auto& th : pool) th.join();
-    }
-
-    auto scaleW = [](uint32_t w, double inv_sp) -> uint32_t {
-        double nw = std::round(static_cast<double>(w) * inv_sp);
-        if (nw < 1.0) nw = 1.0;
-        if (nw >= static_cast<double>(W_INF)) nw = static_cast<double>(W_INF - 1);
-        return static_cast<uint32_t>(nw);
-    };
-
-    auto scale_worker = [&](uint32_t beg, uint32_t end) {
-        for (uint32_t i = beg; i < end; ++i) {
-            const OrigWeatherArc& oa = orig_arcs[i];
-            uint32_t cid = oa.cell_id;
-            if (cid >= n_cells) {
-                if (oa.base_mu < W_INF) new_metric->mu[oa.arc_id] = oa.base_mu;
-                if (oa.base_md < W_INF) new_metric->md[oa.arc_id] = oa.base_md;
-                continue;
-            }
-
-            if (oa.base_mu < W_INF) {
-                uint32_t idx_u = cid * 4u + static_cast<uint32_t>(oa.class_u < 4u ? oa.class_u : 3u);
-                uint8_t st_u = slot_state[idx_u];
-                if (st_u == 0u) {
-                    new_metric->mu[oa.arc_id] = oa.base_mu;
-                } else if (st_u == 1u) {
-                    new_metric->mu[oa.arc_id] = scaleW(oa.base_mu, slot_inv_mult[idx_u]);
-                }
-            }
-
-            if (oa.base_md < W_INF) {
-                uint32_t idx_d = cid * 4u + static_cast<uint32_t>(oa.class_d < 4u ? oa.class_d : 3u);
-                uint8_t st_d = slot_state[idx_d];
-                if (st_d == 0u) {
-                    new_metric->md[oa.arc_id] = oa.base_md;
-                } else if (st_d == 1u) {
-                    new_metric->md[oa.arc_id] = scaleW(oa.base_md, slot_inv_mult[idx_d]);
-                }
-            }
-        }
-    };
-
-    if (threads <= 1) {
-        scale_worker(0, n_orig);
-    } else {
-        std::vector<std::thread> pool;
-        pool.reserve(threads);
-        uint32_t chunk = (n_orig + threads - 1) / threads;
-        for (uint32_t t = 0; t < threads; ++t) {
-            uint32_t beg = t * chunk;
-            if (beg >= n_orig) break;
-            uint32_t end = std::min<uint32_t>(n_orig, beg + chunk);
-            pool.emplace_back(scale_worker, beg, end);
-        }
-        for (auto& th : pool) th.join();
-    }
-
-    customizeBasicParallel(topo, *new_metric, threads);
+    auto new_metric = buildCustomizedWeatherMetric(
+        ctx, grid, base_met, slot_inv_mult, slot_state, next_ver, threads, false, wc);
     double cust_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - t0).count();
 
@@ -1015,6 +1167,213 @@ uint64_t applyWeatherGridOverrides(CCHEngineContext& ctx,
             (void)acquireCompactProfileMetricInternal(ctx, hp, *pub_snap->metric, threads, nullptr, true);
         }
     }
+    topo.releaseColdPages();
+    return next_ver;
+}
+
+bool reloadSharedMetricIfChanged(CCHEngineContext& ctx,
+                                 const std::string& shared_dir,
+                                 std::string* out_error)
+{
+    auto fail = [&](const std::string& msg) -> bool {
+        if (out_error) *out_error = msg;
+        return false;
+    };
+    if (!ctx.topo || shared_dir.empty()) {
+        return fail("context topology or shared_dir is empty");
+    }
+
+    SharedMetricPointer ptr;
+    std::string ptr_err;
+    if (!readSharedMetricPointer(shared_dir, ptr, &ptr_err)) {
+        if (out_error) out_error->clear(); // Chưa có file pointer -> chưa có bản cập nhật mới
+        return false;
+    }
+
+    {
+        auto cur_snap = ctx.store.acquire();
+        uint64_t cur_ver = cur_snap ? cur_snap->version : 0ULL;
+        if (ptr.version <= cur_ver) {
+            if (out_error) out_error->clear();
+            return false;
+        }
+    }
+
+    WeatherCacheState& wc = ensureWeatherCache(ctx);
+    std::lock_guard<std::mutex> reload_lk(wc.reload_mtx);
+
+    // Re-check sau khi giữ lock để nhiều luồng cùng thấy bản mới không mmap trùng lặp
+    if (!readSharedMetricPointer(shared_dir, ptr, &ptr_err)) {
+        if (out_error) out_error->clear();
+        return false;
+    }
+    {
+        auto cur_snap = ctx.store.acquire();
+        uint64_t cur_ver = cur_snap ? cur_snap->version : 0ULL;
+        if (ptr.version <= cur_ver) {
+            if (out_error) out_error->clear();
+            return false;
+        }
+    }
+
+    const std::filesystem::path dir_path(shared_dir);
+    const std::string bin_path = (dir_path / ptr.bin_filename).string();
+    auto new_metric = std::make_shared<CCHMetric>();
+    if (!loadCCHMetricMapped(*new_metric, bin_path, out_error)) {
+        return false;
+    }
+    if (new_metric->num_arcs != ctx.topo->num_arcs) {
+        return fail("shared metric num_arcs mismatch with topology");
+    }
+    new_metric->version = ptr.version;
+
+    if (!ptr.cong_filename.empty()) {
+        const std::string cong_path = (dir_path / ptr.cong_filename).string();
+        if (std::filesystem::exists(cong_path)) {
+            std::string cong_err;
+            (void)loadSharedMetricCongestionMapped(*new_metric, cong_path, &cong_err);
+        }
+    }
+
+    auto snap = std::make_shared<MetricSnapshot>();
+    snap->version = ptr.version;
+    snap->created_unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    snap->source = ptr.source.empty() ? std::string("weather") : ptr.source;
+    snap->metric = std::move(new_metric);
+    snap->topology_id = ctx.topology_id;
+    ctx.store.publish(std::move(snap));
+
+    // Xóa các compact profile phiên bản cũ khỏi RAM ngay để thu hồi bộ nhớ sớm
+    {
+        std::lock_guard<std::mutex> prof_lk(wc.profile_mtx);
+        wc.ram_profiles.erase(
+            std::remove_if(wc.ram_profiles.begin(), wc.ram_profiles.end(),
+                           [&](const CachedCompactProfileEntry& e) {
+                               return e.weather_version != ptr.version;
+                           }),
+            wc.ram_profiles.end());
+    }
+    trimProcessHeap();
+
+    if (out_error) out_error->clear();
+    return true;
+}
+
+uint64_t applyWeatherGridOverridesToSharedDir(
+    CCHEngineContext& ctx,
+    const std::string& base_metric_path,
+    const WeatherGrid& grid,
+    const std::vector<double>& cell_speed_mult,
+    const std::string& shared_dir,
+    uint64_t version,
+    const std::string& source,
+    uint32_t num_threads)
+{
+    if (!ctx.topo) return 0;
+
+    auto cur_snap = ctx.store.acquire();
+    uint64_t cur_ver = cur_snap ? cur_snap->version
+                                : (ctx.base_snapshot ? ctx.base_snapshot->version : 0ULL);
+    cur_snap.reset();
+    const uint64_t next_ver = (version > 0) ? version : (cur_ver + 1ULL);
+
+    std::shared_ptr<CCHMetric> local_base;
+    const CCHMetric* base_ptr = nullptr;
+    if (!base_metric_path.empty()) {
+        local_base = std::make_shared<CCHMetric>();
+        if (loadCCHMetricMapped(*local_base, base_metric_path, nullptr) &&
+            local_base->num_arcs == ctx.topo->num_arcs) {
+            local_base->adviseSequential();
+            base_ptr = local_base.get();
+        } else {
+            local_base.reset();
+        }
+    }
+    if (!base_ptr && ctx.base_snapshot && ctx.base_snapshot->metric &&
+        ctx.base_snapshot->metric->num_arcs == ctx.topo->num_arcs) {
+        base_ptr = ctx.base_snapshot->metric.get();
+        base_ptr->adviseSequential();
+    }
+    if (!base_ptr) {
+        return 0;
+    }
+
+    if (shared_dir.empty()) {
+        // Fallback: không có shared_dir thì áp dụng trực tiếp vào MetricStore
+        return applyWeatherGridOverrides(ctx, grid, cell_speed_mult, source, num_threads);
+    }
+
+    std::vector<double> slot_inv_mult;
+    std::vector<uint8_t> slot_state;
+    const bool any_modified = buildWeatherSlotTable(grid, cell_speed_mult, slot_inv_mult, slot_state);
+
+    WeatherCacheState& wc = ensureWeatherCache(ctx);
+    const uint32_t m = ctx.topo->num_arcs;
+    uint32_t threads = num_threads == 0 ? std::max(1u, std::thread::hardware_concurrency()) : num_threads;
+    threads = std::min<uint32_t>(threads, std::max<uint32_t>(1u, m / 4096u + 1u));
+
+    std::vector<RoutingVehicleProfile> hot_profiles = popHotProfilesAndClearRamCache(wc);
+    trimProcessHeap();
+
+    bool saved = false;
+    std::string save_err;
+    if (!any_modified) {
+        saved = saveSharedTimeMetric(
+            shared_dir, next_ver, *base_ptr,
+            source.empty() ? std::string("base") : source, &save_err);
+    } else if (isRoutingMmapEnabled()) {
+        // Ghi truc tiep qua mmap(PROT_READ|PROT_WRITE) vao /dev/shm (bo ban nhap 915 MiB tren heap).
+        const std::string eff_src = source.empty() ? std::string("weather") : source;
+        SharedMetricStaging staging;
+        if (beginSharedTimeMetricDirectMmap(shared_dir, next_ver, m, true, eff_src, staging, &save_err)) {
+            (void)buildCustomizedWeatherMetric(
+                ctx, grid, *base_ptr, slot_inv_mult, slot_state, next_ver, threads, true, wc, staging.metric);
+            saved = commitSharedTimeMetricDirectMmap(staging, &save_err);
+        } else {
+            saved = false;
+        }
+    } else {
+        auto built = buildCustomizedWeatherMetric(
+            ctx, grid, *base_ptr, slot_inv_mult, slot_state, next_ver, threads, true, wc);
+        saved = saveSharedTimeMetric(
+            shared_dir, next_ver, *built,
+            source.empty() ? std::string("weather") : source, &save_err);
+        built.reset();
+    }
+
+    // Xả toàn bộ trang của cch_metric.bin gốc khỏi RAM vật lý ngay sau khi ghi xong time_metric_v{N}.bin
+    if (local_base) {
+        local_base->evictPages();
+        local_base.reset();
+    }
+    if (ctx.base_snapshot && ctx.base_snapshot->metric) {
+        ctx.base_snapshot->metric->evictPages();
+    }
+    if (!isOrigArcCacheEnabled()) {
+        std::lock_guard<std::mutex> wlk(wc.mtx);
+        wc.orig_arcs.reset();
+        wc.grid_cells = 0;
+    }
+    trimProcessHeap();
+
+    if (!saved) {
+        if (!save_err.empty()) {
+            std::cerr << "[applyWeatherGridOverridesToSharedDir] " << save_err << "\n";
+        }
+        ctx.topo->releaseColdPages();
+        return 0;
+    }
+
+    (void)reloadSharedMetricIfChanged(ctx, shared_dir, nullptr);
+
+    auto pub_snap = ctx.store.acquire();
+    if (pub_snap && pub_snap->metric) {
+        for (const auto& hp : hot_profiles) {
+            (void)acquireCompactProfileMetricInternal(ctx, hp, *pub_snap->metric, threads, nullptr, true);
+        }
+    }
+    ctx.topo->releaseColdPages();
     return next_ver;
 }
 
@@ -1048,18 +1407,6 @@ inline uint32_t computeEntryTollCents(
     if (base_cents == 0u) return 0u;
     double axle_mult = std::max(1.0, static_cast<double>(p.axles) * 0.5);
     return static_cast<uint32_t>(std::llround(static_cast<double>(base_cents) * axle_mult));
-}
-
-inline double computeRoadFuelGamma(uint8_t road_class, uint32_t cur_ds, uint32_t base_ds) {
-    // Đường phố nhiều giao lộ (secondary/residential) tốn nhiên liệu hơn cao tốc
-    double gamma = (road_class >= 2u && road_class != CCH_ARC_CLASS_NONE) ? 1.15 : 1.0;
-    if (base_ds > 0 && base_ds < W_INF && cur_ds < W_INF && cur_ds > base_ds) {
-        double alpha = static_cast<double>(cur_ds) / static_cast<double>(base_ds);
-        if (alpha > 1.25) {
-            gamma *= std::min(1.45, 1.0 + 0.25 * (alpha - 1.25));
-        }
-    }
-    return gamma;
 }
 
 } // namespace
@@ -1117,25 +1464,33 @@ SnapResult snapNearestCCHForProfile(const SnapTree& tree,
                                     const RoutingVehicleProfile& profile,
                                     double lat, double lon)
 {
-    auto snap_base = ctx.base_snapshot ? ctx.base_snapshot : ctx.store.acquire();
+    auto snap_base = (ctx.base_snapshot && ctx.base_snapshot->metric && !ctx.base_snapshot->metric->pages_evicted)
+        ? ctx.base_snapshot
+        : ctx.store.acquire();
     if (!ctx.topo || !snap_base || !snap_base->metric) {
+        if (!ctx.coords.empty()) {
+            return snapNearestLatLon(tree, ctx.coords.data(), static_cast<uint32_t>(ctx.coords.size()), lat, lon);
+        }
         return snapNearestCoords(tree, ctx.lat, ctx.lon, lat, lon);
     }
     const CCHTopology& topo = *ctx.topo;
     const CCHMetric& met = *snap_base->metric;
     const bool use_scc = (ctx.in_largest_scc.size() == topo.num_nodes);
-    return snapNearestCoordsFiltered(tree, ctx.lat, ctx.lon, lat, lon,
-        [&](uint32_t u, uint32_t v) -> bool {
-            if (use_scc && (u >= topo.num_nodes || v >= topo.num_nodes ||
-                            !ctx.in_largest_scc[u] || !ctx.in_largest_scc[v])) {
-                return false;
-            }
-            bool fwd_ok = (lookupEdgeWeightDS(topo, met, u, v) < W_INF) &&
-                          isEdgeAllowedForProfile(ctx, u, v, profile);
-            bool rev_ok = (lookupEdgeWeightDS(topo, met, v, u) < W_INF) &&
-                          isEdgeAllowedForProfile(ctx, v, u, profile);
-            return fwd_ok || rev_ok;
-        });
+    auto filter_fn = [&](uint32_t u, uint32_t v) -> bool {
+        if (use_scc && (u >= topo.num_nodes || v >= topo.num_nodes ||
+                        !ctx.in_largest_scc[u] || !ctx.in_largest_scc[v])) {
+            return false;
+        }
+        bool fwd_ok = (lookupEdgeWeightDS(topo, met, u, v) < W_INF) &&
+                      isEdgeAllowedForProfile(ctx, u, v, profile);
+        bool rev_ok = (lookupEdgeWeightDS(topo, met, v, u) < W_INF) &&
+                      isEdgeAllowedForProfile(ctx, v, u, profile);
+        return fwd_ok || rev_ok;
+    };
+    if (!ctx.coords.empty()) {
+        return snapNearestLatLonFiltered(tree, ctx.coords.data(), static_cast<uint32_t>(ctx.coords.size()), lat, lon, filter_fn);
+    }
+    return snapNearestCoordsFiltered(tree, ctx.lat, ctx.lon, lat, lon, filter_fn);
 }
 
 static uint64_t computeProfileBaseKey(const CCHEngineContext& ctx,
@@ -1189,17 +1544,18 @@ static uint64_t computeProfileCacheKey(const CCHEngineContext& ctx,
     return h ? h : 1ULL;
 }
 
-static void ensureCachedOrigArcs(const CCHEngineContext& ctx,
-                                 const CCHTopology& topo,
-                                 const CCHMetric* base_met,
-                                 bool has_ac,
-                                 uint32_t threads)
+static std::shared_ptr<const std::vector<OrigWeatherArc>> ensureCachedOrigArcs(
+    const CCHEngineContext& ctx,
+    const CCHTopology& topo,
+    const CCHMetric* base_met,
+    bool has_ac,
+    uint32_t threads)
 {
-    if (!ctx.weather_cache || !base_met || base_met->mu.size() != topo.num_arcs) return;
-    WeatherCacheState& wc = *ctx.weather_cache;
+    if (!base_met || base_met->mu.size() != topo.num_arcs) return nullptr;
+    WeatherCacheState& wc = ensureWeatherCache(ctx);
     std::lock_guard<std::mutex> lk(wc.mtx);
-    if (!wc.orig_arcs.empty() && wc.topology_id == ctx.topology_id && wc.has_arc_classes == has_ac) {
-        return;
+    if (wc.orig_arcs && !wc.orig_arcs->empty() && wc.topology_id == ctx.topology_id && wc.has_arc_classes == has_ac) {
+        return wc.orig_arcs;
     }
     const uint32_t m = topo.num_arcs;
     std::vector<std::vector<OrigWeatherArc>> parts(threads);
@@ -1223,7 +1579,7 @@ static void ensureCachedOrigArcs(const CCHEngineContext& ctx,
                 0u,
                 orig_u ? base_met->mu[a] : W_INF,
                 orig_d ? base_met->md[a] : W_INF,
-                static_cast<float>(haversine(ctx.lat[u_old], ctx.lon[u_old], ctx.lat[v_old], ctx.lon[v_old])),
+                static_cast<float>(haversine(ctx.nodeLat(u_old), ctx.nodeLon(u_old), ctx.nodeLat(v_old), ctx.nodeLon(v_old))),
                 cu,
                 cd,
             });
@@ -1237,15 +1593,17 @@ static void ensureCachedOrigArcs(const CCHEngineContext& ctx,
     }
     size_t total_orig = 0;
     for (const auto& p : parts) total_orig += p.size();
-    std::vector<OrigWeatherArc> rebuilt;
-    rebuilt.reserve(total_orig);
+    auto rebuilt = std::make_shared<std::vector<OrigWeatherArc>>();
+    rebuilt->reserve(total_orig);
     for (auto& p : parts) {
-        rebuilt.insert(rebuilt.end(), p.begin(), p.end());
+        rebuilt->insert(rebuilt->end(), p.begin(), p.end());
+        std::vector<OrigWeatherArc>().swap(p);
     }
-    wc.orig_arcs = std::move(rebuilt);
+    wc.orig_arcs = rebuilt;
     wc.topology_id = ctx.topology_id;
     wc.grid_cells = 0; // Đánh dấu chưa gắn cell_id để applyWeatherGridOverrides gắn lại khi cần
     wc.has_arc_classes = has_ac;
+    return wc.orig_arcs;
 }
 
 template <typename ArrayPairTarget>
@@ -1261,10 +1619,8 @@ static void populateProfileOriginalArcs(const CCHEngineContext& ctx,
     const bool has_ac = (ctx.has_arc_classes && ctx.arc_class_u.size() == m && ctx.arc_class_d.size() == m);
     const double time_mdollars_per_ds = 0.1 * (profile.cost_per_hour_usd / 3600.0) * 1000.0;
 
-    auto evalWithEntry = [&](const ArcRestrictionEntry* r, double dist_m, uint32_t t_ds, uint32_t base_ds, uint8_t rc) -> uint32_t {
+    auto evalWithEntryGamma = [&](const ArcRestrictionEntry* r, double dist_m, uint32_t t_ds, uint8_t rc, double gamma) -> uint32_t {
         if (!checkRestrictionEntryAllowed(r, profile)) return W_INF;
-        uint8_t norm_rc = (rc < 4u) ? rc : 3u;
-        double gamma = computeRoadFuelGamma(norm_rc, t_ds, base_ds);
         double fuel_md = dist_m * (profile.empty_fuel_l_per_km * profile.fuel_price_per_l_usd * gamma + profile.wear_cost_per_km_usd);
         double time_md = static_cast<double>(t_ds) * time_mdollars_per_ds;
         uint32_t toll_c = computeEntryTollCents(r, profile);
@@ -1287,69 +1643,92 @@ static void populateProfileOriginalArcs(const CCHEngineContext& ctx,
         return static_cast<size_t>(it - restr_entries.begin());
     };
 
+    const bool has_cong = time_metric.hasCongestionRatios();
     bool used_cached_orig = false;
-    if (ctx.weather_cache && base_met && base_met->mu.size() == m) {
-        ensureCachedOrigArcs(ctx, topo, base_met, has_ac, threads);
-        WeatherCacheState& wc = *ctx.weather_cache;
-        std::lock_guard<std::mutex> lk(wc.mtx);
-        if (!wc.orig_arcs.empty() && wc.topology_id == ctx.topology_id) {
-            used_cached_orig = true;
-            const auto& orig_arcs = wc.orig_arcs;
-            uint32_t n_orig = static_cast<uint32_t>(orig_arcs.size());
-            auto ow = [&](uint32_t beg, uint32_t end) {
-                if (beg >= end) return;
-                size_t e_idx = lowerBoundEntry(orig_arcs[beg].arc_id);
-                for (uint32_t i = beg; i < end; ++i) {
-                    const OrigWeatherArc& oa = orig_arcs[i];
-                    uint32_t a = oa.arc_id;
-                    const ArcRestrictionEntry* r_down = nullptr;
-                    const ArcRestrictionEntry* r_up = nullptr;
-                    while (e_idx < n_ent && restr_entries[e_idx].arc_id < a) ++e_idx;
-                    if (e_idx < n_ent && restr_entries[e_idx].arc_id == a) {
-                        if (restr_entries[e_idx].is_upward == 0) {
-                            r_down = &restr_entries[e_idx];
-                            if (e_idx + 1 < n_ent && restr_entries[e_idx + 1].arc_id == a && restr_entries[e_idx + 1].is_upward == 1) {
-                                r_up = &restr_entries[e_idx + 1];
-                            }
-                        } else {
-                            r_up = &restr_entries[e_idx];
+    std::shared_ptr<const std::vector<OrigWeatherArc>> orig_arcs_sp;
+    if (ctx.weather_cache) {
+        std::lock_guard<std::mutex> lk(ctx.weather_cache->mtx);
+        if (ctx.weather_cache->orig_arcs && !ctx.weather_cache->orig_arcs->empty() &&
+            ctx.weather_cache->topology_id == ctx.topology_id &&
+            ctx.weather_cache->has_arc_classes == has_ac) {
+            orig_arcs_sp = ctx.weather_cache->orig_arcs;
+        }
+    }
+    if (!orig_arcs_sp && isOrigArcCacheEnabled() && base_met && !base_met->pages_evicted && base_met->mu.size() == m) {
+        orig_arcs_sp = ensureCachedOrigArcs(ctx, topo, base_met, has_ac, threads);
+    }
+    if (orig_arcs_sp && !orig_arcs_sp->empty()) {
+        used_cached_orig = true;
+        const auto& orig_arcs = *orig_arcs_sp;
+        uint32_t n_orig = static_cast<uint32_t>(orig_arcs.size());
+        auto ow = [&](uint32_t beg, uint32_t end) {
+            if (beg >= end) return;
+            size_t e_idx = lowerBoundEntry(orig_arcs[beg].arc_id);
+            for (uint32_t i = beg; i < end; ++i) {
+                const OrigWeatherArc& oa = orig_arcs[i];
+                uint32_t a = oa.arc_id;
+                const ArcRestrictionEntry* r_down = nullptr;
+                const ArcRestrictionEntry* r_up = nullptr;
+                while (e_idx < n_ent && restr_entries[e_idx].arc_id < a) ++e_idx;
+                if (e_idx < n_ent && restr_entries[e_idx].arc_id == a) {
+                    if (restr_entries[e_idx].is_upward == 0) {
+                        r_down = &restr_entries[e_idx];
+                        if (e_idx + 1 < n_ent && restr_entries[e_idx + 1].arc_id == a && restr_entries[e_idx + 1].is_upward == 1) {
+                            r_up = &restr_entries[e_idx + 1];
                         }
-                    }
-                    if (oa.base_mu < W_INF && time_metric.mu[a] < W_INF) {
-                        uint8_t rc = (has_ac && ctx.arc_class_u[a] < 4u) ? ctx.arc_class_u[a] : oa.class_u;
-                        target.mu[a] = evalWithEntry(r_up, static_cast<double>(oa.dist_m), time_metric.mu[a], oa.base_mu, rc);
-                    }
-                    if (oa.base_md < W_INF && time_metric.md[a] < W_INF) {
-                        uint8_t rc = (has_ac && ctx.arc_class_d[a] < 4u) ? ctx.arc_class_d[a] : oa.class_d;
-                        target.md[a] = evalWithEntry(r_down, static_cast<double>(oa.dist_m), time_metric.md[a], oa.base_md, rc);
+                    } else {
+                        r_up = &restr_entries[e_idx];
                     }
                 }
-            };
-            if (threads <= 1) ow(0, n_orig);
-            else {
-                std::vector<std::thread> pool;
-                uint32_t chunk = (n_orig + threads - 1) / threads;
-                for (uint32_t t = 0; t < threads; ++t) {
-                    uint32_t beg = t * chunk;
-                    if (beg >= n_orig) break;
-                    pool.emplace_back(ow, beg, std::min<uint32_t>(n_orig, beg + chunk));
+                if (oa.base_mu < W_INF && time_metric.mu[a] < W_INF) {
+                    uint8_t rc = (has_ac && ctx.arc_class_u[a] < 4u) ? ctx.arc_class_u[a] : oa.class_u;
+                    uint8_t norm_rc = (rc < 4u) ? rc : 3u;
+                    double gamma = has_cong
+                        ? computeRoadFuelGammaFromCode(norm_rc, time_metric.cong_u[a])
+                        : computeRoadFuelGamma(norm_rc, time_metric.mu[a], oa.base_mu);
+                    target.mu[a] = evalWithEntryGamma(r_up, static_cast<double>(oa.dist_m), time_metric.mu[a], norm_rc, gamma);
                 }
-                for (auto& th : pool) th.join();
+                if (oa.base_md < W_INF && time_metric.md[a] < W_INF) {
+                    uint8_t rc = (has_ac && ctx.arc_class_d[a] < 4u) ? ctx.arc_class_d[a] : oa.class_d;
+                    uint8_t norm_rc = (rc < 4u) ? rc : 3u;
+                    double gamma = has_cong
+                        ? computeRoadFuelGammaFromCode(norm_rc, time_metric.cong_d[a])
+                        : computeRoadFuelGamma(norm_rc, time_metric.md[a], oa.base_md);
+                    target.md[a] = evalWithEntryGamma(r_down, static_cast<double>(oa.dist_m), time_metric.md[a], norm_rc, gamma);
+                }
             }
+        };
+        if (threads <= 1) ow(0, n_orig);
+        else {
+            std::vector<std::thread> pool;
+            uint32_t chunk = (n_orig + threads - 1) / threads;
+            for (uint32_t t = 0; t < threads; ++t) {
+                uint32_t beg = t * chunk;
+                if (beg >= n_orig) break;
+                pool.emplace_back(ow, beg, std::min<uint32_t>(n_orig, beg + chunk));
+            }
+            for (auto& th : pool) th.join();
         }
     }
 
     if (!used_cached_orig) {
+        const bool use_base_live = (base_met && !base_met->pages_evicted && base_met->mu.size() == m && base_met->md.size() == m);
         auto worker = [&](uint32_t beg, uint32_t end) {
             if (beg >= end) return;
             size_t e_idx = lowerBoundEntry(beg);
             for (uint32_t a = beg; a < end; ++a) {
-                bool orig_u = (base_met && base_met->mu.size() == m)
-                    ? (base_met->mid_u[a] == CCH_NO_NODE && base_met->mu[a] < W_INF && time_metric.mu[a] < W_INF)
-                    : (time_metric.mid_u[a] == CCH_NO_NODE && time_metric.mu[a] < W_INF);
-                bool orig_d = (base_met && base_met->md.size() == m)
-                    ? (base_met->mid_d[a] == CCH_NO_NODE && base_met->md[a] < W_INF && time_metric.md[a] < W_INF)
-                    : (time_metric.mid_d[a] == CCH_NO_NODE && time_metric.md[a] < W_INF);
+                bool orig_u = false;
+                bool orig_d = false;
+                if (use_base_live) {
+                    orig_u = (base_met->mid_u[a] == CCH_NO_NODE && base_met->mu[a] < W_INF && time_metric.mu[a] < W_INF);
+                    orig_d = (base_met->mid_d[a] == CCH_NO_NODE && base_met->md[a] < W_INF && time_metric.md[a] < W_INF);
+                } else if (has_ac) {
+                    orig_u = (ctx.arc_class_u[a] != CCH_ARC_CLASS_NONE && time_metric.mu[a] < W_INF);
+                    orig_d = (ctx.arc_class_d[a] != CCH_ARC_CLASS_NONE && time_metric.md[a] < W_INF);
+                } else {
+                    orig_u = (time_metric.mid_u[a] == CCH_NO_NODE && time_metric.mu[a] < W_INF);
+                    orig_d = (time_metric.mid_d[a] == CCH_NO_NODE && time_metric.md[a] < W_INF);
+                }
                 if (!orig_u && !orig_d) continue;
                 const ArcRestrictionEntry* r_down = nullptr;
                 const ArcRestrictionEntry* r_up = nullptr;
@@ -1367,16 +1746,16 @@ static void populateProfileOriginalArcs(const CCHEngineContext& ctx,
                 uint32_t u_old = topo.order[topo.up_tail[a]];
                 uint32_t v_old = topo.order[topo.up_head[a]];
                 double dist_m = static_cast<double>(static_cast<float>(
-                    haversine(ctx.lat[u_old], ctx.lon[u_old], ctx.lat[v_old], ctx.lon[v_old])));
+                    haversine(ctx.nodeLat(u_old), ctx.nodeLon(u_old), ctx.nodeLat(v_old), ctx.nodeLon(v_old))));
                 if (orig_u) {
                     uint8_t rc = (has_ac && ctx.arc_class_u[a] < 4u) ? ctx.arc_class_u[a] : 3u;
-                    uint32_t b_ds = base_met ? base_met->mu[a] : time_metric.mu[a];
-                    target.mu[a] = evalWithEntry(r_up, dist_m, time_metric.mu[a], b_ds, rc);
+                    double gamma = computeMetricFuelGamma(time_metric, use_base_live ? base_met : nullptr, a, true, rc);
+                    target.mu[a] = evalWithEntryGamma(r_up, dist_m, time_metric.mu[a], rc, gamma);
                 }
                 if (orig_d) {
                     uint8_t rc = (has_ac && ctx.arc_class_d[a] < 4u) ? ctx.arc_class_d[a] : 3u;
-                    uint32_t b_ds = base_met ? base_met->md[a] : time_metric.md[a];
-                    target.md[a] = evalWithEntry(r_down, dist_m, time_metric.md[a], b_ds, rc);
+                    double gamma = computeMetricFuelGamma(time_metric, use_base_live ? base_met : nullptr, a, false, rc);
+                    target.md[a] = evalWithEntryGamma(r_down, dist_m, time_metric.md[a], rc, gamma);
                 }
             }
         };
@@ -1406,17 +1785,17 @@ static uint32_t evalOriginalProfileArcCost(
     if (arc >= topo.num_arcs) return W_INF;
     const uint32_t m = topo.num_arcs;
     bool is_orig = false;
-    uint32_t b_ds = W_INF;
-    if (base_met && base_met->mu.size() == m && base_met->md.size() == m) {
+    const bool has_ac = (ctx.has_arc_classes && ctx.arc_class_u.size() == m && ctx.arc_class_d.size() == m);
+    if (base_met && !base_met->pages_evicted && base_met->mu.size() == m && base_met->md.size() == m) {
         is_orig = is_up
             ? (base_met->mid_u[arc] == CCH_NO_NODE && base_met->mu[arc] < W_INF)
             : (base_met->mid_d[arc] == CCH_NO_NODE && base_met->md[arc] < W_INF);
-        b_ds = is_up ? base_met->mu[arc] : base_met->md[arc];
+    } else if (has_ac) {
+        is_orig = ((is_up ? ctx.arc_class_u[arc] : ctx.arc_class_d[arc]) != CCH_ARC_CLASS_NONE);
     } else {
         is_orig = is_up
             ? (time_metric.mid_u[arc] == CCH_NO_NODE && time_metric.mu[arc] < W_INF)
             : (time_metric.mid_d[arc] == CCH_NO_NODE && time_metric.md[arc] < W_INF);
-        b_ds = is_up ? time_metric.mu[arc] : time_metric.md[arc];
     }
     if (!is_orig) return W_INF;
     uint32_t t_ds = is_up ? time_metric.mu[arc] : time_metric.md[arc];
@@ -1430,9 +1809,8 @@ static uint32_t evalOriginalProfileArcCost(
     uint32_t u_old = topo.order[topo.up_tail[arc]];
     uint32_t v_old = topo.order[topo.up_head[arc]];
     double dist_m = static_cast<double>(static_cast<float>(
-        haversine(ctx.lat[u_old], ctx.lon[u_old], ctx.lat[v_old], ctx.lon[v_old])));
+        haversine(ctx.nodeLat(u_old), ctx.nodeLon(u_old), ctx.nodeLat(v_old), ctx.nodeLon(v_old))));
 
-    const bool has_ac = (ctx.has_arc_classes && ctx.arc_class_u.size() == m && ctx.arc_class_d.size() == m);
     uint8_t rc = 3u;
     if (has_ac) {
         uint8_t c = is_up ? ctx.arc_class_u[arc] : ctx.arc_class_d[arc];
@@ -1440,7 +1818,7 @@ static uint32_t evalOriginalProfileArcCost(
     }
 
     const double time_mdollars_per_ds = 0.1 * (profile.cost_per_hour_usd / 3600.0) * 1000.0;
-    double gamma = computeRoadFuelGamma(rc, t_ds, b_ds);
+    double gamma = computeMetricFuelGamma(time_metric, base_met, arc, is_up, rc);
     double fuel_md = dist_m * (profile.empty_fuel_l_per_km * profile.fuel_price_per_l_usd * gamma + profile.wear_cost_per_km_usd);
     double time_md = static_cast<double>(t_ds) * time_mdollars_per_ds;
     uint32_t toll_c = computeEntryTollCents(r, profile);
@@ -1566,10 +1944,10 @@ bool customizeProfileMetric(const CCHEngineContext& ctx,
         uint32_t mb = t_idx * chunk_m;
         if (mb < m) {
             uint32_t me = std::min<uint32_t>(m, mb + chunk_m);
-            std::fill(out_cost_metric.mu.begin() + mb, out_cost_metric.mu.begin() + me, W_INF);
-            std::fill(out_cost_metric.md.begin() + mb, out_cost_metric.md.begin() + me, W_INF);
-            std::fill(out_cost_metric.mid_u.begin() + mb, out_cost_metric.mid_u.begin() + me, CCH_NO_NODE);
-            std::fill(out_cost_metric.mid_d.begin() + mb, out_cost_metric.mid_d.begin() + me, CCH_NO_NODE);
+            std::fill(out_cost_metric.mu.mutBegin() + mb, out_cost_metric.mu.mutBegin() + me, W_INF);
+            std::fill(out_cost_metric.md.mutBegin() + mb, out_cost_metric.md.mutBegin() + me, W_INF);
+            std::fill(out_cost_metric.mid_u.mutBegin() + mb, out_cost_metric.mid_u.mutBegin() + me, CCH_NO_NODE);
+            std::fill(out_cost_metric.mid_d.mutBegin() + mb, out_cost_metric.mid_d.mutBegin() + me, CCH_NO_NODE);
         }
     };
     if (threads <= 1) reset_worker(0);
@@ -1645,10 +2023,7 @@ static std::shared_ptr<const CCHCompactProfileMetric> acquireCompactProfileMetri
 {
     if (out_cache_hit) *out_cache_hit = false;
     if (!ctx.topo || time_metric.num_arcs != ctx.topo->num_arcs) return nullptr;
-    if (!ctx.weather_cache) {
-        ctx.weather_cache = std::make_shared<WeatherCacheState>();
-    }
-    WeatherCacheState& wc = *ctx.weather_cache;
+    WeatherCacheState& wc = ensureWeatherCache(ctx);
 
     const uint64_t base_key = computeProfileBaseKey(ctx, profile);
     const uint64_t full_key = computeProfileCacheKey(ctx, profile, time_metric);
@@ -1766,6 +2141,16 @@ static std::shared_ptr<const CCHCompactProfileMetric> acquireCompactProfileMetri
     if (!customizeCompactProfileMetric(ctx, profile, time_metric, *built, num_threads)) {
         return nullptr;
     }
+    if (!is_warm_refresh && ctx.topo) {
+        bool other_building = false;
+        {
+            std::lock_guard<std::mutex> lk(wc.profile_mtx);
+            other_building = (wc.building_keys.size() > 1);
+        }
+        if (!other_building) {
+            ctx.topo->releaseColdPages();
+        }
+    }
 
     {
         std::lock_guard<std::mutex> lk(wc.profile_mtx);
@@ -1870,10 +2255,7 @@ void clearProfileRamCache(const CCHEngineContext& ctx, bool reset_frequencies) {
 }
 
 void setMaxProfileRamSlots(const CCHEngineContext& ctx, size_t max_slots) {
-    if (!ctx.weather_cache) {
-        ctx.weather_cache = std::make_shared<WeatherCacheState>();
-    }
-    WeatherCacheState& wc = *ctx.weather_cache;
+    WeatherCacheState& wc = ensureWeatherCache(ctx);
     {
         std::lock_guard<std::mutex> lk(wc.profile_mtx);
         wc.max_ram_profiles = max_slots;
@@ -1976,6 +2358,44 @@ struct CompactETreeMap {
     }
 };
 
+struct CompactETreePair {
+    CompactETreeMap fwd;
+    CompactETreeMap bwd;
+};
+
+struct CompactETreePool {
+    std::mutex mtx;
+    std::vector<std::unique_ptr<CompactETreePair>> items;
+
+    std::unique_ptr<CompactETreePair> acquire() {
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            if (!items.empty()) {
+                auto ptr = std::move(items.back());
+                items.pop_back();
+                return ptr;
+            }
+        }
+        return std::make_unique<CompactETreePair>();
+    }
+
+    void release(std::unique_ptr<CompactETreePair> ptr) {
+        if (!ptr) return;
+        std::lock_guard<std::mutex> lk(mtx);
+        if (items.size() < 16) {
+            items.push_back(std::move(ptr));
+        }
+    }
+};
+
+static CompactETreePool g_compact_etree_pool;
+
+struct CompactETreeGuard {
+    std::unique_ptr<CompactETreePair> ptr;
+    CompactETreeGuard() : ptr(g_compact_etree_pool.acquire()) {}
+    ~CompactETreeGuard() { g_compact_etree_pool.release(std::move(ptr)); }
+};
+
 static void unpackCompactCCHSegment(
     const CCHEngineContext& ctx,
     const CCHTopology& topo,
@@ -2051,7 +2471,9 @@ static BackendRouteResult routeNodesCompact(
     }
     uint32_t lca = u;
 
-    static thread_local CompactETreeMap tl_fwd, tl_bwd;
+    CompactETreeGuard ws_guard;
+    auto& tl_fwd = ws_guard.ptr->fwd;
+    auto& tl_bwd = ws_guard.ptr->bwd;
     tl_fwd.reset();
     tl_bwd.reset();
 
@@ -2185,10 +2607,10 @@ CCHRouteResult findShortestPathCCHProfile(const CCHEngineContext& ctx,
     uint32_t u_t = snap_to.edge_u,   v_t = snap_to.edge_v;
     double t_s = snap_from.t, t_t = snap_to.t;
 
-    uint32_t cw_s_fwd = lookupCompactEdgeWeightDS(topo, *cost_metric, u_s, v_s);
-    uint32_t cw_s_rev = lookupCompactEdgeWeightDS(topo, *cost_metric, v_s, u_s);
-    uint32_t cw_t_fwd = lookupCompactEdgeWeightDS(topo, *cost_metric, u_t, v_t);
-    uint32_t cw_t_rev = lookupCompactEdgeWeightDS(topo, *cost_metric, v_t, u_t);
+    uint32_t cw_s_fwd = lookupCompactEdgeWeightDS(topo, *cost_metric, time_metric, u_s, v_s, &ctx, &profile);
+    uint32_t cw_s_rev = lookupCompactEdgeWeightDS(topo, *cost_metric, time_metric, v_s, u_s, &ctx, &profile);
+    uint32_t cw_t_fwd = lookupCompactEdgeWeightDS(topo, *cost_metric, time_metric, u_t, v_t, &ctx, &profile);
+    uint32_t cw_t_rev = lookupCompactEdgeWeightDS(topo, *cost_metric, time_metric, v_t, u_t, &ctx, &profile);
 
     if (u_s == u_t && v_s == v_t) {
         if (t_s <= t_t && cw_s_fwd < W_INF) {
@@ -2217,10 +2639,10 @@ CCHRouteResult findShortestPathCCHProfile(const CCHEngineContext& ctx,
 
     struct Cand { uint32_t node; uint32_t cost_off; uint32_t time_off; };
     std::vector<Cand> sources, targets;
-    uint32_t tw_s_fwd = lookupEdgeWeightDS(topo, time_metric, u_s, v_s);
-    uint32_t tw_s_rev = lookupEdgeWeightDS(topo, time_metric, v_s, u_s);
-    uint32_t tw_t_fwd = lookupEdgeWeightDS(topo, time_metric, u_t, v_t);
-    uint32_t tw_t_rev = lookupEdgeWeightDS(topo, time_metric, v_t, u_t);
+    uint32_t tw_s_fwd = lookupEdgeWeightDS(topo, time_metric, u_s, v_s, &ctx);
+    uint32_t tw_s_rev = lookupEdgeWeightDS(topo, time_metric, v_s, u_s, &ctx);
+    uint32_t tw_t_fwd = lookupEdgeWeightDS(topo, time_metric, u_t, v_t, &ctx);
+    uint32_t tw_t_rev = lookupEdgeWeightDS(topo, time_metric, v_t, u_t, &ctx);
 
     if (t_s <= 1e-6) {
         sources.push_back({u_s, 0u, 0u});
@@ -2273,7 +2695,7 @@ CCHRouteResult findShortestPathCCHProfile(const CCHEngineContext& ctx,
     result.path_coords.reserve(result.path_nodes.size() + 2);
     result.path_coords.push_back({snap_from.proj_lat, snap_from.proj_lon});
     for (uint32_t nid : result.path_nodes) {
-        result.path_coords.push_back({ctx.lat[nid], ctx.lon[nid]});
+        result.path_coords.push_back({ctx.nodeLat(nid), ctx.nodeLon(nid)});
     }
     result.path_coords.push_back({snap_to.proj_lat, snap_to.proj_lon});
 
@@ -2281,8 +2703,8 @@ CCHRouteResult findShortestPathCCHProfile(const CCHEngineContext& ctx,
     uint32_t sum_time_ds = best_time_off;
     uint32_t sum_toll_cents = 0;
     double sum_dist_m = haversine(snap_from.proj_lat, snap_from.proj_lon,
-                                  ctx.lat[result.path_nodes.front()], ctx.lon[result.path_nodes.front()])
-                      + haversine(ctx.lat[result.path_nodes.back()], ctx.lon[result.path_nodes.back()],
+                                  ctx.nodeLat(result.path_nodes.front()), ctx.nodeLon(result.path_nodes.front()))
+                      + haversine(ctx.nodeLat(result.path_nodes.back()), ctx.nodeLon(result.path_nodes.back()),
                                   snap_to.proj_lat, snap_to.proj_lon);
     double sum_fuel_usd = (sum_dist_m / 1000.0) * profile.empty_fuel_l_per_km * profile.fuel_price_per_l_usd;
     const bool has_ac = (ctx.has_arc_classes && ctx.arc_class_u.size() == topo.num_arcs && ctx.arc_class_d.size() == topo.num_arcs);
@@ -2290,7 +2712,7 @@ CCHRouteResult findShortestPathCCHProfile(const CCHEngineContext& ctx,
     for (size_t i = 1; i < result.path_nodes.size(); ++i) {
         uint32_t u = result.path_nodes[i - 1];
         uint32_t v = result.path_nodes[i];
-        double seg_d = haversine(ctx.lat[u], ctx.lon[u], ctx.lat[v], ctx.lon[v]);
+        double seg_d = haversine(ctx.nodeLat(u), ctx.nodeLon(u), ctx.nodeLat(v), ctx.nodeLon(v));
         sum_dist_m += seg_d;
 
         uint32_t ru = topo.rank[u], rv = topo.rank[v];
@@ -2299,10 +2721,9 @@ CCHRouteResult findShortestPathCCHProfile(const CCHEngineContext& ctx,
         if (arc != CCH_NO_ARC) {
             uint32_t t_ds = is_up ? time_metric.mu[arc] : time_metric.md[arc];
             if (t_ds < W_INF) sum_time_ds += t_ds;
-            uint32_t b_ds = base_met ? (is_up ? base_met->mu[arc] : base_met->md[arc]) : t_ds;
             uint8_t rc = (has_ac && (is_up ? ctx.arc_class_u[arc] : ctx.arc_class_d[arc]) < 4u)
                 ? (is_up ? ctx.arc_class_u[arc] : ctx.arc_class_d[arc]) : 3u;
-            double gamma = computeRoadFuelGamma(rc, t_ds, b_ds);
+            double gamma = computeMetricFuelGamma(time_metric, base_met, arc, is_up, rc);
             sum_fuel_usd += (seg_d / 1000.0) * profile.empty_fuel_l_per_km * profile.fuel_price_per_l_usd * gamma;
             if (ctx.has_arc_restrictions) {
                 const ArcRestrictionEntry* r = ctx.arc_restrictions.find(arc, is_up);

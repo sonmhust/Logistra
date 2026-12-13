@@ -1,6 +1,8 @@
 #pragma once
+#include "mmap_util.h"
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 // Cờ hạn chế vật lý & pháp lý trên cung đường (OSM + WSDOT)
@@ -51,16 +53,20 @@ struct ArcRestrictionEntry {
     uint8_t  is_upward = 0; // 1 = chiều lên (mu), 0 = chiều xuống (md)
 };
 
-// Bảng tra cứu siêu nhẹ (~12 MB cho toàn bang Washington)
+// Bảng tra cứu siêu nhẹ (~12–67 MB cho toàn bang Washington, hỗ trợ mmap zero-copy)
 struct CCHArcRestrictions {
     uint32_t num_arcs = 0;
-    std::vector<uint64_t> has_attr_bitset;       // 1 bit / arc (~6.6 MB)
-    std::vector<ArcRestrictionEntry> entries;    // Sắp xếp theo (arc_id, is_upward)
+    VecOrSpan<uint64_t> has_attr_bitset;       // 1 bit / arc (~6.6 MB)
+    VecOrSpan<ArcRestrictionEntry> entries;    // Sắp xếp theo (arc_id, is_upward)
+    std::shared_ptr<MappedFile> mapped_file;
+
+    bool isMapped() const noexcept { return entries.isMapped() || has_attr_bitset.isMapped(); }
 
     void clear() {
         num_arcs = 0;
         has_attr_bitset.clear();
         entries.clear();
+        mapped_file.reset();
     }
 
     bool empty() const { return entries.empty(); }

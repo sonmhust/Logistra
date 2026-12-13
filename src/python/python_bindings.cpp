@@ -8,6 +8,7 @@
 #include "address_parser.h"
 #include "routing.h"   // also declares snapNearestCached
 #include "routing/cch_endpoints.h"
+#include "routing/cch_serializer.h"
 #include "routing/cch_batch.h"
 #include "routing/cch_matrix.h"
 #include "routing/polyline.h"
@@ -68,7 +69,10 @@ PYBIND11_MODULE(routing_engine, m) {
 
     // SnapTree
     py::class_<SnapTree>(m, "SnapTree")
-        .def(py::init<>()); //khởi tạo ko tham số  ,ko có hàm vì dùng để truyền object để truyền vào hàm khác
+        .def(py::init<>())
+        .def("is_mapped", &SnapTree::isMapped)
+        .def("num_str_nodes", [](const SnapTree& t) { return t.nodes.size(); })
+        .def("heap_bytes", [](const SnapTree& t) { return t.nodes.heapCapacityBytes(); });
 
     //class chứa kết quả trả về , ko cần hàm khởi tạo
     py::class_<SnapResult>(m, "SnapResult")
@@ -158,7 +162,48 @@ PYBIND11_MODULE(routing_engine, m) {
         .def_readonly("arc_restrictions_error", &CCHEngineContext::arc_restrictions_error)
         .def("num_nodes", [](const CCHEngineContext& ctx) {
             return ctx.topo ? ctx.topo->num_nodes : 0u;
+        })
+        .def("is_topo_mapped", [](const CCHEngineContext& ctx) {
+            return ctx.topo ? ctx.topo->isMapped() : false;
+        })
+        .def("is_coords_mapped", [](const CCHEngineContext& ctx) {
+            return ctx.coords.isMapped();
+        })
+        .def("is_metric_mapped", [](const CCHEngineContext& ctx) {
+            auto s = ctx.store.acquire();
+            return (s && s->metric) ? s->metric->isMapped() : false;
+        })
+        .def("is_base_metric_evicted", [](const CCHEngineContext& ctx) {
+            return (ctx.base_snapshot && ctx.base_snapshot->metric) ? ctx.base_snapshot->metric->pages_evicted : false;
+        })
+        .def("release_cold_pages", [](const CCHEngineContext& ctx, bool force) {
+            if (ctx.topo) ctx.topo->releaseColdPages(force);
+        }, py::arg("force") = true);
+
+    py::class_<CCHMetric, std::shared_ptr<CCHMetric>>(m, "CCHMetric")
+        .def(py::init<>())
+        .def_readonly("version", &CCHMetric::version)
+        .def_readonly("num_arcs", &CCHMetric::num_arcs)
+        .def_readonly("pruned", &CCHMetric::pruned)
+        .def_readonly("pages_evicted", &CCHMetric::pages_evicted)
+        .def("is_mapped", &CCHMetric::isMapped)
+        .def("has_congestion_ratios", &CCHMetric::hasCongestionRatios)
+        .def("advise_sequential", &CCHMetric::adviseSequential)
+        .def("advise_will_need", &CCHMetric::adviseWillNeed)
+        .def("evict_pages", &CCHMetric::evictPages)
+        .def("heap_bytes", [](const CCHMetric& met) {
+            return met.mu.heapCapacityBytes() + met.md.heapCapacityBytes()
+                 + met.mid_u.heapCapacityBytes() + met.mid_d.heapCapacityBytes()
+                 + met.cong_u.heapCapacityBytes() + met.cong_d.heapCapacityBytes();
         });
+
+    m.def("is_mmap_enabled", &isRoutingMmapEnabled, "Check whether ROUTING_USE_MMAP is enabled");
+    m.def("set_mmap_override", &setRoutingMmapOverride,
+          "Override mmap mode (-1 = env, 0 = fread, 1 = mmap)", py::arg("mode"));
+    m.def("is_cold_evict_enabled", &isRoutingColdEvictEnabled,
+          "Check whether automatic ROUTING_EVICT_COLD_PAGES after customize is enabled");
+    m.def("set_cold_evict_override", &setRoutingColdEvictOverride,
+          "Override automatic cold-page eviction (-1 = env, 0 = keep in page cache, 1 = MADV_DONTNEED)", py::arg("mode"));
 
     py::class_<RoutingVehicleProfile>(m, "RoutingVehicleProfile")
         .def(py::init<>())
@@ -226,6 +271,83 @@ PYBIND11_MODULE(routing_engine, m) {
           py::arg("ctx"), py::arg("topo_path"), py::arg("metric_path"),
           py::arg("arc_class_path") = "", py::arg("arc_restr_path") = "",
           py::call_guard<py::gil_scoped_release>());
+
+    m.def("load_cch_metric_mapped",
+          [](CCHMetric& metric, const std::string& filepath) {
+              py::gil_scoped_release release;
+              return loadCCHMetricMapped(metric, filepath, nullptr);
+          },
+          "Zero-copy mmap load of cch_metric.bin v1 into CCHMetric (GIL released)",
+          py::arg("metric"), py::arg("filepath"));
+
+    m.def("load_cch_metric_mapped",
+          [](const std::string& filepath) -> std::shared_ptr<CCHMetric> {
+              py::gil_scoped_release release;
+              auto met = std::make_shared<CCHMetric>();
+              if (!loadCCHMetricMapped(*met, filepath, nullptr)) {
+                  return nullptr;
+              }
+              return met;
+          },
+          "Zero-copy mmap load of cch_metric.bin v1 returning CCHMetric or None (GIL released)",
+          py::arg("filepath"));
+
+    m.def("save_shared_time_metric",
+          [](const std::string& shared_dir, uint64_t version, const CCHMetric& metric,
+             const std::string& source) {
+              py::gil_scoped_release release;
+              return saveSharedTimeMetric(shared_dir, version, metric, source, nullptr);
+          },
+          "Atomically write time_metric_v{N}.bin (+ .cong sidecar) and swap shared metric pointer (GIL released)",
+          py::arg("shared_dir"), py::arg("version"), py::arg("metric"), py::arg("source") = "weather");
+
+    m.def("save_shared_time_metric",
+          [](const std::string& shared_dir, uint64_t version, const CCHEngineContext& ctx,
+             const std::string& source) {
+              auto snap = ctx.store.acquire();
+              if (!snap || !snap->metric) snap = ctx.base_snapshot;
+              if (!snap || !snap->metric) return false;
+              auto met_sp = snap->metric;
+              py::gil_scoped_release release;
+              return saveSharedTimeMetric(shared_dir, version, *met_sp, source, nullptr);
+          },
+          "Atomically write active CCHEngineContext metric to shared metric directory (GIL released)",
+          py::arg("shared_dir"), py::arg("version"), py::arg("ctx"), py::arg("source") = "weather");
+
+    m.def("reload_shared_metric_if_changed",
+          [](CCHEngineContext& ctx, const std::string& shared_dir) {
+              py::gil_scoped_release release;
+              return reloadSharedMetricIfChanged(ctx, shared_dir, nullptr);
+          },
+          "Reload newer time_metric_v{N}.bin from shared_dir via mmap and publish RCU snapshot (GIL released)",
+          py::arg("ctx"), py::arg("shared_dir"));
+
+    m.def("evict_metric_pages",
+          [](CCHMetric& metric) {
+              metric.evictPages();
+              return metric.pages_evicted;
+          },
+          "Evict clean mmap pages of a CCHMetric from physical RAM via MADV_DONTNEED",
+          py::arg("metric"));
+
+    m.def("evict_metric_pages",
+          [](CCHEngineContext& ctx, bool include_active) {
+              bool evicted = false;
+              if (ctx.base_snapshot && ctx.base_snapshot->metric && ctx.base_snapshot->metric->isMapped()) {
+                  ctx.base_snapshot->metric->evictPages();
+                  evicted = true;
+              }
+              if (include_active) {
+                  auto snap = ctx.store.acquire();
+                  if (snap && snap->metric && snap->metric->isMapped()) {
+                      snap->metric->evictPages();
+                      evicted = true;
+                  }
+              }
+              return evicted;
+          },
+          "Evict base (and optionally active) mapped metric pages from physical RAM",
+          py::arg("ctx"), py::arg("include_active") = false);
 
     m.def("load_cch_arc_classes", &loadCCHArcClassesContext,
           "Load cch_arc_class.bin into an already-initialized CCHEngineContext",
@@ -329,56 +451,76 @@ PYBIND11_MODULE(routing_engine, m) {
         .def("get_cell_id", &WeatherGrid::getCellId)
         .def("get_cell_bbox", &WeatherGrid::getCellBBox);
 
+    auto parse_weather_mult_dict = [](const WeatherGrid& grid, const py::dict& py_cell_mult) {
+        uint32_t n_cells = grid.numCells();
+        std::vector<double> slot_mult(n_cells * 4u, 1.0);
+
+        auto parse_rc = [](const py::handle& h) -> int {
+            if (py::isinstance<py::int_>(h)) {
+                long v = py::cast<long>(h);
+                if (v >= 0 && v < 4) return static_cast<int>(v);
+                throw py::value_error("road_class int must be in 0..3");
+            }
+            std::string s = py::cast<std::string>(h);
+            if (s == "motorway_trunk" || s == "motorway") return 0;
+            if (s == "primary_secondary" || s == "primary") return 1;
+            if (s == "tertiary_residential" || s == "residential") return 2;
+            if (s == "other") return 3;
+            throw py::value_error("unknown road_class: " + s);
+        };
+
+        for (auto item : py_cell_mult) {
+            double val = py::cast<double>(item.second);
+            if (py::isinstance<py::tuple>(item.first)) {
+                py::tuple tup = py::reinterpret_borrow<py::tuple>(item.first);
+                if (tup.size() != 2) {
+                    throw py::value_error("tuple key must be (cell_id, road_class)");
+                }
+                long cid = py::cast<long>(tup[0]);
+                int rc = parse_rc(tup[1]);
+                if (cid >= 0 && static_cast<uint32_t>(cid) < n_cells) {
+                    slot_mult[static_cast<uint32_t>(cid) * 4u + static_cast<uint32_t>(rc)] = val;
+                }
+            } else {
+                long cid = py::cast<long>(item.first);
+                if (cid >= 0 && static_cast<uint32_t>(cid) < n_cells) {
+                    uint32_t base = static_cast<uint32_t>(cid) * 4u;
+                    slot_mult[base + 0u] = val;
+                    slot_mult[base + 1u] = val;
+                    slot_mult[base + 2u] = val;
+                    slot_mult[base + 3u] = val;
+                }
+            }
+        }
+        return slot_mult;
+    };
+
     m.def("apply_weather_grid_overrides",
-          [](CCHEngineContext& ctx, const WeatherGrid& grid,
-             const py::dict& py_cell_mult, const std::string& source,
-             uint32_t num_threads) {
-              uint32_t n_cells = grid.numCells();
-              std::vector<double> slot_mult(n_cells * 4u, 1.0);
-
-              auto parse_rc = [](const py::handle& h) -> int {
-                  if (py::isinstance<py::int_>(h)) {
-                      long v = py::cast<long>(h);
-                      if (v >= 0 && v < 4) return static_cast<int>(v);
-                      throw py::value_error("road_class int must be in 0..3");
-                  }
-                  std::string s = py::cast<std::string>(h);
-                  if (s == "motorway_trunk" || s == "motorway") return 0;
-                  if (s == "primary_secondary" || s == "primary") return 1;
-                  if (s == "tertiary_residential" || s == "residential") return 2;
-                  if (s == "other") return 3;
-                  throw py::value_error("unknown road_class: " + s);
-              };
-
-              for (auto item : py_cell_mult) {
-                  double val = py::cast<double>(item.second);
-                  if (py::isinstance<py::tuple>(item.first)) {
-                      py::tuple tup = py::reinterpret_borrow<py::tuple>(item.first);
-                      if (tup.size() != 2) {
-                          throw py::value_error("tuple key must be (cell_id, road_class)");
-                      }
-                      long cid = py::cast<long>(tup[0]);
-                      int rc = parse_rc(tup[1]);
-                      if (cid >= 0 && static_cast<uint32_t>(cid) < n_cells) {
-                          slot_mult[static_cast<uint32_t>(cid) * 4u + static_cast<uint32_t>(rc)] = val;
-                      }
-                  } else {
-                      long cid = py::cast<long>(item.first);
-                      if (cid >= 0 && static_cast<uint32_t>(cid) < n_cells) {
-                          uint32_t base = static_cast<uint32_t>(cid) * 4u;
-                          slot_mult[base + 0u] = val;
-                          slot_mult[base + 1u] = val;
-                          slot_mult[base + 2u] = val;
-                          slot_mult[base + 3u] = val;
-                      }
-                  }
-              }
+          [parse_weather_mult_dict](CCHEngineContext& ctx, const WeatherGrid& grid,
+                                    const py::dict& py_cell_mult, const std::string& source,
+                                    uint32_t num_threads) {
+              std::vector<double> slot_mult = parse_weather_mult_dict(grid, py_cell_mult);
               py::gil_scoped_release release;
               return applyWeatherGridOverrides(ctx, grid, slot_mult, source, num_threads);
           },
           "Apply WeatherGrid speed multipliers by (cell_id, road_class) or cell_id and publish atomic MetricSnapshot",
           py::arg("ctx"), py::arg("grid"), py::arg("cell_speed_mult"),
           py::arg("source") = "weather", py::arg("num_threads") = 0);
+
+    m.def("apply_weather_grid_overrides_to_shared_dir",
+          [parse_weather_mult_dict](CCHEngineContext& ctx, const std::string& base_metric_path,
+                                    const WeatherGrid& grid, const py::dict& py_cell_mult,
+                                    const std::string& shared_dir, uint64_t version,
+                                    const std::string& source, uint32_t num_threads) {
+              std::vector<double> slot_mult = parse_weather_mult_dict(grid, py_cell_mult);
+              py::gil_scoped_release release;
+              return applyWeatherGridOverridesToSharedDir(
+                  ctx, base_metric_path, grid, slot_mult, shared_dir, version, source, num_threads);
+          },
+          "Apply WeatherGrid overrides from mmap base cch_metric.bin, save time_metric_v{N}.bin to shared_dir, evict base pages, and reload (GIL released)",
+          py::arg("ctx"), py::arg("base_metric_path"), py::arg("grid"), py::arg("cell_speed_mult"),
+          py::arg("shared_dir"), py::arg("version") = 0, py::arg("source") = "weather",
+          py::arg("num_threads") = 0);
 
     // ─── Phase 6.1-A: Dual-Channel CCH Matrix & Incremental Expansion ─────────
     py::class_<MatrixStopInput>(m, "MatrixStopInput")

@@ -168,6 +168,7 @@ void customizeBasicParallel(const CCHTopology& topo, CCHMetric& metric, uint32_t
     }
 
     ensureCCHLevelSchedule(topo);
+    topo.adviseColdSequential();
     uint32_t max_lv = topo.max_level;
 
     const auto& level_offsets = topo.cached_level_offsets;
@@ -259,6 +260,7 @@ void customizeCompactBasicParallel(const CCHTopology& topo, CCHCompactProfileMet
     }
 
     ensureCCHLevelSchedule(topo);
+    topo.adviseColdSequential();
     uint32_t max_lv = topo.max_level;
 
     const auto& level_offsets = topo.cached_level_offsets;

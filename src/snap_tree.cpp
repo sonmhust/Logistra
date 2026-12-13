@@ -265,7 +265,11 @@ SnapTree buildSnapTreeQuery(const CHGraphQuery& graph, int leaf_capacity) {
     SnapTree tree;
     if (entries.empty()) return tree;
 
-    buildBottomUpSTR(entries, leaf_capacity, tree.nodes);
+    std::vector<STRNode> flat_nodes;
+    buildBottomUpSTR(entries, leaf_capacity, flat_nodes);
+    tree.nodes = std::move(flat_nodes);
+    tree.num_graph_nodes = graph.num_nodes;
+    tree.num_graph_edges = static_cast<uint32_t>(entries.size());
     
     auto t1 = std::chrono::steady_clock::now();
     double total_sec = std::chrono::duration<double>(t1 - t0).count();
@@ -335,6 +339,22 @@ SnapTree buildSnapTree(const CHGraph& graph, int leaf_capacity) {
 // snapNearest — Best-First Search với pruning
 //thuật toán Best First Search với Priority queue và cắt tỉa nếu >d_best
 
+template <typename GraphT>
+static inline void extractGraphCoord(const GraphT& g, uint32_t u, double& out_lat, double& out_lon) noexcept {
+    out_lat = g.lat[u];
+    out_lon = g.lon[u];
+}
+
+struct InterleavedCoordsView {
+    uint32_t num_nodes;
+    const LatLonPair* coords;
+};
+
+static inline void extractGraphCoord(const InterleavedCoordsView& g, uint32_t u, double& out_lat, double& out_lon) noexcept {
+    out_lat = g.coords[u].lat;
+    out_lon = g.coords[u].lon;
+}
+
 template <typename GraphT, typename FilterFn>
 static SnapResult snapNearestImpl(const SnapTree& tree,
                                   const GraphT&  graph,
@@ -371,8 +391,9 @@ static SnapResult snapNearestImpl(const SnapTree& tree,
             if (u >= graph.num_nodes || v >= graph.num_nodes) continue;
             if (!edge_filter(u, v)) continue;
 
-            double ulat = graph.lat[u], ulon = graph.lon[u];
-            double vlat = graph.lat[v], vlon = graph.lon[v];
+            double ulat = 0.0, ulon = 0.0, vlat = 0.0, vlon = 0.0;
+            extractGraphCoord(graph, u, ulat, ulon);
+            extractGraphCoord(graph, v, vlat, vlon);
 
             double t, proj_lat, proj_lon;
             projectPointOnSegment(qlat, qlon, ulat, ulon, vlat, vlon,
@@ -430,7 +451,26 @@ SnapResult snapNearestCoordsFiltered(const SnapTree& tree,
                                      const std::vector<double>& lon,
                                      double qlat, double qlon,
                                      const std::function<bool(uint32_t, uint32_t)>& edge_filter) {
-    CoordsView view{static_cast<uint32_t>(lat.size()), lat, lon};
+    CoordsView view{static_cast<uint32_t>(std::min(lat.size(), lon.size())), lat, lon};
+    return snapNearestImpl(tree, view, qlat, qlon, edge_filter);
+}
+
+SnapResult snapNearestLatLon(const SnapTree& tree,
+                             const LatLonPair* coords,
+                             uint32_t num_nodes,
+                             double qlat, double qlon) {
+    if (!coords || num_nodes == 0) return {};
+    InterleavedCoordsView view{num_nodes, coords};
+    return snapNearestImpl(tree, view, qlat, qlon, [](uint32_t, uint32_t) { return true; });
+}
+
+SnapResult snapNearestLatLonFiltered(const SnapTree& tree,
+                                     const LatLonPair* coords,
+                                     uint32_t num_nodes,
+                                     double qlat, double qlon,
+                                     const std::function<bool(uint32_t, uint32_t)>& edge_filter) {
+    if (!coords || num_nodes == 0) return {};
+    InterleavedCoordsView view{num_nodes, coords};
     return snapNearestImpl(tree, view, qlat, qlon, edge_filter);
 }
 
@@ -438,58 +478,105 @@ SnapResult snapNearestCoordsFiltered(const SnapTree& tree,
 
 static const char SNAP_MAGIC[4] = {'S', 'N', 'A', 'P'};
 static const uint32_t SNAP_VERSION = 1;
+static constexpr size_t SNAP_HEADER_BYTES = 24;
 
 bool saveSnapTree(const SnapTree& tree, const std::string& filepath) {
     FILE* f = fopen(filepath.c_str(), "wb");
     if (!f) return false;
 
-    // Header
-    fwrite(SNAP_MAGIC, 1, 4, f);
+    // Header (24 bytes, chia hết cho 8 -> STRNode[] luôn aligned 8-byte)
     uint32_t ver      = SNAP_VERSION;
     uint32_t ng_nodes = tree.num_graph_nodes;
     uint32_t ng_edges = tree.num_graph_edges;
     uint64_t n_str    = static_cast<uint64_t>(tree.nodes.size());
 
-    fwrite(&ver,      4, 1, f);
-    fwrite(&ng_nodes, 4, 1, f);
-    fwrite(&ng_edges, 4, 1, f);
-    fwrite(&n_str,    8, 1, f);
+    bool ok = (fwrite(SNAP_MAGIC, 1, 4, f) == 4)
+        && (fwrite(&ver,      4, 1, f) == 1)
+        && (fwrite(&ng_nodes, 4, 1, f) == 1)
+        && (fwrite(&ng_edges, 4, 1, f) == 1)
+        && (fwrite(&n_str,    8, 1, f) == 1);
 
-    // Body: flat array
-    if (!tree.nodes.empty()) {
-        fwrite(tree.nodes.data(), sizeof(STRNode), tree.nodes.size(), f);
+    if (ok && !tree.nodes.empty()) {
+        ok = (fwrite(tree.nodes.data(), sizeof(STRNode), tree.nodes.size(), f) == tree.nodes.size());
     }
 
     fclose(f);
-    return true;
+    return ok;
 }
 
 bool loadSnapTree(SnapTree& tree, const std::string& filepath) {
+    if (isRoutingMmapEnabled()) {
+        auto mf = MappedFile::openReadOnly(filepath);
+        if (!mf || mf->size() < SNAP_HEADER_BYTES) return false;
+
+        const uint8_t* p = mf->data();
+        if (std::memcmp(p, SNAP_MAGIC, 4) != 0) return false;
+
+        uint32_t ver = 0, ng_nodes = 0, ng_edges = 0;
+        uint64_t n_str = 0;
+        std::memcpy(&ver,      p + 4,  4);
+        std::memcpy(&ng_nodes, p + 8,  4);
+        std::memcpy(&ng_edges, p + 12, 4);
+        std::memcpy(&n_str,    p + 16, 8);
+
+        if (ver != SNAP_VERSION) return false;
+        const uint64_t max_nodes = (static_cast<uint64_t>(SIZE_MAX) - SNAP_HEADER_BYTES) / sizeof(STRNode);
+        if (n_str > max_nodes) return false;
+        const size_t body_bytes = static_cast<size_t>(n_str) * sizeof(STRNode);
+        if (mf->size() != SNAP_HEADER_BYTES + body_bytes) return false;
+
+        SnapTree loaded;
+        loaded.num_graph_nodes = ng_nodes;
+        loaded.num_graph_edges = ng_edges;
+        loaded.mapped_file = mf;
+        if (!loaded.nodes.bindMapped(mf, p + SNAP_HEADER_BYTES, static_cast<size_t>(n_str))) {
+            return false;
+        }
+
+        // Nạp nóng 32 MB đầu tệp (chứa root và các tầng nút cha internal sau bước std::reverse)
+        static constexpr size_t SNAP_PREFETCH_BYTES = 32ULL * 1024ULL * 1024ULL;
+        mf->adviseWillNeed(0, std::min<size_t>(mf->size(), SNAP_PREFETCH_BYTES));
+
+        tree = std::move(loaded);
+        return true;
+    }
+
     FILE* f = fopen(filepath.c_str(), "rb");
     if (!f) return false;
 
     char magic[4];
-    fread(magic, 1, 4, f);
-    if (memcmp(magic, SNAP_MAGIC, 4) != 0) { fclose(f); return false; }
-
-    uint32_t ver;
-    fread(&ver, 4, 1, f);
-    if (ver != SNAP_VERSION) { fclose(f); return false; }
-
-    uint32_t ng_nodes, ng_edges;
-    uint64_t n_str;
-    fread(&ng_nodes, 4, 1, f);
-    fread(&ng_edges, 4, 1, f);
-    fread(&n_str,    8, 1, f);
-
-    tree.num_graph_nodes = ng_nodes;
-    tree.num_graph_edges = ng_edges;
-    tree.nodes.resize(static_cast<size_t>(n_str));
-
-    if (n_str > 0) {
-        fread(tree.nodes.data(), sizeof(STRNode), static_cast<size_t>(n_str), f);
+    uint32_t ver = 0, ng_nodes = 0, ng_edges = 0;
+    uint64_t n_str = 0;
+    bool hdr_ok = (fread(magic, 1, 4, f) == 4)
+        && (fread(&ver,      4, 1, f) == 1)
+        && (fread(&ng_nodes, 4, 1, f) == 1)
+        && (fread(&ng_edges, 4, 1, f) == 1)
+        && (fread(&n_str,    8, 1, f) == 1);
+    if (!hdr_ok || memcmp(magic, SNAP_MAGIC, 4) != 0 || ver != SNAP_VERSION) {
+        fclose(f);
+        return false;
     }
 
+    const uint64_t max_nodes = (static_cast<uint64_t>(SIZE_MAX) - SNAP_HEADER_BYTES) / sizeof(STRNode);
+    if (n_str > max_nodes) {
+        fclose(f);
+        return false;
+    }
+
+    std::vector<STRNode> buf(static_cast<size_t>(n_str));
+    if (n_str > 0) {
+        if (fread(buf.data(), sizeof(STRNode), static_cast<size_t>(n_str), f) != static_cast<size_t>(n_str)) {
+            fclose(f);
+            return false;
+        }
+    }
+    int extra = fgetc(f);
     fclose(f);
+    if (extra != EOF) return false;
+
+    tree.mapped_file.reset();
+    tree.num_graph_nodes = ng_nodes;
+    tree.num_graph_edges = ng_edges;
+    tree.nodes = std::move(buf);
     return true;
 }

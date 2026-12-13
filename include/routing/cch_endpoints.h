@@ -16,25 +16,46 @@ struct WeatherCacheState;
 // Ngữ cảnh đầy đủ của CCH Engine phục vụ API & MetricStore động
 struct CCHEngineContext {
     std::shared_ptr<CCHTopology> topo;
-    std::vector<double> lat; // Tọa độ theo old_id (khớp với SnapTree)
-    std::vector<double> lon; // Tọa độ theo old_id (khớp với SnapTree)
+    VecOrSpan<LatLonPair> coords; // Tọa độ gộp (lat, lon) theo old_id (mmap zero-copy trên cch_topo.bin v2)
+    std::vector<double> lat;      // Fallback trên RAM cho unit test gán trực tiếp ctx.lat / ctx.lon
+    std::vector<double> lon;
     double center_lat = 0.0;
     double center_lon = 0.0;
     double min_lat = 0.0, max_lat = 0.0;
     double min_lon = 0.0, max_lon = 0.0;
     MetricStore store;
     std::shared_ptr<const MetricSnapshot> base_snapshot; // Snapshot nền (khô) cho so sánh (P5.4)
-    std::vector<uint8_t> in_largest_scc; // Bitmask theo old_id: 1 nếu đỉnh thuộc Largest SCC của MODE_CAR
+    VecOrSpan<uint8_t> in_largest_scc; // Bitmask theo old_id: 1 nếu đỉnh thuộc Largest SCC của MODE_CAR
     uint32_t largest_scc_nodes = 0;
     uint64_t topology_id = 1;
-    std::vector<uint8_t> arc_class_u; // WeatherRoadClass (0..3) theo chiều lên, 255 = cung tắt
-    std::vector<uint8_t> arc_class_d; // WeatherRoadClass (0..3) theo chiều xuống, 255 = cung tắt
+    VecOrSpan<uint8_t> arc_class_u; // WeatherRoadClass (0..3) theo chiều lên, 255 = cung tắt
+    VecOrSpan<uint8_t> arc_class_d; // WeatherRoadClass (0..3) theo chiều xuống, 255 = cung tắt
     bool has_arc_classes = false;
     std::string arc_class_error;
     CCHArcRestrictions arc_restrictions;
     bool has_arc_restrictions = false;
     std::string arc_restrictions_error;
     mutable std::shared_ptr<WeatherCacheState> weather_cache;
+
+    inline size_t numCoords() const noexcept {
+        return !coords.empty() ? coords.size() : std::min(lat.size(), lon.size());
+    }
+
+    inline bool hasCoordsFor(size_t n) const noexcept {
+        return numCoords() >= n;
+    }
+
+    inline double nodeLat(uint32_t old_id) const noexcept {
+        return !coords.empty() ? coords[old_id].lat : lat[old_id];
+    }
+
+    inline double nodeLon(uint32_t old_id) const noexcept {
+        return !coords.empty() ? coords[old_id].lon : lon[old_id];
+    }
+
+    inline LatLonPair nodeLatLon(uint32_t old_id) const noexcept {
+        return !coords.empty() ? coords[old_id] : LatLonPair{lat[old_id], lon[old_id]};
+    }
 
     // Lớp 1 kiểm tra vùng bản đồ phục vụ (Dynamic Bounding Box)
     bool isWithinBounds(double q_lat, double q_lon, double margin_deg = 0.05) const {
@@ -153,10 +174,15 @@ bool loadCCHArcClassesContext(CCHEngineContext& ctx,
 uint32_t computeLargestSCC(const CCHTopology& topo,
                            const CCHMetric& metric,
                            std::vector<uint8_t>& out_in_largest_scc);
+uint32_t computeLargestSCC(const CCHTopology& topo,
+                           const CCHMetric& metric,
+                           VecOrSpan<uint8_t>& out_in_largest_scc);
 
 // Lưu / nạp scc_mask.bin để tránh chạy lại Tarjan mỗi lần khởi động API
 bool saveSCCMask(const std::string& mask_path, uint32_t num_nodes,
-                 uint32_t largest_scc_nodes, const std::vector<uint8_t>& mask);
+                 uint32_t largest_scc_nodes, const VecOrSpan<uint8_t>& mask);
+bool loadSCCMaskMapped(const std::string& mask_path, uint32_t expected_num_nodes,
+                       uint32_t& out_largest_scc_nodes, VecOrSpan<uint8_t>& out_mask);
 bool loadSCCMask(const std::string& mask_path, uint32_t expected_num_nodes,
                  uint32_t& out_largest_scc_nodes, std::vector<uint8_t>& out_mask);
 
@@ -182,3 +208,23 @@ uint64_t applyWeatherGridOverrides(CCHEngineContext& ctx,
                                    const std::vector<double>& cell_speed_mult,
                                    const std::string& source = "weather",
                                    uint32_t num_threads = 4);
+
+// Đọc current_metric.ptr trong shared_dir; nếu version mới hơn snapshot hiện tại thì mmap
+// time_metric_v{N}.bin (+ sidecar .cong nếu có) và publish MetricSnapshot mới vào ctx.store.
+bool reloadSharedMetricIfChanged(CCHEngineContext& ctx,
+                                 const std::string& shared_dir,
+                                 std::string* out_error = nullptr);
+
+// Pha 1.3: mmap cch_metric.bin gốc -> adviseSequential -> nhân speed_mult -> customizeBasicParallel
+// -> saveSharedTimeMetric ra shared_dir -> evictPages() xả cch_metric.bin gốc khỏi RAM
+// -> reloadSharedMetricIfChanged -> releaseColdPages().
+// Nếu base_metric_path rỗng, fallback sang ctx.base_snapshot.
+uint64_t applyWeatherGridOverridesToSharedDir(
+    CCHEngineContext& ctx,
+    const std::string& base_metric_path,
+    const WeatherGrid& grid,
+    const std::vector<double>& cell_speed_mult,
+    const std::string& shared_dir,
+    uint64_t version = 0,
+    const std::string& source = "weather",
+    uint32_t num_threads = 4);

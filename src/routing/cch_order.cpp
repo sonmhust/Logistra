@@ -56,11 +56,27 @@ static UndirectedCSR buildUndirectedCSR(
     return g;
 }
 
+// Đan xen bit 32-bit -> 64-bit phục vụ mã không gian Z-order (Morton 2D)
+static inline uint64_t part1By1_32(uint32_t x) noexcept {
+    uint64_t n = x;
+    n = (n | (n << 16)) & 0x0000FFFF0000FFFFULL;
+    n = (n | (n << 8))  & 0x00FF00FF00FF00FFULL;
+    n = (n | (n << 4))  & 0x0F0F0F0F0F0F0F0FULL;
+    n = (n | (n << 2))  & 0x3333333333333333ULL;
+    n = (n | (n << 1))  & 0x5555555555555555ULL;
+    return n;
+}
+
+static inline uint64_t encodeMorton2D(uint32_t qx, uint32_t qy) noexcept {
+    return (part1By1_32(qy) << 1) | part1By1_32(qx);
+}
+
 // Trạng thái dùng chung cho đệ quy Nested Dissection để tránh cấp phát lặp lại
 struct NDContext {
     const UndirectedCSR& g;
     std::vector<double> x; // tọa độ mét theo kinh độ (đã nhân cos(lat_mean))
     std::vector<double> y; // tọa độ mét theo vĩ độ
+    std::vector<uint64_t> morton; // mã không gian Z-order 64-bit gom cụm địa lý cho các lá cùng bậc
 
     // Mảng đánh dấu tái sử dụng theo thế hệ (generation stamp)
     std::vector<uint32_t> in_sub;
@@ -76,6 +92,7 @@ struct NDContext {
         : g(graph),
           x(graph.n, 0.0),
           y(graph.n, 0.0),
+          morton(graph.n, 0ULL),
           in_sub(graph.n, 0),
           side(graph.n, 0),
           comp_vis(graph.n, 0)
@@ -88,6 +105,8 @@ struct NDContext {
             mean_lat /= static_cast<double>(graph.n);
         }
         double cos_lat = std::cos(mean_lat * (M_PI / 180.0));
+        double min_x = 1e300, max_x = -1e300;
+        double min_y = 1e300, max_y = -1e300;
         for (uint32_t i = 0; i < graph.n; ++i) {
             if (i < lat.size() && i < lon.size()) {
                 y[i] = lat[i];
@@ -96,15 +115,30 @@ struct NDContext {
                 x[i] = static_cast<double>(i);
                 y[i] = 0.0;
             }
+            if (x[i] < min_x) min_x = x[i];
+            if (x[i] > max_x) max_x = x[i];
+            if (y[i] < min_y) min_y = y[i];
+            if (y[i] > max_y) max_y = y[i];
+        }
+
+        double span_x = std::max(1e-12, max_x - min_x);
+        double span_y = std::max(1e-12, max_y - min_y);
+        for (uint32_t i = 0; i < graph.n; ++i) {
+            double nx = std::min(1.0, std::max(0.0, (x[i] - min_x) / span_x));
+            double ny = std::min(1.0, std::max(0.0, (y[i] - min_y) / span_y));
+            uint32_t qx = static_cast<uint32_t>(nx * 4294967295.0);
+            uint32_t qy = static_cast<uint32_t>(ny * 4294967295.0);
+            morton[i] = encodeMorton2D(qx, qy);
         }
     }
 
-    // Gán trực tiếp đồ thị nhỏ theo bậc tăng dần (minimum degree heuristic ở lá)
+    // Gán trực tiếp đồ thị nhỏ theo bậc tăng dần (minimum degree heuristic ở lá, tie-break bằng Z-order địa lý)
     void assignBase(std::vector<uint32_t>& verts, uint32_t out_start) {
         std::sort(verts.begin(), verts.end(), [&](uint32_t a, uint32_t b) {
             uint32_t da = g.offsets[a + 1] - g.offsets[a];
             uint32_t db = g.offsets[b + 1] - g.offsets[b];
             if (da != db) return da < db;
+            if (morton[a] != morton[b]) return morton[a] < morton[b];
             return a < b;
         });
         for (size_t i = 0; i < verts.size(); ++i) {

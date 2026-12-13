@@ -1,4 +1,5 @@
 #include "routing/cch_matrix.h"
+#include "routing/cch_serializer.h"
 #include "haversine.h"
 #include <algorithm>
 #include <chrono>
@@ -10,8 +11,17 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#if defined(__linux__) && defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 namespace {
+
+inline void trimMatrixHeap() noexcept {
+#if defined(__linux__) && defined(__GLIBC__)
+    (void)::malloc_trim(0);
+#endif
+}
 
 constexpr uint32_t DIST_INF = 4000000000u; // 400,000 km (decimeters)
 constexpr uint32_t DIST_VISITING = 4000000001u;
@@ -25,16 +35,16 @@ inline uint32_t satAddDistDm(uint32_t a, uint32_t b) {
 
 inline uint32_t directEdgeDistDm(
     const CCHTopology& topo,
-    const std::vector<double>& lat,
-    const std::vector<double>& lon,
+    const CCHEngineContext& ctx,
     uint32_t u_rank,
     uint32_t v_rank)
 {
     if (u_rank >= topo.num_nodes || v_rank >= topo.num_nodes) return DIST_INF;
     uint32_t ou = topo.order[u_rank];
     uint32_t ov = topo.order[v_rank];
-    if (ou >= lat.size() || ov >= lat.size()) return DIST_INF;
-    double d_m = haversine(lat[ou], lon[ou], lat[ov], lon[ov]);
+    const size_t n_coords = ctx.numCoords();
+    if (ou >= n_coords || ov >= n_coords) return DIST_INF;
+    double d_m = haversine(ctx.nodeLat(ou), ctx.nodeLon(ou), ctx.nodeLat(ov), ctx.nodeLon(ov));
     uint64_t dm = static_cast<uint64_t>(std::llround(std::max(0.0, d_m) * 10.0));
     return (dm >= DIST_INF) ? (DIST_INF - 1) : static_cast<uint32_t>(dm);
 }
@@ -43,17 +53,23 @@ static uint32_t lookupEdgeWeightDS(
     const CCHTopology& topo,
     const CCHMetric& metric,
     uint32_t old_u,
-    uint32_t old_v)
+    uint32_t old_v,
+    const CCHEngineContext* ctx = nullptr)
 {
     if (old_u >= topo.num_nodes || old_v >= topo.num_nodes || old_u == old_v) return W_INF;
     uint32_t ru = topo.rank[old_u];
     uint32_t rv = topo.rank[old_v];
-    if (ru < rv) {
-        uint32_t arc = topo.findArc(ru, rv);
-        return (arc != CCH_NO_ARC) ? metric.mu[arc] : W_INF;
+    const bool is_up = (ru < rv);
+    const uint32_t arc = is_up ? topo.findArc(ru, rv) : topo.findArc(rv, ru);
+    if (arc == CCH_NO_ARC) return W_INF;
+    if (ctx && ctx->has_arc_classes &&
+        ctx->arc_class_u.size() == topo.num_arcs && ctx->arc_class_d.size() == topo.num_arcs) {
+        const uint8_t c = is_up ? ctx->arc_class_u[arc] : ctx->arc_class_d[arc];
+        if (c == CCH_ARC_CLASS_NONE) return W_INF;
     }
-    uint32_t arc = topo.findArc(rv, ru);
-    return (arc != CCH_NO_ARC) ? metric.md[arc] : W_INF;
+    const auto& mid_vec = is_up ? metric.mid_u : metric.mid_d;
+    if (arc < mid_vec.size() && mid_vec[arc] != CCH_NO_NODE) return W_INF;
+    return is_up ? metric.mu[arc] : metric.md[arc];
 }
 
 struct EndpointCand {
@@ -77,12 +93,12 @@ static StopCands buildSourceCands(
     const CCHTopology& topo = *ctx.topo;
     uint32_t u = s.edge_u;
     uint32_t v = s.edge_v;
-    uint32_t w_fwd = lookupEdgeWeightDS(topo, metric, u, v);
-    uint32_t w_rev = lookupEdgeWeightDS(topo, metric, v, u);
+    uint32_t w_fwd = lookupEdgeWeightDS(topo, metric, u, v, &ctx);
+    uint32_t w_rev = lookupEdgeWeightDS(topo, metric, v, u, &ctx);
 
     auto dmToNode = [&](uint32_t nid) -> uint32_t {
-        if (nid >= ctx.lat.size()) return 0;
-        double d_m = haversine(s.proj_lat, s.proj_lon, ctx.lat[nid], ctx.lon[nid]);
+        if (nid >= ctx.numCoords()) return 0;
+        double d_m = haversine(s.proj_lat, s.proj_lon, ctx.nodeLat(nid), ctx.nodeLon(nid));
         return static_cast<uint32_t>(std::llround(std::max(0.0, d_m) * 10.0));
     };
 
@@ -117,12 +133,12 @@ static StopCands buildTargetCands(
     const CCHTopology& topo = *ctx.topo;
     uint32_t u = s.edge_u;
     uint32_t v = s.edge_v;
-    uint32_t w_fwd = lookupEdgeWeightDS(topo, metric, u, v);
-    uint32_t w_rev = lookupEdgeWeightDS(topo, metric, v, u);
+    uint32_t w_fwd = lookupEdgeWeightDS(topo, metric, u, v, &ctx);
+    uint32_t w_rev = lookupEdgeWeightDS(topo, metric, v, u, &ctx);
 
     auto dmFromNode = [&](uint32_t nid) -> uint32_t {
-        if (nid >= ctx.lat.size()) return 0;
-        double d_m = haversine(ctx.lat[nid], ctx.lon[nid], s.proj_lat, s.proj_lon);
+        if (nid >= ctx.numCoords()) return 0;
+        double d_m = haversine(ctx.nodeLat(nid), ctx.nodeLon(nid), s.proj_lat, s.proj_lon);
         return static_cast<uint32_t>(std::llround(std::max(0.0, d_m) * 10.0));
     };
 
@@ -240,8 +256,7 @@ struct DistFrame {
 static void resolveArcDist(
     const CCHTopology& topo,
     const CCHMetric& metric,
-    const std::vector<double>& lat,
-    const std::vector<double>& lon,
+    const CCHEngineContext& ctx,
     CCHDistanceChannel& ch,
     uint32_t start_arc,
     bool start_up,
@@ -279,7 +294,7 @@ static void resolveArcDist(
             uint32_t mid = up ? metric.mid_u[a] : metric.mid_d[a];
 
             if (mid == CCH_NO_NODE || mid == u || mid == v) {
-                slot = directEdgeDistDm(topo, lat, lon, u, v);
+                slot = directEdgeDistDm(topo, ctx, u, v);
                 stk.pop_back();
                 continue;
             }
@@ -290,7 +305,7 @@ static void resolveArcDist(
             uint32_t arc2 = topo.findArc(std::min(mid, v), std::max(mid, v));
 
             if (arc1 == CCH_NO_ARC || arc2 == CCH_NO_ARC) {
-                slot = directEdgeDistDm(topo, lat, lon, u, v);
+                slot = directEdgeDistDm(topo, ctx, u, v);
                 stk.pop_back();
                 continue;
             }
@@ -298,7 +313,7 @@ static void resolveArcDist(
             uint32_t v1 = getSlot(arc1, up1);
             uint32_t v2 = getSlot(arc2, up2);
             if (v1 == DIST_VISITING || v2 == DIST_VISITING) {
-                slot = directEdgeDistDm(topo, lat, lon, u, v);
+                slot = directEdgeDistDm(topo, ctx, u, v);
                 stk.pop_back();
                 continue;
             }
@@ -324,7 +339,7 @@ static void resolveArcDist(
                 uint32_t y = topo.up_head[a];
                 uint32_t u = up ? x : y;
                 uint32_t v = up ? y : x;
-                slot = directEdgeDistDm(topo, lat, lon, u, v);
+                slot = directEdgeDistDm(topo, ctx, u, v);
             } else {
                 slot = satAddDistDm(d1, d2);
             }
@@ -361,10 +376,10 @@ static void ensureDistanceChannelForAncestors(
         uint32_t ae = topo.up_offsets[cur + 1];
         for (uint32_t a = as; a < ae; ++a) {
             if ((!use_pruned || metric.keep_u[a]) && metric.mu[a] < W_INF && ch.dist_u_dm[a] == DIST_UNSET) {
-                resolveArcDist(topo, metric, ctx.lat, ctx.lon, ch, a, true, stk);
+                resolveArcDist(topo, metric, ctx, ch, a, true, stk);
             }
             if ((!use_pruned || metric.keep_d[a]) && metric.md[a] < W_INF && ch.dist_d_dm[a] == DIST_UNSET) {
-                resolveArcDist(topo, metric, ctx.lat, ctx.lon, ch, a, false, stk);
+                resolveArcDist(topo, metric, ctx, ch, a, false, stk);
             }
         }
     }
@@ -605,8 +620,8 @@ static CCHMatrixBlock intersectTracesBlock(
                              static_cast<uint64_t>(ss.edge_v);
             auto it = edge_to_dsts.find(ekey);
             if (it != edge_to_dsts.end()) {
-                uint32_t w_fwd = lookupEdgeWeightDS(topo, metric, ss.edge_u, ss.edge_v);
-                uint32_t w_rev = lookupEdgeWeightDS(topo, metric, ss.edge_v, ss.edge_u);
+                uint32_t w_fwd = lookupEdgeWeightDS(topo, metric, ss.edge_u, ss.edge_v, &ctx);
+                uint32_t w_rev = lookupEdgeWeightDS(topo, metric, ss.edge_v, ss.edge_u, &ctx);
                 for (size_t j : it->second) {
                     const auto& ds = dst_snaps[j];
                     if (ss.t <= ds.t && w_fwd < W_INF) {
@@ -683,7 +698,7 @@ std::shared_ptr<const CCHDistanceChannel> getOrBuildDistanceChannel(
     const CCHEngineContext& ctx,
     const MetricSnapshot& snap)
 {
-    if (!ctx.topo || !snap.metric || ctx.lat.size() < ctx.topo->num_nodes || ctx.lon.size() < ctx.topo->num_nodes) {
+    if (!ctx.topo || !snap.metric || !ctx.hasCoordsFor(ctx.topo->num_nodes)) {
         return nullptr;
     }
     const CCHTopology& topo = *ctx.topo;
@@ -701,8 +716,8 @@ std::shared_ptr<const CCHDistanceChannel> getOrBuildDistanceChannel(
     std::vector<DistFrame> stk;
     stk.reserve(256);
     for (uint32_t a = 0; a < topo.num_arcs; ++a) {
-        if (ch.dist_u_dm[a] == DIST_UNSET) resolveArcDist(topo, metric, ctx.lat, ctx.lon, ch, a, true, stk);
-        if (ch.dist_d_dm[a] == DIST_UNSET) resolveArcDist(topo, metric, ctx.lat, ctx.lon, ch, a, false, stk);
+        if (ch.dist_u_dm[a] == DIST_UNSET) resolveArcDist(topo, metric, ctx, ch, a, true, stk);
+        if (ch.dist_d_dm[a] == DIST_UNSET) resolveArcDist(topo, metric, ctx, ch, a, false, stk);
     }
     return snap.dist_channel;
 }
@@ -724,7 +739,7 @@ CCHMatrixBlock computeCCHMatrixSnapsBlock(
 
     if (empty_blk.rows == 0 || empty_blk.cols == 0 || !ctx.topo) return empty_blk;
     auto snap = (use_base_metric && ctx.base_snapshot) ? ctx.base_snapshot : ctx.store.acquire();
-    if (!snap || !snap->metric || ctx.lat.size() < ctx.topo->num_nodes || ctx.lon.size() < ctx.topo->num_nodes) {
+    if (!snap || !snap->metric || !ctx.hasCoordsFor(ctx.topo->num_nodes)) {
         return empty_blk;
     }
 
@@ -796,7 +811,7 @@ CCHMatrixResult computeCCHMatrix(
     res.n = stops.size();
 
     auto snap = (use_base_metric && ctx.base_snapshot) ? ctx.base_snapshot : ctx.store.acquire();
-    if (!ctx.topo || !snap || !snap->metric || ctx.lat.size() < ctx.topo->num_nodes || ctx.lon.size() < ctx.topo->num_nodes) {
+    if (!ctx.topo || !snap || !snap->metric || !ctx.hasCoordsFor(ctx.topo->num_nodes)) {
         res.valid = false;
         return res;
     }
@@ -864,7 +879,7 @@ static AuxArcVal computeBaseAuxVal(
     uint32_t v = topo.up_head[arc];
     uint32_t from_r = is_up ? u : v;
     uint32_t to_r   = is_up ? v : u;
-    uint32_t dm = directEdgeDistDm(topo, ctx.lat, ctx.lon, from_r, to_r);
+    uint32_t dm = directEdgeDistDm(topo, ctx, from_r, to_r);
     if (dm >= DIST_INF) dm = 0u;
 
     uint32_t t_ds = is_up ? time_metric.mu[arc] : time_metric.md[arc];
@@ -905,10 +920,12 @@ static AuxArcVal computeBaseAuxVal(
 static uint32_t lookupCompactEdgeWeightDS(
     const CCHTopology& topo,
     const CCHCompactProfileMetric& metric,
+    const CCHMetric& time_metric,
     uint32_t old_u,
-    uint32_t old_v)
+    uint32_t old_v,
+    const CCHEngineContext* ctx = nullptr)
 {
-    if (old_u >= topo.num_nodes || old_v >= topo.num_nodes || old_u == old_v) return W_INF;
+    if (lookupEdgeWeightDS(topo, time_metric, old_u, old_v, ctx) >= W_INF) return W_INF;
     uint32_t ru = topo.rank[old_u];
     uint32_t rv = topo.rank[old_v];
     if (ru < rv) {
@@ -1048,14 +1065,14 @@ static ProfStopCands buildProfCands(
     ProfStopCands out;
     if (!s.valid) return out;
     uint32_t u = s.edge_u, v = s.edge_v;
-    uint32_t cw_fwd = lookupCompactEdgeWeightDS(topo, cost_metric, u, v);
-    uint32_t cw_rev = lookupCompactEdgeWeightDS(topo, cost_metric, v, u);
-    uint32_t tw_fwd = lookupEdgeWeightDS(topo, time_metric, u, v);
-    uint32_t tw_rev = lookupEdgeWeightDS(topo, time_metric, v, u);
+    uint32_t cw_fwd = lookupCompactEdgeWeightDS(topo, cost_metric, time_metric, u, v, &ctx);
+    uint32_t cw_rev = lookupCompactEdgeWeightDS(topo, cost_metric, time_metric, v, u, &ctx);
+    uint32_t tw_fwd = lookupEdgeWeightDS(topo, time_metric, u, v, &ctx);
+    uint32_t tw_rev = lookupEdgeWeightDS(topo, time_metric, v, u, &ctx);
 
     auto dmFn = [&](uint32_t nid) -> uint32_t {
-        if (nid >= ctx.lat.size()) return 0u;
-        double d_m = haversine(s.proj_lat, s.proj_lon, ctx.lat[nid], ctx.lon[nid]);
+        if (nid >= ctx.numCoords()) return 0u;
+        double d_m = haversine(s.proj_lat, s.proj_lon, ctx.nodeLat(nid), ctx.nodeLon(nid));
         return static_cast<uint32_t>(std::llround(std::max(0.0, d_m) * 10.0));
     };
 
@@ -1277,7 +1294,9 @@ static void buildProfileTracesForSnaps(
     const uint32_t N = topo.num_nodes;
     uint32_t hw = std::thread::hardware_concurrency();
     if (hw == 0) hw = 4;
-    uint32_t max_workers = std::min<uint32_t>(hw, 8u);
+    uint32_t max_workers = (N > 1000000u)
+        ? ((cost_metric.aux_cache.size() == 0) ? 1u : 2u)
+        : std::min<uint32_t>(hw, 8u);
     uint32_t workers = std::max<uint32_t>(1u, std::min<uint32_t>(num_threads > 0 ? num_threads : 4u, max_workers));
     workers = std::min<uint32_t>(workers, static_cast<uint32_t>(K));
 
@@ -1432,6 +1451,9 @@ static void buildProfileTracesForSnaps(
             }
         }
     }
+    std::vector<std::unordered_map<uint64_t, AuxArcVal>>().swap(worker_aux);
+    std::vector<std::vector<uint64_t>>().swap(worker_missed_preds);
+    trimMatrixHeap();
 }
 
 static CCHMatrixBlock intersectProfileTracesBlock(
@@ -1516,8 +1538,8 @@ static CCHMatrixBlock intersectProfileTracesBlock(
         const auto& ss = src_snaps[i];
         auto it_same = edge_to_dsts.find((static_cast<uint64_t>(ss.edge_u) << 32) | static_cast<uint64_t>(ss.edge_v));
         if (it_same != edge_to_dsts.end()) {
-            uint32_t cw_fwd = lookupCompactEdgeWeightDS(topo, cost_metric, ss.edge_u, ss.edge_v);
-            uint32_t cw_rev = lookupCompactEdgeWeightDS(topo, cost_metric, ss.edge_v, ss.edge_u);
+            uint32_t cw_fwd = lookupCompactEdgeWeightDS(topo, cost_metric, time_metric, ss.edge_u, ss.edge_v);
+            uint32_t cw_rev = lookupCompactEdgeWeightDS(topo, cost_metric, time_metric, ss.edge_v, ss.edge_u);
             uint32_t tw_fwd = lookupEdgeWeightDS(topo, time_metric, ss.edge_u, ss.edge_v);
             uint32_t tw_rev = lookupEdgeWeightDS(topo, time_metric, ss.edge_v, ss.edge_u);
             for (size_t j : it_same->second) {
@@ -1586,7 +1608,7 @@ CCHMatrixResult computeCCHMatrixForProfile(
     res.n = stops.size();
 
     auto snap = (use_base_metric && ctx.base_snapshot) ? ctx.base_snapshot : ctx.store.acquire();
-    if (!ctx.topo || !snap || !snap->metric || ctx.lat.size() < ctx.topo->num_nodes || ctx.lon.size() < ctx.topo->num_nodes) {
+    if (!ctx.topo || !snap || !snap->metric || !ctx.hasCoordsFor(ctx.topo->num_nodes)) {
         res.valid = false;
         return res;
     }
@@ -1615,6 +1637,9 @@ CCHMatrixResult computeCCHMatrixForProfile(
     CCHMatrixBlock blk = intersectProfileTracesBlock(
         topo, *cost_metric, time_metric, snap->version, res.stops, res.stops, fwd_ptrs, bwd_ptrs);
 
+    cost_metric.reset();
+    trimMatrixHeap();
+
     res.valid = true;
     res.recomputed_full = true;
     res.profile_cache_hit = cache_hit;
@@ -1642,7 +1667,7 @@ CCHMatrixResult expandCCHMatrixForProfile(
     CCHMatrixResult res;
 
     auto snap = (use_base_metric && ctx.base_snapshot) ? ctx.base_snapshot : ctx.store.acquire();
-    if (!ctx.topo || !snap || !snap->metric || ctx.lat.size() < ctx.topo->num_nodes || ctx.lon.size() < ctx.topo->num_nodes) {
+    if (!ctx.topo || !snap || !snap->metric || !ctx.hasCoordsFor(ctx.topo->num_nodes)) {
         res.valid = false;
         return res;
     }
@@ -1810,7 +1835,7 @@ CCHMatrixResult expandCCHMatrix(
     CCHMatrixResult res;
 
     auto snap = (use_base_metric && ctx.base_snapshot) ? ctx.base_snapshot : ctx.store.acquire();
-    if (!ctx.topo || !snap || !snap->metric || ctx.lat.size() < ctx.topo->num_nodes || ctx.lon.size() < ctx.topo->num_nodes) {
+    if (!ctx.topo || !snap || !snap->metric || !ctx.hasCoordsFor(ctx.topo->num_nodes)) {
         res.valid = false;
         return res;
     }

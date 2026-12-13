@@ -1,7 +1,9 @@
 #pragma once
 #include "graph.h"
+#include "mmap_util.h"
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -30,9 +32,12 @@ inline uint32_t childStart (const STRNode& n) { return n.child_start; }
 inline uint32_t childEnd   (const STRNode& n) { return n.child_end & ~LEAF_FLAG; }
 
 struct SnapTree {
-    std::vector<STRNode> nodes;          // flat array, nodes[0] = root
-    uint32_t             num_graph_nodes = 0;
-    uint32_t             num_graph_edges = 0;
+    VecOrSpan<STRNode>          nodes;          // flat array, nodes[0] = root (RAM hoặc mmap zero-copy)
+    uint32_t                    num_graph_nodes = 0;
+    uint32_t                    num_graph_edges = 0;
+    std::shared_ptr<MappedFile> mapped_file;
+
+    bool isMapped() const noexcept { return nodes.isMapped(); }
 };
 
 // Kết quả snap: điểm chiếu P trên cạnh (edge_u → edge_v)
@@ -76,6 +81,18 @@ SnapResult snapNearestCoords(const SnapTree& tree,
 SnapResult snapNearestCoordsFiltered(const SnapTree& tree,
                                      const std::vector<double>& lat,
                                      const std::vector<double>& lon,
+                                     double query_lat, double query_lon,
+                                     const std::function<bool(uint32_t, uint32_t)>& edge_filter);
+
+// Snap trực tiếp trên mảng tọa độ gộp LatLonPair (dùng cho cch_topo.bin v2 mmap, 16 bytes/đỉnh)
+SnapResult snapNearestLatLon(const SnapTree& tree,
+                             const LatLonPair* coords,
+                             uint32_t num_nodes,
+                             double query_lat, double query_lon);
+
+SnapResult snapNearestLatLonFiltered(const SnapTree& tree,
+                                     const LatLonPair* coords,
+                                     uint32_t num_nodes,
                                      double query_lat, double query_lon,
                                      const std::function<bool(uint32_t, uint32_t)>& edge_filter);
 

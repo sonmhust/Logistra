@@ -38,6 +38,7 @@ endif()
 
 pybind11_add_module(routing_engine
     src/python/python_bindings.cpp
+    src/mmap_util.cpp
     src/geocoding_db.cpp
     src/graph.cpp
     src/serializer.cpp
@@ -77,6 +78,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_cch_matrix.cpp")
     find_package(Threads REQUIRED)
     add_executable(test_cch_matrix
         tests/cpp/test_cch_matrix.cpp
+        src/mmap_util.cpp
         src/routing/cch_matrix.cpp
         src/routing/cch_endpoints.cpp
         src/routing/cch_backend.cpp
@@ -84,6 +86,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_cch_matrix.cpp")
         src/routing/cch_topology.cpp
         src/routing/cch_order.cpp
         src/routing/cch_serializer.cpp
+        src/routing/weather_grid.cpp
         src/snap_tree.cpp
         src/graph.cpp
         src/serializer.cpp
@@ -108,6 +111,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_phase7_arc_class.cpp")
     find_package(Threads REQUIRED)
     add_executable(test_phase7_arc_class
         tests/cpp/test_phase7_arc_class.cpp
+        src/mmap_util.cpp
         src/routing/cch_endpoints.cpp
         src/routing/cch_backend.cpp
         src/routing/cch_customizer.cpp
@@ -121,12 +125,14 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_phase7_arc_class.cpp")
     )
     target_include_directories(test_phase7_arc_class PRIVATE include)
     target_link_libraries(test_phase7_arc_class PRIVATE Threads::Threads)
+    target_compile_options(test_phase7_arc_class PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG> $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
 endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_phase7_generalized_cost.cpp")
     find_package(Threads REQUIRED)
     add_executable(test_phase7_generalized_cost
         tests/cpp/test_phase7_generalized_cost.cpp
+        src/mmap_util.cpp
         src/routing/cch_endpoints.cpp
         src/routing/cch_backend.cpp
         src/routing/cch_customizer.cpp
@@ -144,4 +150,86 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_phase7_generalized_cost.cp
     )
     target_include_directories(test_phase7_generalized_cost PRIVATE include)
     target_link_libraries(test_phase7_generalized_cost PRIVATE Threads::Threads)
+endif()
+
+# 9. Phase 7.5: Unit Tests cho MappedFile, cch_topo.bin v2 Layout & RCU Eviction + CLI Repack
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_mmap_and_layout.cpp")
+    find_package(Threads REQUIRED)
+    add_executable(test_mmap_and_layout
+        tests/cpp/test_mmap_and_layout.cpp
+        src/mmap_util.cpp
+        src/routing/cch_endpoints.cpp
+        src/routing/cch_backend.cpp
+        src/routing/cch_customizer.cpp
+        src/routing/cch_topology.cpp
+        src/routing/cch_order.cpp
+        src/routing/cch_serializer.cpp
+        src/routing/cch_matrix.cpp
+        src/routing/cch_batch.cpp
+        src/routing/polyline.cpp
+        src/routing/weather_grid.cpp
+        src/snap_tree.cpp
+        src/graph.cpp
+    )
+    target_include_directories(test_mmap_and_layout PRIVATE include)
+    target_link_libraries(test_mmap_and_layout PRIVATE Threads::Threads)
+    target_compile_options(test_mmap_and_layout PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG> $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_shared_metric_mmap.cpp")
+    find_package(Threads REQUIRED)
+    add_executable(test_shared_metric_mmap
+        tests/cpp/test_shared_metric_mmap.cpp
+        src/mmap_util.cpp
+        src/routing/cch_endpoints.cpp
+        src/routing/cch_backend.cpp
+        src/routing/cch_customizer.cpp
+        src/routing/cch_topology.cpp
+        src/routing/cch_order.cpp
+        src/routing/cch_serializer.cpp
+        src/routing/cch_matrix.cpp
+        src/routing/cch_batch.cpp
+        src/routing/polyline.cpp
+        src/routing/weather_grid.cpp
+        src/snap_tree.cpp
+        src/graph.cpp
+    )
+    target_include_directories(test_shared_metric_mmap PRIVATE include)
+    target_link_libraries(test_shared_metric_mmap PRIVATE Threads::Threads)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_scc_and_extreme.cpp")
+    find_package(Threads REQUIRED)
+    add_executable(test_scc_and_extreme
+        tests/cpp/test_scc_and_extreme.cpp
+        src/mmap_util.cpp
+        src/routing/cch_endpoints.cpp
+        src/routing/cch_backend.cpp
+        src/routing/cch_customizer.cpp
+        src/routing/cch_topology.cpp
+        src/routing/cch_order.cpp
+        src/routing/cch_serializer.cpp
+        src/routing/cch_matrix.cpp
+        src/routing/cch_batch.cpp
+        src/routing/metric_manager.cpp
+        src/routing/polyline.cpp
+        src/routing/weather_grid.cpp
+        src/snap_tree.cpp
+        src/graph.cpp
+    )
+    target_include_directories(test_scc_and_extreme PRIVATE include)
+    target_link_libraries(test_scc_and_extreme PRIVATE Threads::Threads)
+    target_compile_options(test_scc_and_extreme PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG> $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/repack_cch_topo_v2.cpp")
+    add_executable(repack_cch_topo_v2
+        tools/repack_cch_topo_v2.cpp
+        src/mmap_util.cpp
+        src/routing/cch_topology.cpp
+        src/routing/cch_customizer.cpp
+        src/routing/cch_serializer.cpp
+        src/graph.cpp
+    )
+    target_include_directories(repack_cch_topo_v2 PRIVATE include)
 endif()

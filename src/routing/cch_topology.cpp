@@ -137,9 +137,11 @@ CCHTopology buildCCHTopology(
     std::vector<uint32_t> marker(num_nodes, 0);
     uint32_t mark_gen = 0;
 
-    topo.up_offsets.assign(num_nodes + 1, 0);
-    topo.up_head.reserve(undirected_edges.size() * 2);
-    topo.up_tail.reserve(undirected_edges.size() * 2);
+    std::vector<uint32_t> up_offsets_vec(num_nodes + 1, 0);
+    std::vector<uint32_t> up_head_vec;
+    std::vector<uint32_t> up_tail_vec;
+    up_head_vec.reserve(undirected_edges.size() * 2);
+    up_tail_vec.reserve(undirected_edges.size() * 2);
 
     std::vector<uint32_t> super_neighbors;
     std::vector<uint32_t> up_neighbors;
@@ -179,7 +181,7 @@ CCHTopology buildCCHTopology(
 
     // 2. Co lần lượt x = 0 .. num_nodes - 1 (Section 5.1 & 5.2)
     for (uint32_t x = 0; x < num_nodes; ++x) {
-        topo.up_offsets[x] = static_cast<uint32_t>(topo.up_head.size());
+        up_offsets_vec[x] = static_cast<uint32_t>(up_head_vec.size());
 
         // Chuyển x thành super vertex trước, sau đó kiểm tra láng giềng super vertex
         is_super[x] = 1;
@@ -208,70 +210,71 @@ CCHTopology buildCCHTopology(
         std::sort(up_neighbors.begin(), up_neighbors.end());
 
         for (uint32_t y : up_neighbors) {
-            topo.up_tail.push_back(x);
-            topo.up_head.push_back(y);
+            up_tail_vec.push_back(x);
+            up_head_vec.push_back(y);
         }
     }
-    topo.num_arcs = static_cast<uint32_t>(topo.up_head.size());
-    topo.up_offsets[num_nodes] = topo.num_arcs;
+    topo.num_arcs = static_cast<uint32_t>(up_head_vec.size());
+    up_offsets_vec[num_nodes] = topo.num_arcs;
 
     // 3. Xây Elimination Tree (parent[x] = láng giềng hướng lên rank nhỏ nhất)
-    topo.parent.assign(num_nodes, CCH_NO_NODE);
+    std::vector<uint32_t> parent_vec(num_nodes, CCH_NO_NODE);
     for (uint32_t x = 0; x < num_nodes; ++x) {
-        if (topo.up_offsets[x] < topo.up_offsets[x + 1]) {
-            topo.parent[x] = topo.up_head[topo.up_offsets[x]];
+        if (up_offsets_vec[x] < up_offsets_vec[x + 1]) {
+            parent_vec[x] = up_head_vec[up_offsets_vec[x]];
         }
     }
 
     // 4. Xây mảng kề hướng xuống N_d(y) (sắp tăng dần theo tail z < y)
-    topo.down_offsets.assign(num_nodes + 1, 0);
+    std::vector<uint32_t> down_offsets_vec(num_nodes + 1, 0);
     for (uint32_t a = 0; a < topo.num_arcs; ++a) {
-        topo.down_offsets[topo.up_head[a] + 1]++;
+        down_offsets_vec[up_head_vec[a] + 1]++;
     }
     for (uint32_t i = 1; i <= num_nodes; ++i) {
-        topo.down_offsets[i] += topo.down_offsets[i - 1];
+        down_offsets_vec[i] += down_offsets_vec[i - 1];
     }
-    topo.down_entries.resize(topo.num_arcs);
-    std::vector<uint32_t> dcur = topo.down_offsets;
+    std::vector<DownEntry> down_entries_vec(topo.num_arcs);
+    std::vector<uint32_t> dcur = down_offsets_vec;
     for (uint32_t a = 0; a < topo.num_arcs; ++a) {
         // Vì a duyệt theo x tăng dần, down_entries[y] tự động tăng dần theo tail x!
-        topo.down_entries[dcur[topo.up_head[a]]++] = {topo.up_tail[a], a};
+        down_entries_vec[dcur[up_head_vec[a]]++] = {up_tail_vec[a], a};
     }
 
     // 5. Tính DAG level l(x) theo thứ tự topo x = 0 .. num_nodes - 1 (Section 2 & 6)
-    topo.level.assign(num_nodes, 0);
+    std::vector<uint32_t> level_vec(num_nodes, 0);
     topo.max_level = 0;
     for (uint32_t y = 0; y < num_nodes; ++y) {
         uint32_t lv = 0;
-        for (uint32_t d = topo.down_offsets[y]; d < topo.down_offsets[y + 1]; ++d) {
-            uint32_t z = topo.down_entries[d].tail;
-            if (topo.level[z] + 1 > lv) {
-                lv = topo.level[z] + 1;
+        for (uint32_t d = down_offsets_vec[y]; d < down_offsets_vec[y + 1]; ++d) {
+            uint32_t z = down_entries_vec[d].tail;
+            if (level_vec[z] + 1 > lv) {
+                lv = level_vec[z] + 1;
             }
         }
-        topo.level[y] = lv;
+        level_vec[y] = lv;
         if (lv > topo.max_level) topo.max_level = lv;
     }
 
     // 6. Cơ chế Hybrid Lower-Triangle Storage (Section 6: precompute khi level[x] < level_threshold)
-    topo.pre_tri_offsets.assign(topo.num_arcs + 1, 0);
+    std::vector<uint32_t> pre_tri_offsets_vec(topo.num_arcs + 1, 0);
+    std::vector<LowerTriangle> pre_triangles_vec;
     if (level_threshold > 0) {
         for (uint32_t a = 0; a < topo.num_arcs; ++a) {
-            topo.pre_tri_offsets[a] = static_cast<uint32_t>(topo.pre_triangles.size());
-            uint32_t x = topo.up_tail[a];
-            if (topo.level[x] >= level_threshold) continue;
+            pre_tri_offsets_vec[a] = static_cast<uint32_t>(pre_triangles_vec.size());
+            uint32_t x = up_tail_vec[a];
+            if (level_vec[x] >= level_threshold) continue;
 
-            uint32_t y = topo.up_head[a];
-            uint32_t ix = topo.down_offsets[x], ex = topo.down_offsets[x + 1];
-            uint32_t iy = topo.down_offsets[y], ey = topo.down_offsets[y + 1];
+            uint32_t y = up_head_vec[a];
+            uint32_t ix = down_offsets_vec[x], ex = down_offsets_vec[x + 1];
+            uint32_t iy = down_offsets_vec[y], ey = down_offsets_vec[y + 1];
 
             while (ix < ex && iy < ey) {
-                uint32_t zx = topo.down_entries[ix].tail;
-                uint32_t zy = topo.down_entries[iy].tail;
+                uint32_t zx = down_entries_vec[ix].tail;
+                uint32_t zy = down_entries_vec[iy].tail;
                 if (zx == zy) {
-                    topo.pre_triangles.push_back({
-                        topo.down_entries[ix].arc_id,
-                        topo.down_entries[iy].arc_id
+                    pre_triangles_vec.push_back({
+                        down_entries_vec[ix].arc_id,
+                        down_entries_vec[iy].arc_id
                     });
                     ++ix;
                     ++iy;
@@ -283,7 +286,17 @@ CCHTopology buildCCHTopology(
             }
         }
     }
-    topo.pre_tri_offsets[topo.num_arcs] = static_cast<uint32_t>(topo.pre_triangles.size());
+    pre_tri_offsets_vec[topo.num_arcs] = static_cast<uint32_t>(pre_triangles_vec.size());
+
+    topo.up_offsets      = std::move(up_offsets_vec);
+    topo.up_head         = std::move(up_head_vec);
+    topo.up_tail         = std::move(up_tail_vec);
+    topo.parent          = std::move(parent_vec);
+    topo.down_offsets    = std::move(down_offsets_vec);
+    topo.down_entries    = std::move(down_entries_vec);
+    topo.level           = std::move(level_vec);
+    topo.pre_tri_offsets = std::move(pre_tri_offsets_vec);
+    topo.pre_triangles   = std::move(pre_triangles_vec);
 
     return topo;
 }

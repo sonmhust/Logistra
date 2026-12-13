@@ -26,51 +26,14 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// Đọc phần khung cốt lõi của cch_topo.bin (bỏ qua down_entries & pre_triangles ~1.2GB)
-// để gắn loại đường cực nhẹ RAM (< 2 GB) khi đã có sẵn cch_topo.bin & cch_metric.bin.
+// Đọc phần khung cốt lõi của cch_topo.bin (hỗ trợ cả v1 lẫn v2 mmap, không nạp down_entries & pre_triangles lên Heap)
 bool loadCCHTopologySkeleton(
     const std::string& filepath,
     CCHTopology& topo,
     std::vector<double>& lat_r,
     std::vector<double>& lon_r)
 {
-    struct Hdr {
-        char     magic[4];
-        uint32_t version;
-        uint32_t num_nodes;
-        uint32_t num_arcs;
-        uint32_t level_threshold;
-        uint32_t max_level;
-        uint64_t num_pre_triangles;
-    };
-    FILE* f = std::fopen(filepath.c_str(), "rb");
-    if (!f) return false;
-    Hdr hdr{};
-    if (std::fread(&hdr, sizeof(hdr), 1, f) != 1 ||
-        std::memcmp(hdr.magic, "CCHT", 4) != 0 || hdr.version != 1) {
-        std::fclose(f);
-        return false;
-    }
-    topo.num_nodes = hdr.num_nodes;
-    topo.num_arcs  = hdr.num_arcs;
-    topo.level_threshold = hdr.level_threshold;
-    topo.max_level = hdr.max_level;
-    uint32_t n = hdr.num_nodes;
-    uint32_t m = hdr.num_arcs;
-
-    auto rvec = [&](auto& v, size_t cnt) -> bool {
-        v.resize(cnt);
-        return cnt == 0 || std::fread(v.data(), sizeof(v[0]), cnt, f) == cnt;
-    };
-    bool ok = rvec(lat_r, n)
-        && rvec(lon_r, n)
-        && rvec(topo.order, n)
-        && rvec(topo.rank, n)
-        && rvec(topo.up_offsets, n + 1)
-        && rvec(topo.up_tail, m)
-        && rvec(topo.up_head, m);
-    std::fclose(f);
-    return ok;
+    return loadCCHTopology(topo, lat_r, lon_r, filepath);
 }
 
 } // namespace

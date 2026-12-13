@@ -1,5 +1,7 @@
 #include "routing/cch_backend.h"
 #include <algorithm>
+#include <memory>
+#include <mutex>
 #include <vector>
 
 namespace {
@@ -84,8 +86,43 @@ struct CompactBackendETreeMap {
     }
 };
 
-static thread_local CompactBackendETreeMap tl_cch_fwd;
-static thread_local CompactBackendETreeMap tl_cch_bwd;
+struct BackendETreePair {
+    CompactBackendETreeMap fwd;
+    CompactBackendETreeMap bwd;
+};
+
+struct BackendETreePool {
+    std::mutex mtx;
+    std::vector<std::unique_ptr<BackendETreePair>> items;
+
+    std::unique_ptr<BackendETreePair> acquire() {
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            if (!items.empty()) {
+                auto ptr = std::move(items.back());
+                items.pop_back();
+                return ptr;
+            }
+        }
+        return std::make_unique<BackendETreePair>();
+    }
+
+    void release(std::unique_ptr<BackendETreePair> ptr) {
+        if (!ptr) return;
+        std::lock_guard<std::mutex> lk(mtx);
+        if (items.size() < 16) {
+            items.push_back(std::move(ptr));
+        }
+    }
+};
+
+static BackendETreePool g_backend_etree_pool;
+
+struct BackendETreeGuard {
+    std::unique_ptr<BackendETreePair> ptr;
+    BackendETreeGuard() : ptr(g_backend_etree_pool.acquire()) {}
+    ~BackendETreeGuard() { g_backend_etree_pool.release(std::move(ptr)); }
+};
 
 } // namespace
 
@@ -132,6 +169,9 @@ BackendRouteResult CchBackend::queryInternal(uint32_t source, uint32_t target, b
     }
     uint32_t lca = u;
 
+    BackendETreeGuard ws_guard;
+    auto& tl_cch_fwd = ws_guard.ptr->fwd;
+    auto& tl_cch_bwd = ws_guard.ptr->bwd;
     tl_cch_fwd.reset();
     tl_cch_bwd.reset();
     const bool use_pruned = metric.pruned;

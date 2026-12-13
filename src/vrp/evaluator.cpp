@@ -126,6 +126,8 @@ static bool computePropagatedSchedule(
     double cur_weight_kg = 0.0;
     int32_t prev_order_stop_idx = -1;
     double prev_order_dock = 0.0;
+    double total_wait = 0.0;
+    double max_push_cap = std::numeric_limits<double>::infinity();
 
     if (out_arr) out_arr->assign(k, 0.0);
     if (out_dep) out_dep->assign(k, 0.0);
@@ -169,6 +171,10 @@ static bool computePropagatedSchedule(
         double late = std::max(0.0, start_srv - tw_e);
         if (late > cfg.max_late_s + EPS) return false;
 
+        total_wait += wait;
+        double slack_i = std::max(0.0, tw_e - start_srv);
+        max_push_cap = std::min(max_push_cap, total_wait + slack_i);
+
         late_sum += late;
         double dep = start_srv + srv;
         cur_weight_kg += (st.is_pickup ? o.load[0] : -o.load[0]);
@@ -200,24 +206,13 @@ static bool computePropagatedSchedule(
     if (end_time > veh.shift_end_s + cfg.max_late_s + EPS) return false;
     if (dist > veh.max_distance_km * 1000.0 + EPS) return false;
 
-    // ADW: Lùi giờ khởi hành khỏi kho (và giữ trễ = cũ) để giảm tổng thời gian ca thực tế nếu chờ sớm ở đầu tuyến
+    // ADW: Lùi giờ khởi hành khỏi kho (không làm tăng end_time hay late_sum) để triệt tiêu thời gian chờ sớm dọc tuyến,
+    // khớp chính xác với SegDesc.duration trong cả Hard TW lẫn Soft TW ngay cả khi out_wait == nullptr.
     double eff_start = veh.shift_start_s;
-    if (out_wait && out_arr && out_dep && (*out_wait)[0] > EPS) {
-        // Tính slack tối thiểu dọc tuyến trước khi đụng tw_end hoặc shift_end
-        double max_push = (*out_wait)[0];
-        double cum_wait = 0.0;
-        for (size_t i = 0; i < k; ++i) {
-            cum_wait += (*out_wait)[i];
-            const auto& st = stops[i];
-            const auto& o = orders[st.order_idx];
-            double tw_e = st.is_pickup ? o.pickup_tw_end_s : o.delivery_tw_end_s;
-            double start_i = (*out_arr)[i] + (*out_wait)[i];
-            double slack_i = std::max(0.0, tw_e - start_i);
-            max_push = std::min(max_push, cum_wait + slack_i);
-        }
-        max_push = std::min(max_push, std::max(0.0, veh.shift_end_s - end_time));
-        if (max_push > EPS) {
-            eff_start += max_push;
+    double max_push = std::min(total_wait, max_push_cap);
+    if (max_push > EPS) {
+        eff_start += max_push;
+        if (out_wait && out_arr && out_dep) {
             double shift_left = max_push;
             for (size_t i = 0; i < k && shift_left > EPS; ++i) {
                 (*out_arr)[i] += shift_left;
@@ -561,6 +556,7 @@ InsertEvalResult findBestInsertInRoute(
 
     const int32_t n_stops = static_cast<int32_t>(stops.size());
     UnservedReasonCode dominant_fail = UnservedReasonCode::TIME_WINDOW_INFEASIBLE;
+    bool saw_cap_dist_ok_tw_fail = false;
 
     // Duyệt p từ frozen_prefix_len .. n_stops, giữ trạng thái prefix tích lũy để mỗi (p, d) đúng O(1) không lặp lại mid!
     SegDesc p_seg = makeOrderStopSeg(order, true);
@@ -612,6 +608,7 @@ InsertEvalResult findBestInsertInRoute(
                 continue;
             }
             if (full.time_warp > cfg.max_late_s + EPS) {
+                saw_cap_dist_ok_tw_fail = true;
                 continue;
             }
 
@@ -627,6 +624,7 @@ InsertEvalResult findBestInsertInRoute(
                 tmp.push_back(RouteStop{order.order_idx, order.delivery_matrix_idx, false, false, false});
                 for (int32_t i = pos_d; i < n_stops; ++i) tmp.push_back(stops[i]);
                 if (!computePropagatedSchedule(veh, tmp, orders, mat, cfg, new_dur, new_dist, new_late)) {
+                    saw_cap_dist_ok_tw_fail = true;
                     continue;
                 }
             }
@@ -658,7 +656,9 @@ InsertEvalResult findBestInsertInRoute(
     }
 
     if (!best.feasible) {
-        best.fail_reason = dominant_fail;
+        best.fail_reason = saw_cap_dist_ok_tw_fail
+            ? UnservedReasonCode::TIME_WINDOW_INFEASIBLE
+            : dominant_fail;
     }
     return best;
 }
