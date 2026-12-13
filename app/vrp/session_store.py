@@ -142,6 +142,7 @@ class DispatchSession:
     admin_location_multipliers: Dict[str, float] = field(default_factory=dict)
     last_per_vehicle_impact: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     last_changed_vehicles: List[Dict[str, Any]] = field(default_factory=list)
+    cached_vehicle_polylines: Dict[str, List[str]] = field(default_factory=dict)
 
 
 class DispatchSessionManager:

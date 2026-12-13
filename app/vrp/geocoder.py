@@ -108,6 +108,7 @@ class WA5TierGeocoder:
         coverage_data: Optional[dict] = None,
         max_snap_dist_m: float = 5000.0,
         snap_fn: Optional[Callable[[float, float], Tuple[bool, float, float, float, str]]] = None,
+        snap_batch_fn: Optional[Callable[[List[Tuple[float, float]], float], List[Dict[str, Any]]]] = None,
     ):
         self.db_path = db_path
         self.confirmation_store = confirmation_store
@@ -117,6 +118,7 @@ class WA5TierGeocoder:
         self.coverage_data = coverage_data
         self.max_snap_dist_m = max_snap_dist_m
         self.snap_fn = snap_fn
+        self.snap_batch_fn = snap_batch_fn
         self._has_addr_city_zip = False
         if db_path and os.path.isfile(db_path):
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
@@ -152,6 +154,18 @@ class WA5TierGeocoder:
             if not sr.valid or sr.dist_m > self.max_snap_dist_m:
                 return False, lat, lon, (sr.dist_m if sr.valid else -1.0), "SNAP_TOO_FAR"
             return True, float(sr.proj_lat), float(sr.proj_lon), float(sr.dist_m), "ok"
+
+        if self.snap_batch_fn is not None:
+            results = self.snap_batch_fn([(float(lat), float(lon))], float(self.max_snap_dist_m))
+            if not results:
+                raise RuntimeError("snap_batch_fn returned empty response")
+            item = results[0]
+            ok = bool(item.get("valid", False))
+            s_lat = float(item.get("lat", item.get("proj_lat", lat)))
+            s_lon = float(item.get("lon", item.get("proj_lon", lon)))
+            s_dist = float(item.get("dist_m", item.get("snap_dist_m", 0.0 if ok else -1.0)))
+            reason = str(item.get("reason") or ("ok" if ok else "SNAP_FAILED"))
+            return ok, s_lat, s_lon, s_dist, reason
 
         return True, lat, lon, 0.0, "ok"
 
@@ -456,10 +470,260 @@ class WA5TierGeocoder:
             if own_conn:
                 ro_conn.close()
 
-    def resolve_batch(self, locations: Iterable[LocationRow]) -> List[GeocodedLocation]:
+    def _next_batch_candidate(
+        self,
+        loc: LocationRow,
+        parsed: Any,
+        anchor_lat: float,
+        anchor_lon: float,
+        ro_conn: Optional[sqlite3.Connection],
+        min_stage: int,
+    ) -> Tuple[Optional[Tuple[int, float, float, GeocodeTier, GeocodeConfidence, bool, str]], Optional[str]]:
+        """Find the next geocoding tier candidate (stage 2..5) for resolve_batch."""
+        if min_stage <= 2 and self.confirmation_store is not None:
+            conf = self.confirmation_store.lookup(loc.location_id, parsed.canonical_key)
+            if conf is not None:
+                return (
+                    2,
+                    float(conf.lat),
+                    float(conf.lon),
+                    GeocodeTier.DRIVER_CONFIRMED,
+                    GeocodeConfidence.HIGH,
+                    False,
+                    f"confirmed(count={conf.confirm_count},driver={conf.driver_id})",
+                ), None
+
+        if ro_conn is None:
+            return None, "GEOCODER_DB_UNAVAILABLE"
+
+        if min_stage <= 3:
+            t3 = self._tier3_poi_lookup(ro_conn, loc, parsed, anchor_lat, anchor_lon)
+            if t3 is not None:
+                la, lo, detail = t3
+                return (
+                    3,
+                    float(la),
+                    float(lo),
+                    GeocodeTier.EXACT_POI_ADDRESS,
+                    GeocodeConfidence.HIGH,
+                    False,
+                    detail,
+                ), None
+
+        if min_stage <= 4:
+            t4 = self._tier4_interpolate_lookup(ro_conn, parsed, anchor_lat, anchor_lon)
+            if t4 is not None:
+                la, lo, detail = t4
+                return (
+                    4,
+                    float(la),
+                    float(lo),
+                    GeocodeTier.INTERPOLATED_RANGE,
+                    GeocodeConfidence.MEDIUM,
+                    False,
+                    detail,
+                ), None
+
+        if min_stage <= 5:
+            t5 = self._tier5_street_midpoint_lookup(ro_conn, parsed, anchor_lat, anchor_lon)
+            if t5 is not None:
+                la, lo, detail = t5
+                return (
+                    5,
+                    float(la),
+                    float(lo),
+                    GeocodeTier.STREET_MIDPOINT,
+                    GeocodeConfidence.LOW,
+                    True,
+                    detail,
+                ), None
+
+        return None, None
+
+    def _resolve_batch_with_snap_fn(
+        self,
+        locs: List[LocationRow],
+        ro_conn: Optional[sqlite3.Connection],
+        batch_fn: Callable[[List[Tuple[float, float]], float], List[Dict[str, Any]]],
+    ) -> List[GeocodedLocation]:
+        results: List[Optional[GeocodedLocation]] = [None] * len(locs)
+        pending: List[Dict[str, Any]] = []
+        rings = self.coverage_data.get("rings") if self.coverage_data else None
+
+        for idx, loc in enumerate(locs):
+            parsed = parse_us_address(
+                house_number=loc.house_number,
+                street=loc.street,
+                city=loc.city,
+                state=loc.state,
+                zip_code=loc.zip_code,
+            )
+            base = GeocodedLocation(
+                location_id=loc.location_id,
+                name=loc.name,
+                raw_address=parsed.raw_full,
+                normalized_address=parsed.canonical_key,
+                city=loc.city,
+                state=parsed.state_norm.upper(),
+                zip_code=parsed.zip5 or loc.zip_code,
+            )
+            if parsed.zip5 and parsed.street_clean.strip() == parsed.zip5:
+                parsed.street_variants.clear()
+
+            if loc.lat is not None and loc.lon is not None:
+                pending.append({
+                    "idx": idx,
+                    "loc": loc,
+                    "parsed": parsed,
+                    "base": base,
+                    "anchor": (float(loc.lat), float(loc.lon)),
+                    "cand": (
+                        1,
+                        float(loc.lat),
+                        float(loc.lon),
+                        GeocodeTier.EXACT_PROVIDED,
+                        GeocodeConfidence.HIGH,
+                        False,
+                        "xlsx_provided",
+                    ),
+                })
+                continue
+
+            if not parsed.is_wa_state or not parsed.is_wa_zip:
+                base.rejected = True
+                base.reject_reason = "OUT_OF_WASHINGTON_SERVICE_AREA"
+                results[idx] = base
+                continue
+
+            anchor_lat, anchor_lon = self._city_anchor(parsed.city_norm)
+            cand, err_reason = self._next_batch_candidate(loc, parsed, anchor_lat, anchor_lon, ro_conn, min_stage=2)
+            if err_reason is not None:
+                base.rejected = True
+                base.reject_reason = err_reason
+                results[idx] = base
+                continue
+            if cand is None:
+                base.tier = GeocodeTier.REJECTED
+                base.confidence = GeocodeConfidence.NONE
+                base.rejected = True
+                if parsed.zip5 and not parsed.street_variants and not loc.name.strip():
+                    base.reject_reason = "ZIP_CENTROID_REJECTED"
+                else:
+                    base.reject_reason = "ADDRESS_NOT_FOUND_NO_ZIP_FALLBACK"
+                base.source_detail = "rejected_no_zip_fallback"
+                results[idx] = base
+                continue
+
+            pending.append({
+                "idx": idx,
+                "loc": loc,
+                "parsed": parsed,
+                "base": base,
+                "anchor": (anchor_lat, anchor_lon),
+                "cand": cand,
+            })
+
+        while pending:
+            next_pending: List[Dict[str, Any]] = []
+            rpc_items: List[Dict[str, Any]] = []
+            rpc_points: List[Tuple[float, float]] = []
+
+            for item in pending:
+                stage, la, lo, tier, conf, needs_review, detail = item["cand"]
+                if rings and not point_in_coverage(la, lo, rings):
+                    item["snap_outcome"] = (False, la, lo, -1.0, "OUT_OF_COVERAGE_MASK")
+                    next_pending.append(item)
+                else:
+                    rpc_items.append(item)
+                    rpc_points.append((float(la), float(lo)))
+
+            if rpc_points:
+                snap_res = batch_fn(rpc_points, float(self.max_snap_dist_m))
+                if len(snap_res) != len(rpc_points):
+                    raise RuntimeError(
+                        f"snap_batch_fn returned {len(snap_res)} items for {len(rpc_points)} points"
+                    )
+                for item, sr in zip(rpc_items, snap_res):
+                    _, la, lo, _, _, _, _ = item["cand"]
+                    ok = bool(sr.get("valid", False))
+                    s_lat = float(sr.get("lat", sr.get("proj_lat", la)))
+                    s_lon = float(sr.get("lon", sr.get("proj_lon", lo)))
+                    s_dist = float(sr.get("dist_m", sr.get("snap_dist_m", 0.0 if ok else -1.0)))
+                    reason = str(sr.get("reason") or ("ok" if ok else "SNAP_FAILED"))
+                    item["snap_outcome"] = (ok, s_lat, s_lon, s_dist, reason)
+                    next_pending.append(item)
+
+            fallback_pending: List[Dict[str, Any]] = []
+            for item in next_pending:
+                idx = item["idx"]
+                loc = item["loc"]
+                parsed = item["parsed"]
+                base = item["base"]
+                stage, la, lo, tier, conf, needs_review, detail = item["cand"]
+                ok, s_lat, s_lon, s_dist, reason = item["snap_outcome"]
+
+                if ok:
+                    base.resolved_lat = la
+                    base.resolved_lon = lo
+                    base.snapped_lat = s_lat
+                    base.snapped_lon = s_lon
+                    base.snap_dist_m = round(s_dist, 2)
+                    base.tier = tier
+                    base.confidence = conf
+                    base.needs_review = needs_review
+                    base.source_detail = detail
+                    results[idx] = base
+                    continue
+
+                if stage == 1:
+                    base.rejected = True
+                    base.reject_reason = f"PROVIDED_COORDS_{reason}"
+                    base.source_detail = "xlsx_provided_invalid"
+                    results[idx] = base
+                    continue
+
+                anchor_lat, anchor_lon = item["anchor"]
+                nxt_cand, err_reason = self._next_batch_candidate(
+                    loc, parsed, anchor_lat, anchor_lon, ro_conn, min_stage=stage + 1
+                )
+                if err_reason is not None:
+                    base.rejected = True
+                    base.reject_reason = err_reason
+                    results[idx] = base
+                    continue
+                if nxt_cand is None:
+                    base.tier = GeocodeTier.REJECTED
+                    base.confidence = GeocodeConfidence.NONE
+                    base.rejected = True
+                    if parsed.zip5 and not parsed.street_variants and not loc.name.strip():
+                        base.reject_reason = "ZIP_CENTROID_REJECTED"
+                    else:
+                        base.reject_reason = "ADDRESS_NOT_FOUND_NO_ZIP_FALLBACK"
+                    base.source_detail = "rejected_no_zip_fallback"
+                    results[idx] = base
+                    continue
+
+                item["cand"] = nxt_cand
+                fallback_pending.append(item)
+
+            pending = fallback_pending
+
+        return [r for r in results if r is not None]
+
+    def resolve_batch(
+        self,
+        locations: Iterable[LocationRow],
+        snap_batch_fn: Optional[Callable[[List[Tuple[float, float]], float], List[Dict[str, Any]]]] = None,
+    ) -> List[GeocodedLocation]:
+        locs = list(locations)
+        if not locs:
+            return []
+        batch_fn = snap_batch_fn if snap_batch_fn is not None else self.snap_batch_fn
         ro_conn = self._open_ro()
         try:
-            return [self.resolve_location(loc, conn=ro_conn) for loc in locations]
+            if batch_fn is not None:
+                return self._resolve_batch_with_snap_fn(locs, ro_conn, batch_fn)
+            return [self.resolve_location(loc, conn=ro_conn) for loc in locs]
         finally:
             if ro_conn is not None:
                 ro_conn.close()

@@ -123,23 +123,41 @@ def _build_default_weather_provider(mode: Optional[str] = None):
 
 def _ensure_weather_service() -> Phase7WeatherService:
     global weather_service
+    prewarm_on = os.environ.get("PREWARM_FLEET_PROFILES", "1") != "0"
+    hib_env = os.environ.get("PHASE7_HIBERNATE_WHEN_IDLE")
+    if hib_env is not None and hib_env.strip() != "":
+        hib_idle = hib_env.strip().lower() not in ("0", "false", "no")
+    else:
+        # Khi bật PREWARM_FLEET_PROFILES, luồng nền luôn cập nhật sẵn thời tiết lúc rảnh
+        # để giữ 3 bản đồ xe tải khớp metric_version mới nhất, tránh phạt ~30s ở lượt bấm Run đầu tiên.
+        hib_idle = not prewarm_on
     if weather_service is None:
         weather_service = Phase7WeatherService(
             routing_engine_mod=routing_engine,
             cch_ctx=cch_ctx,
             weather_grid=weather_grid,
+            snap_tree=snap,
             session_manager_getter=lambda: vrp_session_manager,
             provider=_build_default_weather_provider(),
             live_log_dir=os.path.join(DATA_DIR, "phase7", "live_log"),
+            hibernate_when_idle=hib_idle,
         )
     else:
+        weather_service.hibernate_when_idle = hib_idle
         weather_service.bind_engine(
             routing_engine_mod=routing_engine,
             cch_ctx=cch_ctx,
             weather_grid=weather_grid,
+            snap_tree=snap,
             session_manager_getter=lambda: vrp_session_manager,
         )
     return weather_service
+
+
+def _sync_lazy_weather_for_coords(coords, *, connect_segments: bool = True, use_base: bool = False) -> None:
+    if use_base or weather_service is None or not weather_service.cch_lazy_dirty:
+        return
+    weather_service.ensure_fresh_for_coords(coords, connect_segments=connect_segments)
 
 
 def _refresh_weather_internal(
@@ -288,10 +306,10 @@ def load_data():
 
         def _bg_prewarm_fleet() -> None:
             try:
-                # Đợi chu kỳ thời tiết đầu tiên hoàn tất (tối đa 16s) để nạp thẳng trên metric_version mới nhất, tránh bị xoá ngay khi v1 -> v2
+                # Đợi chu kỳ thời tiết đầu tiên hoàn tất (tối đa 45s trên ổ mount WSL2 9p) để nạp thẳng trên metric_version mới nhất, tránh bị xoá ngay khi v1 -> v2
                 t_wait0 = _tm.perf_counter()
                 if PHASE7_BG_ENABLED and weather_service is not None:
-                    while (_tm.perf_counter() - t_wait0) < 16.0:
+                    while (_tm.perf_counter() - t_wait0) < 45.0:
                         st_d = weather_service.status_dict()
                         cyc = st_d.get("cycles_total") if "cycles_total" in st_d else st_d.get("cycle_count", 0)
                         if int(cyc or 0) >= 1:
@@ -465,6 +483,13 @@ async def compute_route(
     in_cov_a = point_in_coverage(lat_a, lon_a, rings) if rings else True
     in_cov_b = point_in_coverage(lat_b, lon_b, rings) if rings else True
 
+    if not use_base and weather_service is not None and weather_service.cch_lazy_dirty:
+        await asyncio.to_thread(
+            weather_service.ensure_fresh_for_coords,
+            [(lat_a, lon_a), (lat_b, lon_b)],
+            connect_segments=True,
+        )
+
     if BATCHING_ENABLED and hasattr(routing_engine, "route_batch_cch"):
         if batcher is None:
             batcher = SelfClockingBatcher(_run_cch_batch, max_batch=64, max_queue=1024, deadline_s=2.0)
@@ -571,6 +596,12 @@ async def route_from_coords(req: CoordsRouteRequest, response: Response, format:
     if not cch_ctx or not snap:
         raise HTTPException(status_code=503, detail="CCH Routing engine chưa sẵn sàng")
     use_base = (metric or "current").lower() == "base"
+    if not use_base and weather_service is not None and weather_service.cch_lazy_dirty:
+        await asyncio.to_thread(
+            weather_service.ensure_fresh_for_coords,
+            [(req.lat_a, req.lon_a), (req.lat_b, req.lon_b)],
+            connect_segments=True,
+        )
     sched = WsdotTollSchedule()
     prof = build_cpp_routing_profile(
         routing_engine,
@@ -843,6 +874,18 @@ def compute_route_matrix(req: MatrixRequest, response: Response):
     if not cch_ctx or not snap or not hasattr(routing_engine, "compute_cch_matrix"):
         raise HTTPException(status_code=503, detail="CCH Matrix Engine chưa sẵn sàng.")
     use_base = (req.metric == "base")
+    if req.matrix_id:
+        _sync_lazy_weather_for_coords(
+            [(p.lat, p.lon) for p in req.new_points],
+            connect_segments=False,
+            use_base=use_base,
+        )
+    elif req.points:
+        _sync_lazy_weather_for_coords(
+            [(p.lat, p.lon) for p in req.points],
+            connect_segments=False,
+            use_base=use_base,
+        )
     has_prof_ovr = any([
         req.profile is not None,
         req.weight_kg is not None,
@@ -1186,6 +1229,70 @@ async def import_vehicle_types_from_xlsx(file: UploadFile = File(...)):
     store = _ensure_fleet_store()
     raw = await file.read()
     ok, issues, items = import_vehicle_types_xlsx(store, raw)
+    if (
+        ok
+        and items
+        and cch_ctx is not None
+        and getattr(cch_ctx, "has_arc_restrictions", False)
+        and hasattr(routing_engine, "prewarm_profile_metric")
+        and os.environ.get("PREWARM_FLEET_PROFILES", "1") != "0"
+    ):
+        import threading as _th
+        from app.routing.tolls import (
+            WsdotTollSchedule as _TollSched,
+            anchor_toll_datetime as _anchor_toll_dt,
+            build_cpp_routing_profile as _build_prof,
+            infer_vehicle_defaults as _infer_def,
+            profile_signature_for_vehicle as _prof_sig,
+        )
+
+        def _bg_reprewarm() -> None:
+            try:
+                vehs, _ = store.expand_daily_fleet()
+                if not vehs:
+                    return
+                sched = _TollSched()
+                when_dt = _anchor_toll_dt(25200.0)
+                grouped: dict = {}
+                for oidx, v in enumerate(vehs):
+                    sg = _prof_sig(v, fuel_price_per_l_usd=1.15)
+                    if sg not in grouped:
+                        grouped[sg] = [0, oidx, v]
+                    grouped[sg][0] += 1
+                top3 = sorted(grouped.values(), key=lambda it: it[0], reverse=True)[:3]
+                ranked = [(cnt, v) for cnt, _oidx, v in sorted(top3, key=lambda it: it[1])]
+                for pidx, (cnt, v) in enumerate(ranked):
+                    defs = _infer_def(v.cap_weight_kg, v.features)
+                    h_m = float(v.height_m if v.height_m is not None else defs["height_m"])
+                    l_m = float(v.length_m if v.length_m is not None else defs["length_m"])
+                    emp_kg = float(v.empty_weight_kg if v.empty_weight_kg is not None else defs["empty_weight_kg"])
+                    gr_kg = float(v.max_gross_weight_kg if v.max_gross_weight_kg is not None else (emp_kg + v.cap_weight_kg))
+                    ax = int(v.axles if v.axles is not None else defs["axles"])
+                    ef = float(v.empty_fuel_l_per_km if v.empty_fuel_l_per_km is not None else defs["empty_fuel_l_per_km"])
+                    prof = _build_prof(
+                        routing_engine,
+                        sched,
+                        height_m=h_m,
+                        gross_weight_kg=gr_kg,
+                        length_m=l_m,
+                        axles=ax,
+                        is_hgv=bool(defs["is_hgv"] or gr_kg > 3500.0),
+                        is_hazmat=bool(defs["is_hazmat"] or ("hazmat" in [f.lower() for f in v.features])),
+                        avoid_tolls=not bool(getattr(v, "allow_tolls", True)),
+                        cost_per_hour_usd=float(v.cost_per_hour),
+                        empty_fuel_l_per_km=ef,
+                        fuel_price_per_l_usd=1.15,
+                        wear_cost_per_km_usd=float(defs["wear_cost_per_km_usd"]),
+                        payment_method="good_to_go",
+                        when=when_dt,
+                        profile_id=pidx,
+                    )
+                    prof.active_units_hint = max(1, int(cnt))
+                    routing_engine.prewarm_profile_metric(cch_ctx, prof, MATRIX_THREADS, False)
+            except Exception:
+                pass
+
+        _th.Thread(target=_bg_reprewarm, name="fleet-import-prewarm", daemon=True).start()
     return {
         "ok": ok,
         "count": len(items),

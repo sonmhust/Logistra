@@ -23,6 +23,8 @@ import math
 import os
 import threading
 import time
+import weakref
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from zoneinfo import ZoneInfo
@@ -50,6 +52,92 @@ logger = logging.getLogger("sooslemap.weather.service")
 
 SEATTLE_TZ = ZoneInfo("America/Los_Angeles")
 SIM_REFERENCE_DATE_STR = "2025-11-19"  # Regular Wednesday in Seattle for deterministic simulation waves
+
+_CTX_WEATHER_SERVICES: Dict[int, "weakref.ReferenceType[Phase7WeatherService]"] = {}
+_CTX_WEATHER_LOCK = threading.Lock()
+
+
+def default_customize_threads(cpu_count: Optional[int] = None) -> int:
+    """
+    Choose optimal C++ CCH customization threads for hybrid P/E-core CPUs (e.g. 14C/20T = 6P + 8E -> 12 threads),
+    preventing atomic spin-yield barrier stalls on slower E-cores while scaling down cleanly on smaller machines.
+    """
+    n_cpu = int(cpu_count if cpu_count is not None else (os.cpu_count() or 4))
+    return min(12, max(4, n_cpu // 2 + 2))
+
+
+SPEED_MULT_MIN: float = 0.2
+SPEED_MULT_MAX: float = 1.5
+
+
+def clamp_speed_mult(val: Any, default: float = 1.0) -> float:
+    """Clamp a scalar speed multiplier safely to [0.2, 1.5]; non-finite values fall back to `default`."""
+    try:
+        x = float(val)
+    except (TypeError, ValueError):
+        return float(default)
+    if not math.isfinite(x):
+        return float(default)
+    return max(SPEED_MULT_MIN, min(SPEED_MULT_MAX, x))
+
+
+def sanitize_speed_mult_array(arr: Any, default: float = 1.0) -> np.ndarray:
+    """Clamp every element of a speed multiplier array to [0.2, 1.5], replacing NaN/Inf with `default`."""
+    out = np.asarray(arr, dtype=np.float64).copy()
+    if out.size == 0:
+        return out
+    bad = ~np.isfinite(out)
+    if np.any(bad):
+        out[bad] = float(default)
+    return np.clip(out, SPEED_MULT_MIN, SPEED_MULT_MAX)
+
+
+def get_weather_service_for_ctx(cch_ctx: Any) -> Optional["Phase7WeatherService"]:
+    if cch_ctx is None:
+        return None
+    with _CTX_WEATHER_LOCK:
+        ref = _CTX_WEATHER_SERVICES.get(id(cch_ctx))
+    return ref() if ref is not None else None
+
+
+def _decode_polyline5(encoded: str) -> List[Tuple[float, float]]:
+    pts: List[Tuple[float, float]] = []
+    if not encoded:
+        return pts
+    idx = 0
+    n = len(encoded)
+    lat = 0
+    lon = 0
+    while idx < n:
+        shift = 0
+        result = 0
+        while True:
+            if idx >= n:
+                return pts
+            b = ord(encoded[idx]) - 63
+            idx += 1
+            result |= (b & 0x1F) << shift
+            shift += 5
+            if b < 0x20:
+                break
+        dlat = ~(result >> 1) if (result & 1) else (result >> 1)
+        lat += dlat
+
+        shift = 0
+        result = 0
+        while True:
+            if idx >= n:
+                return pts
+            b = ord(encoded[idx]) - 63
+            idx += 1
+            result |= (b & 0x1F) << shift
+            shift += 5
+            if b < 0x20:
+                break
+        dlon = ~(result >> 1) if (result & 1) else (result >> 1)
+        lon += dlon
+        pts.append((lat * 1e-5, lon * 1e-5))
+    return pts
 
 
 def compute_adaptive_interval_min(
@@ -94,6 +182,7 @@ class Phase7WeatherService:
         routing_engine_mod: Any = None,
         cch_ctx: Any = None,
         weather_grid: Any = None,
+        snap_tree: Any = None,
         session_manager_getter: Optional[Callable[[], Any]] = None,
         provider: Optional[WeatherProvider] = None,
         model: Optional[ResilientAlphaModel] = None,
@@ -103,6 +192,8 @@ class Phase7WeatherService:
         live_log_dir: Optional[str] = None,
         cch_rel_threshold: float = 0.02,
         improve_hysteresis_cycles: int = 2,
+        corridor_halo_cells: Optional[int] = None,
+        hibernate_when_idle: Optional[bool] = None,
         stale_timeout_s: float = 3600.0,
         lattice_interval_s: float = 3600.0,
         min_active_interval_min: float = 15.0,
@@ -110,14 +201,42 @@ class Phase7WeatherService:
         lattice_daily_budget: Optional[int] = None,
         active_daily_budget: Optional[int] = None,
         enable_live_log: Optional[bool] = None,
+        redis_client: Any = None,
+        corridor_cells_getter: Optional[Callable[[], Optional[Iterable[Any]]]] = None,
+        redis_corridor_key: str = "vrp:active_corridor_cells",
+        redis_multipliers_key: str = "weather:latest_multipliers",
+        redis_updates_channel: str = "weather:updates",
+        initial_weather_version: int = 0,
     ):
         self.routing_engine_mod = routing_engine_mod
         self.cch_ctx = cch_ctx
         self.weather_grid = weather_grid
+        self.snap_tree = snap_tree
         self.session_manager_getter = session_manager_getter
+        self.redis_client = redis_client
+        self.corridor_cells_getter = corridor_cells_getter
+        self.redis_corridor_key = str(redis_corridor_key or "vrp:active_corridor_cells")
+        self.redis_multipliers_key = str(redis_multipliers_key or "weather:latest_multipliers")
+        self.redis_updates_channel = str(redis_updates_channel or "weather:updates")
 
         self.cch_rel_threshold = float(cch_rel_threshold)
         self.improve_hysteresis_cycles = max(1, int(improve_hysteresis_cycles))
+        self.corridor_halo_cells = max(
+            0,
+            int(
+                corridor_halo_cells
+                if corridor_halo_cells is not None
+                else os.getenv("PHASE7_CORRIDOR_HALO_CELLS", "2")
+            ),
+        )
+        if hibernate_when_idle is None:
+            self.hibernate_when_idle = os.getenv("PHASE7_HIBERNATE_WHEN_IDLE", "1").strip().lower() not in (
+                "0",
+                "false",
+                "no",
+            )
+        else:
+            self.hibernate_when_idle = bool(hibernate_when_idle)
         self.stale_timeout_s = float(stale_timeout_s)
         self.lattice_interval_s = float(lattice_interval_s)
         self.min_active_interval_min = float(min_active_interval_min)
@@ -131,7 +250,9 @@ class Phase7WeatherService:
         self.active_daily_budget = int(
             active_daily_budget if active_daily_budget is not None else os.getenv("PHASE7_ACTIVE_DAILY_BUDGET", "5000")
         )
-        self.customize_threads = max(1, int(os.getenv("PHASE7_CUSTOMIZE_THREADS", "4")))
+        self.customize_threads = max(
+            1, int(os.getenv("PHASE7_CUSTOMIZE_THREADS", str(default_customize_threads())))
+        )
 
         self.live_log_dir = live_log_dir or os.getenv("PHASE7_LIVE_LOG_DIR", "data/phase7/live_log")
         if enable_live_log is None:
@@ -185,13 +306,33 @@ class Phase7WeatherService:
         self.last_gate_reason: str = "init"
         self.last_effective_mode: str = self.model.mode
 
+        # Phase 7.5 Active-Corridor Gate & Lazy Dirty Sync state
+        n_grid_total = max(1, int(self.grid_rows * self.grid_cols))
+        self.cch_lazy_dirty: bool = False
+        self.dirty_cell_mask: np.ndarray = np.zeros(n_grid_total, dtype=bool)
+        self.active_corridor_mask: np.ndarray = np.zeros(n_grid_total, dtype=bool)
+        self.pending_cand_speed_mult: Optional[np.ndarray] = None
+        self.lazy_sync_count: int = 0
+        self.deferred_customize_count: int = 0
+        self._leg_corridor_cache: "OrderedDict[Tuple[int, int, int, int], Tuple[int, ...]]" = OrderedDict()
+
         # Admin manual override state (`apply-speed-multipliers`)
         self.admin_override_active: bool = False
         self.admin_model_version: Optional[str] = None
 
+        # Split-container Redis publish & corridor sync telemetry
+        self.weather_version: int = max(0, int(initial_weather_version))
+        self.last_published_version: int = 0
+        self.publish_count: int = 0
+        self.last_publish_utc: Optional[datetime] = None
+        self.last_publish_error: Optional[str] = None
+        self.last_corridor_error: Optional[str] = None
+        self.last_corridor_source: str = "none"
+
         self._wa_holidays_cache: Dict[int, Any] = {}
         self._stop_event = threading.Event()
         self._bg_thread: Optional[threading.Thread] = None
+        self._register_ctx_binding(cch_ctx)
 
     def _load_road_metadata(
         self,
@@ -279,20 +420,127 @@ class Phase7WeatherService:
         else:
             self.interpolator = None
 
+    def _register_ctx_binding(self, ctx: Any) -> None:
+        if ctx is not None:
+            with _CTX_WEATHER_LOCK:
+                _CTX_WEATHER_SERVICES[id(ctx)] = weakref.ref(self)
+
     def bind_engine(
         self,
         *,
         routing_engine_mod: Any,
         cch_ctx: Any,
         weather_grid: Any,
+        snap_tree: Any = None,
         session_manager_getter: Optional[Callable[[], Any]] = None,
     ) -> None:
         with self._lock:
             self.routing_engine_mod = routing_engine_mod
             self.cch_ctx = cch_ctx
             self.weather_grid = weather_grid
+            if snap_tree is not None:
+                self.snap_tree = snap_tree
             if session_manager_getter is not None:
                 self.session_manager_getter = session_manager_getter
+            self._register_ctx_binding(cch_ctx)
+
+    def bind_redis(
+        self,
+        *,
+        redis_client: Any = None,
+        corridor_cells_getter: Optional[Callable[[], Optional[Iterable[Any]]]] = None,
+    ) -> None:
+        with self._lock:
+            self.redis_client = redis_client
+            if corridor_cells_getter is not None:
+                self.corridor_cells_getter = corridor_cells_getter
+
+    def _sanitize_corridor_cell_ids(self, raw_ids: Iterable[Any]) -> List[int]:
+        n_total = max(1, int(self.grid_rows * self.grid_cols))
+        valid: Set[int] = set()
+        for item in raw_ids:
+            if isinstance(item, bool) or item is None:
+                continue
+            try:
+                if isinstance(item, float) and not math.isfinite(item):
+                    continue
+                cid = int(item)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if 0 <= cid < n_total:
+                valid.add(cid)
+        return sorted(valid)
+
+    def _read_external_corridor_cells(self) -> Optional[List[int]]:
+        """
+        Safely read active corridor cell IDs from `corridor_cells_getter` or Redis `vrp:active_corridor_cells`.
+        Returns `None` when no external source is configured or when a read/parse failure occurs,
+        or a sanitized sorted list of valid `cell_id`s in `[0, grid_rows * grid_cols)`.
+        """
+        if self.corridor_cells_getter is not None:
+            try:
+                raw = self.corridor_cells_getter()
+            except Exception as exc:
+                self.last_corridor_error = f"getter: {exc}"
+                logger.warning("Failed to read corridor cells from getter: %s", exc)
+                return None
+            self.last_corridor_error = None
+            self.last_corridor_source = "getter"
+            if raw is None:
+                return []
+            if isinstance(raw, dict):
+                raw_ids = raw.get("cell_ids")
+                if not isinstance(raw_ids, (list, tuple, set)):
+                    return []
+                return self._sanitize_corridor_cell_ids(raw_ids)
+            if isinstance(raw, (list, tuple, set, np.ndarray)):
+                return self._sanitize_corridor_cell_ids(raw)
+            return []
+
+        if self.redis_client is None:
+            return None
+
+        try:
+            raw_val = self.redis_client.get(self.redis_corridor_key)
+        except Exception as exc:
+            self.last_corridor_error = f"redis_get: {exc}"
+            logger.warning("Redis read failed for %s: %s", self.redis_corridor_key, exc)
+            return None
+
+        if raw_val is None:
+            self.last_corridor_error = None
+            self.last_corridor_source = "redis_empty"
+            return []
+
+        try:
+            if isinstance(raw_val, (bytes, bytearray)):
+                raw_val = raw_val.decode("utf-8", errors="replace")
+            parsed = json.loads(raw_val) if isinstance(raw_val, str) else raw_val
+        except Exception as exc:
+            self.last_corridor_error = f"redis_json: {exc}"
+            logger.warning("Invalid JSON in Redis key %s: %s", self.redis_corridor_key, exc)
+            return None
+
+        if isinstance(parsed, dict):
+            raw_ids = parsed.get("cell_ids")
+            if raw_ids is None:
+                self.last_corridor_error = "redis_schema: missing cell_ids"
+                logger.warning("Missing 'cell_ids' in Redis key %s", self.redis_corridor_key)
+                return None
+            if not isinstance(raw_ids, (list, tuple, set)):
+                self.last_corridor_error = "redis_schema: cell_ids not a list"
+                logger.warning("Invalid 'cell_ids' type in Redis key %s", self.redis_corridor_key)
+                return None
+        elif isinstance(parsed, (list, tuple)):
+            raw_ids = parsed
+        else:
+            self.last_corridor_error = "redis_schema: unexpected root type"
+            logger.warning("Unexpected JSON root in Redis key %s", self.redis_corridor_key)
+            return None
+
+        self.last_corridor_error = None
+        self.last_corridor_source = "redis"
+        return self._sanitize_corridor_cell_ids(raw_ids)
 
     def _roll_utc_day_locked(self, now_u: datetime) -> None:
         d = now_u.strftime("%Y-%m-%d")
@@ -312,7 +560,25 @@ class Phase7WeatherService:
         each session contributes the bounding box of its active stop/depot cells + 1-cell halo,
         intersected with `road_cells_set`, capped at `max_active_cells` (150) prioritizing
         stop-containing cells and their immediate 1-cell halo first.
+
+        In split-container mode (`session_manager_getter is None` and `redis_client` /
+        `corridor_cells_getter` configured), reads active cells from Redis `vrp:active_corridor_cells`.
         """
+        if sessions is None and self.session_manager_getter is None and (
+            self.corridor_cells_getter is not None or self.redis_client is not None
+        ):
+            ext = self._read_external_corridor_cells()
+            if not ext:
+                return []
+            filtered = [c for c in ext if (not self.road_cells_set or c in self.road_cells_set)]
+            if len(filtered) <= self.max_active_cells:
+                return sorted(filtered)
+            prioritized = sorted(
+                filtered,
+                key=lambda c: -float(self.cell_meta.get(c, {}).get("road_length_m", 0.0)),
+            )
+            return sorted(prioritized[: self.max_active_cells])
+
         if self.weather_grid is None:
             return []
         if sessions is None:
@@ -381,6 +647,355 @@ class Phase7WeatherService:
             )
             ordered.extend(rem_bbox[: self.max_active_cells - len(ordered)])
         return sorted(ordered[: self.max_active_cells])
+
+    def _coord_to_cell_id(self, lat: float, lon: float) -> Optional[int]:
+        la = float(lat)
+        lo = float(lon)
+        if not (math.isfinite(la) and math.isfinite(lo)):
+            return None
+        n_total = self.grid_rows * self.grid_cols
+        if n_total <= 0:
+            return None
+        if self.weather_grid is not None and hasattr(self.weather_grid, "get_cell_id"):
+            cid = int(self.weather_grid.get_cell_id(la, lo))
+            return cid if 0 <= cid < n_total else None
+        if (
+            la < self.grid_min_lat - self.grid_step_deg
+            or la > self.grid_max_lat + self.grid_step_deg
+            or lo < self.grid_min_lon - self.grid_step_deg
+            or lo > self.grid_max_lon + self.grid_step_deg
+        ):
+            return None
+        r = max(0, min(self.grid_rows - 1, int(math.floor((la - self.grid_min_lat) / max(1e-9, self.grid_step_deg)))))
+        c = max(0, min(self.grid_cols - 1, int(math.floor((lo - self.grid_min_lon) / max(1e-9, self.grid_step_deg)))))
+        return r * self.grid_cols + c
+
+    def _mark_segment_on_mask(
+        self,
+        mask: np.ndarray,
+        lat_a: float,
+        lon_a: float,
+        lat_b: float,
+        lon_b: float,
+    ) -> None:
+        ca = self._coord_to_cell_id(lat_a, lon_a)
+        cb = self._coord_to_cell_id(lat_b, lon_b)
+        if ca is not None:
+            mask[ca] = True
+        if cb is not None:
+            mask[cb] = True
+        step = max(1e-4, 0.25 * float(self.grid_step_deg))
+        span = max(abs(float(lat_b) - float(lat_a)), abs(float(lon_b) - float(lon_a)))
+        steps = max(1, min(512, int(math.ceil(span / step))))
+        if steps <= 1:
+            return
+        dlat = (float(lat_b) - float(lat_a)) / steps
+        dlon = (float(lon_b) - float(lon_a)) / steps
+        for k in range(1, steps):
+            cid = self._coord_to_cell_id(float(lat_a) + dlat * k, float(lon_a) + dlon * k)
+            if cid is not None:
+                mask[cid] = True
+
+    def _mark_leg_with_road_or_chord(
+        self,
+        mask: np.ndarray,
+        lat_a: float,
+        lon_a: float,
+        lat_b: float,
+        lon_b: float,
+    ) -> None:
+        ca = self._coord_to_cell_id(lat_a, lon_a)
+        cb = self._coord_to_cell_id(lat_b, lon_b)
+        if ca is not None and cb is not None and self.grid_cols > 0:
+            dr = abs((ca // self.grid_cols) - (cb // self.grid_cols))
+            dc = abs((ca % self.grid_cols) - (cb % self.grid_cols))
+            if (
+                max(dr, dc) > 2
+                and self.routing_engine_mod is not None
+                and self.cch_ctx is not None
+                and self.snap_tree is not None
+                and hasattr(self.routing_engine_mod, "snap_nearest_cch_cached")
+                and hasattr(self.routing_engine_mod, "find_shortest_path_cch_endpoints")
+            ):
+                lkey = (
+                    int(round(float(lat_a) * 10_000)),
+                    int(round(float(lon_a) * 10_000)),
+                    int(round(float(lat_b) * 10_000)),
+                    int(round(float(lon_b) * 10_000)),
+                )
+                cached_cids = self._leg_corridor_cache.get(lkey)
+                if cached_cids is not None:
+                    self._leg_corridor_cache.move_to_end(lkey)
+                    for cid in cached_cids:
+                        if 0 <= cid < len(mask):
+                            mask[cid] = True
+                    return
+                try:
+                    sa = self.routing_engine_mod.snap_nearest_cch_cached(self.snap_tree, self.cch_ctx, float(lat_a), float(lon_a))
+                    sb = self.routing_engine_mod.snap_nearest_cch_cached(self.snap_tree, self.cch_ctx, float(lat_b), float(lon_b))
+                    if getattr(sa, "valid", False) and getattr(sb, "valid", False):
+                        rt = self.routing_engine_mod.find_shortest_path_cch_endpoints(self.cch_ctx, sa, sb, True)
+                        pcoords = getattr(rt, "path_coords", None) if getattr(rt, "valid", False) else None
+                        if pcoords and len(pcoords) >= 2:
+                            tmp = np.zeros(len(mask), dtype=bool)
+                            stride = max(1, len(pcoords) // 256)
+                            prev_pt = pcoords[0]
+                            for idx_p in range(stride, len(pcoords), stride):
+                                cur_pt = pcoords[idx_p]
+                                self._mark_segment_on_mask(tmp, prev_pt[0], prev_pt[1], cur_pt[0], cur_pt[1])
+                                prev_pt = cur_pt
+                            if prev_pt != pcoords[-1]:
+                                self._mark_segment_on_mask(tmp, prev_pt[0], prev_pt[1], pcoords[-1][0], pcoords[-1][1])
+                            cids_tup = tuple(int(x) for x in np.flatnonzero(tmp))
+                            self._leg_corridor_cache[lkey] = cids_tup
+                            while len(self._leg_corridor_cache) > 2048:
+                                self._leg_corridor_cache.popitem(last=False)
+                            mask |= tmp
+                            return
+                except Exception:
+                    pass
+        self._mark_segment_on_mask(mask, lat_a, lon_a, lat_b, lon_b)
+
+    def _dilate_cell_mask(self, core_mask: np.ndarray, halo: int) -> np.ndarray:
+        if halo <= 0 or not np.any(core_mask):
+            return core_mask.copy()
+        rows = self.grid_rows
+        cols = self.grid_cols
+        out = core_mask.copy()
+        idx = np.flatnonzero(core_mask)
+        rs = idx // cols
+        cs = idx % cols
+        for dr in range(-halo, halo + 1):
+            nr = rs + dr
+            valid_r = (nr >= 0) & (nr < rows)
+            if not np.any(valid_r):
+                continue
+            nr_v = nr[valid_r]
+            cs_v = cs[valid_r]
+            for dc in range(-halo, halo + 1):
+                if dr == 0 and dc == 0:
+                    continue
+                nc = cs_v + dc
+                valid_c = (nc >= 0) & (nc < cols)
+                if np.any(valid_c):
+                    out[nr_v[valid_c] * cols + nc[valid_c]] = True
+        return out
+
+    def collect_active_corridor_mask(
+        self,
+        sessions: Optional[Sequence[Any]] = None,
+        *,
+        halo_cells: Optional[int] = None,
+    ) -> np.ndarray:
+        """
+        Build flat `bool[grid_rows * grid_cols]` active-corridor mask across all live dispatch sessions:
+        marks every active depot/stop cell, traces every active vehicle's route geometry (cached Polyline5,
+        explicit `route_coords`, C++ road path, or dense stop-to-stop segment supercover so intermediate transit
+        cells like Tacoma on a Seattle->Olympia leg are always included), and dilates by `halo_cells` (default 2).
+        """
+        n_total = max(1, int(self.grid_rows * self.grid_cols))
+        core_mask = np.zeros(n_total, dtype=bool)
+        if sessions is None and self.session_manager_getter is None and (
+            self.corridor_cells_getter is not None or self.redis_client is not None
+        ):
+            ext = self._read_external_corridor_cells()
+            if ext:
+                core_mask[ext] = True
+            halo = 0 if halo_cells is None else max(0, int(halo_cells))
+            dilated = self._dilate_cell_mask(core_mask, halo)
+            if self.road_cells_set:
+                road_mask = np.zeros(n_total, dtype=bool)
+                valid_rc = [c for c in self.road_cells if 0 <= c < n_total]
+                if valid_rc:
+                    road_mask[valid_rc] = True
+                dilated &= road_mask
+            return dilated
+
+        if sessions is None:
+            if self.session_manager_getter is None:
+                return core_mask
+            sm = self.session_manager_getter()
+            sessions = sm.list_sessions() if (sm is not None and hasattr(sm, "list_sessions")) else []
+        if not sessions:
+            return core_mask
+
+        for sess in sessions:
+            loc_by_id = getattr(sess, "loc_by_id", None) or {}
+            for lid in getattr(sess, "active_loc_ids", []) or []:
+                gl = loc_by_id.get(lid)
+                if gl is None or getattr(gl, "snapped_lat", None) is None or getattr(gl, "snapped_lon", None) is None:
+                    continue
+                cid = self._coord_to_cell_id(float(gl.snapped_lat), float(gl.snapped_lon))
+                if cid is not None:
+                    core_mask[cid] = True
+
+            # 1) Explicit polyline caches on session (`cached_vehicle_polylines` / `route_polylines`)
+            poly_map = getattr(sess, "cached_vehicle_polylines", None) or getattr(sess, "route_polylines", None)
+            traced_vids: Set[str] = set()
+            if isinstance(poly_map, dict):
+                for vid, polys in poly_map.items():
+                    pts_any = False
+                    for poly_str in (polys if isinstance(polys, (list, tuple)) else [polys]):
+                        pts = _decode_polyline5(str(poly_str))
+                        if pts:
+                            pts_any = True
+                            stride = max(1, len(pts) // 256)
+                            prev_p = pts[0]
+                            cid0 = self._coord_to_cell_id(prev_p[0], prev_p[1])
+                            if cid0 is not None:
+                                core_mask[cid0] = True
+                            for k in range(stride, len(pts), stride):
+                                cur_p = pts[k]
+                                self._mark_segment_on_mask(core_mask, prev_p[0], prev_p[1], cur_p[0], cur_p[1])
+                                prev_p = cur_p
+                            if prev_p != pts[-1]:
+                                self._mark_segment_on_mask(core_mask, prev_p[0], prev_p[1], pts[-1][0], pts[-1][1])
+                    if pts_any:
+                        traced_vids.add(str(vid))
+
+            # 2) Explicit coordinate polylines / stop sequences (`route_coords` / `stops_coords`)
+            for rc_seq in getattr(sess, "route_coords", []) or []:
+                if rc_seq and len(rc_seq) >= 2:
+                    for k in range(len(rc_seq) - 1):
+                        self._mark_leg_with_road_or_chord(
+                            core_mask, rc_seq[k][0], rc_seq[k][1], rc_seq[k + 1][0], rc_seq[k + 1][1]
+                        )
+            stops_seq = getattr(sess, "stops_coords", None)
+            if stops_seq:
+                for pt in stops_seq:
+                    cid = self._coord_to_cell_id(pt[0], pt[1])
+                    if cid is not None:
+                        core_mask[cid] = True
+                for k in range(len(stops_seq) - 1):
+                    self._mark_leg_with_road_or_chord(
+                        core_mask, stops_seq[k][0], stops_seq[k][1], stops_seq[k + 1][0], stops_seq[k + 1][1]
+                    )
+
+            # 3) Active vehicle routes (`cpp_routes`: depot -> stops -> depot)
+            vehs = getattr(sess, "vehicles", None) or []
+            orders = getattr(sess, "orders", None) or []
+            depot_loc_by_id = getattr(sess, "depot_loc_by_id", None) or {}
+            for v_idx, r_obj in enumerate(getattr(sess, "cpp_routes", []) or []):
+                r_stops = getattr(r_obj, "stops", None)
+                if not r_stops:
+                    continue
+                vid = str(vehs[v_idx].vehicle_id) if v_idx < len(vehs) else ""
+                if vid and vid in traced_vids:
+                    continue
+                chain: List[Tuple[float, float]] = []
+                dep_gl = None
+                if v_idx < len(vehs):
+                    dep_lid = depot_loc_by_id.get(vehs[v_idx].depot_id)
+                    dep_gl = loc_by_id.get(dep_lid) if dep_lid else None
+                if dep_gl is not None and dep_gl.snapped_lat is not None and dep_gl.snapped_lon is not None:
+                    chain.append((float(dep_gl.snapped_lat), float(dep_gl.snapped_lon)))
+                for st in r_stops:
+                    oidx = int(getattr(st, "order_idx", -1))
+                    if 0 <= oidx < len(orders):
+                        ord_meta = orders[oidx]
+                        lid = ord_meta.pickup_location_id if getattr(st, "is_pickup", False) else ord_meta.delivery_location_id
+                        gl = loc_by_id.get(lid)
+                        if gl is not None and gl.snapped_lat is not None and gl.snapped_lon is not None:
+                            chain.append((float(gl.snapped_lat), float(gl.snapped_lon)))
+                if dep_gl is not None and dep_gl.snapped_lat is not None and dep_gl.snapped_lon is not None:
+                    chain.append((float(dep_gl.snapped_lat), float(dep_gl.snapped_lon)))
+                for k in range(len(chain) - 1):
+                    self._mark_leg_with_road_or_chord(
+                        core_mask, chain[k][0], chain[k][1], chain[k + 1][0], chain[k + 1][1]
+                    )
+
+        halo = self.corridor_halo_cells if halo_cells is None else max(0, int(halo_cells))
+        dilated = self._dilate_cell_mask(core_mask, halo)
+        if self.road_cells_set:
+            road_mask = np.zeros(n_total, dtype=bool)
+            valid_rc = [c for c in self.road_cells if 0 <= c < n_total]
+            if valid_rc:
+                road_mask[valid_rc] = True
+            dilated &= road_mask
+        return dilated
+
+    def ensure_fresh_for_coords(
+        self,
+        coords: Sequence[Tuple[float, float]],
+        *,
+        connect_segments: bool = True,
+        halo_cells: Optional[int] = None,
+        now_utc: Optional[datetime] = None,
+    ) -> bool:
+        """
+        O(1) lazy dirty wakeup guard before answering `/route`, `/route/matrix`, or VRP planning/insertion:
+        if deferred out-of-corridor weather multipliers overlap `coords` (plus segment corridor / bbox & halo),
+        pushes `pending_cand_speed_mult` to C++ CCH once so distant queries never see stale dry weights.
+        """
+        if not self.cch_lazy_dirty or not coords:
+            return False
+
+        with self._lock:
+            if not self.cch_lazy_dirty or self.pending_cand_speed_mult is None:
+                return False
+
+            n_total = max(1, int(self.grid_rows * self.grid_cols))
+            q_core = np.zeros(n_total, dtype=bool)
+            valid_pts: List[Tuple[float, float]] = []
+            cids: List[int] = []
+            for pt in coords:
+                if pt is None or len(pt) < 2:
+                    continue
+                cid = self._coord_to_cell_id(pt[0], pt[1])
+                if cid is not None:
+                    q_core[cid] = True
+                    cids.append(cid)
+                    valid_pts.append((float(pt[0]), float(pt[1])))
+
+            if not cids:
+                return False
+
+            if connect_segments and len(valid_pts) >= 2:
+                if len(valid_pts) <= 16:
+                    for k in range(len(valid_pts) - 1):
+                        self._mark_leg_with_road_or_chord(
+                            q_core,
+                            valid_pts[k][0],
+                            valid_pts[k][1],
+                            valid_pts[k + 1][0],
+                            valid_pts[k + 1][1],
+                        )
+                elif self.grid_cols > 0:
+                    rs = [c // self.grid_cols for c in cids]
+                    cs = [c % self.grid_cols for c in cids]
+                    r0, r1 = max(0, min(rs)), min(self.grid_rows - 1, max(rs))
+                    c0, c1 = max(0, min(cs)), min(self.grid_cols - 1, max(cs))
+                    for rr in range(r0, r1 + 1):
+                        q_core[rr * self.grid_cols + c0 : rr * self.grid_cols + c1 + 1] = True
+            elif len(cids) >= 2 and self.grid_cols > 0:
+                rs = [c // self.grid_cols for c in cids]
+                cs = [c % self.grid_cols for c in cids]
+                r0, r1 = max(0, min(rs)), min(self.grid_rows - 1, max(rs))
+                c0, c1 = max(0, min(cs)), min(self.grid_cols - 1, max(cs))
+                for rr in range(r0, r1 + 1):
+                    q_core[rr * self.grid_cols + c0 : rr * self.grid_cols + c1 + 1] = True
+
+            halo = self.corridor_halo_cells if halo_cells is None else max(0, int(halo_cells))
+            q_mask = self._dilate_cell_mask(q_core, halo)
+            if not bool(np.any(q_mask & self.dirty_cell_mask)):
+                return False
+
+            t_u = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+            cand_sp = self.pending_cand_speed_mult.copy()
+            cch_customized, _ = self._push_multipliers_to_cch(
+                cand_sp,
+                source="phase7-lazy-dirty-sync",
+                now_u=t_u,
+            )
+            if cch_customized:
+                self.last_applied_speed_mult = cand_sp
+                self.cch_lazy_dirty = False
+                self.dirty_cell_mask.fill(False)
+                self.pending_cand_speed_mult = None
+                self.lazy_sync_count += 1
+                self.last_gate_reason = "lazy_dirty_sync"
+                return True
+            return False
 
     def update_active_tracking_and_interval(
         self,
@@ -457,6 +1072,8 @@ class Phase7WeatherService:
         source_tag: str,
         customize_cch: bool = True,
         write_log: bool = True,
+        corridor_mask: Optional[np.ndarray] = None,
+        force_publish: bool = False,
     ) -> Dict[str, Any]:
         self.cycle_count += 1
         self.last_cycle_utc = now_u
@@ -465,43 +1082,89 @@ class Phase7WeatherService:
 
         n_p = len(self.pairs)
         if n_p == 0:
+            redis_pub = False
+            if force_publish:
+                self.weather_version += 1
+                redis_pub = self._publish_multipliers_to_redis_locked(
+                    self.last_applied_speed_mult,
+                    version=self.weather_version,
+                    source=source_tag,
+                    now_u=now_u,
+                )
             return {
                 "ok": True,
                 "mode": self.model.mode,
                 "cch_customized": False,
+                "cch_lazy_dirty": self.cch_lazy_dirty,
                 "gate_reason": "no_pairs",
                 "metric_version": int(self.cch_ctx.metric_version()) if self.cch_ctx else 0,
+                "weather_version": self.weather_version,
+                "redis_published": redis_pub,
             }
 
         pair_df = self._build_pair_dataframe_locked(weather_by_cell, now_u)
         alpha_arr, eff_mode = self.model.predict_frame(pair_df, weather_stale=weather_stale)
-        cand_sp = np.asarray(alpha_to_speed_mult(alpha_arr), dtype=np.float64)
+        alpha_arr = np.asarray(alpha_arr, dtype=np.float64).copy()
+        bad_alpha = ~np.isfinite(alpha_arr)
+        if np.any(bad_alpha):
+            alpha_arr[bad_alpha] = 1.0
+        cand_sp = sanitize_speed_mult_array(alpha_to_speed_mult(alpha_arr))
 
         self.last_alpha = alpha_arr
         self.last_cand_speed_mult = cand_sp
         self.last_ml_speed_mult = cand_sp.copy()
         self.last_effective_mode = eff_mode
 
-        # Tier-2 Gate against `last_applied_speed_mult`
+        if corridor_mask is not None and len(corridor_mask) == len(self.active_corridor_mask):
+            self.active_corridor_mask = corridor_mask.copy()
+
+        # Tier-2 Gate against `last_applied_speed_mult` (with Phase 7.5 Active-Corridor filter when bound)
         applied = self.last_applied_speed_mult
+        deferred_now = False
         if eff_mode == "disabled":
             any_diff = bool(np.any(np.abs(applied - 1.0) > 1e-4))
             should_apply = any_diff
             self.improve_streak = 0
             gate_reason = "kill_switch_restore" if any_diff else "disabled_noop"
             max_rel_diff = float(np.max(np.abs(cand_sp - applied) / np.maximum(applied, 1e-6)))
+            if not any_diff:
+                self.cch_lazy_dirty = False
+                self.dirty_cell_mask.fill(False)
+                self.pending_cand_speed_mult = None
         else:
             rel_drop = (applied - cand_sp) / np.maximum(applied, 1e-6)
             rel_gain = (cand_sp - applied) / np.maximum(applied, 1e-6)
             max_rel_diff = float(np.max(np.maximum(rel_drop, rel_gain)))
-            any_worse = bool(np.any(rel_drop >= self.cch_rel_threshold - 1e-12))
-            any_better = bool(np.any(rel_gain >= self.cch_rel_threshold - 1e-12))
+            worse_pairs = rel_drop >= (self.cch_rel_threshold - 1e-12)
+            better_pairs = rel_gain >= (self.cch_rel_threshold - 1e-12)
 
-            if any_worse:
+            if corridor_mask is not None:
+                valid_cids = (self.pair_cids >= 0) & (self.pair_cids < len(corridor_mask))
+                active_pair_mask = np.zeros(n_p, dtype=bool)
+                active_pair_mask[valid_cids] = corridor_mask[self.pair_cids[valid_cids]]
+                has_active_corridor = bool(np.any(active_pair_mask))
+                if not has_active_corridor and not self.hibernate_when_idle:
+                    # Server đang giữ ấm đội xe sẵn sàng (PREWARM_FLEET_PROFILES=1, chưa có phiên mở):
+                    # cập nhật thời tiết ngay ở luồng nền lúc boot & mỗi khi sang giờ mới để người dùng
+                    # bấm Run lần đầu không bị chặn ~30s bởi Lazy Dirty Sync + warm-refresh 3 hồ sơ xe.
+                    corridor_mask = None
+                    has_active_corridor = True
+                    eval_worse = bool(np.any(worse_pairs))
+                    eval_better = bool(np.any(better_pairs))
+                else:
+                    eval_worse = bool(np.any(worse_pairs & active_pair_mask))
+                    eval_better = bool(np.any(better_pairs & active_pair_mask))
+            else:
+                valid_cids = (self.pair_cids >= 0) & (self.pair_cids < len(self.dirty_cell_mask))
+                has_active_corridor = True
+                eval_worse = bool(np.any(worse_pairs))
+                eval_better = bool(np.any(better_pairs))
+
+            if eval_worse:
                 should_apply = True
                 self.improve_streak = 0
                 gate_reason = "worsened_immediate"
-            elif any_better:
+            elif eval_better:
                 self.improve_streak += 1
                 if self.improve_streak >= self.improve_hysteresis_cycles:
                     should_apply = True
@@ -510,17 +1173,55 @@ class Phase7WeatherService:
                 else:
                     should_apply = False
                     gate_reason = f"improving_hold_{self.improve_streak}_of_{self.improve_hysteresis_cycles}"
+                    if corridor_mask is not None:
+                        outside_changed = (worse_pairs | better_pairs) & (~active_pair_mask)
+                        if bool(np.any(outside_changed)):
+                            self.dirty_cell_mask.fill(False)
+                            self.dirty_cell_mask[self.pair_cids[(worse_pairs | better_pairs) & valid_cids]] = True
+                            self.pending_cand_speed_mult = cand_sp.copy()
+                            self.cch_lazy_dirty = True
             else:
                 self.improve_streak = 0
                 should_apply = False
-                gate_reason = "below_threshold"
+                changed_global = worse_pairs | better_pairs
+                if corridor_mask is not None and bool(np.any(changed_global)):
+                    self.dirty_cell_mask.fill(False)
+                    self.dirty_cell_mask[self.pair_cids[changed_global & valid_cids]] = True
+                    self.pending_cand_speed_mult = cand_sp.copy()
+                    self.cch_lazy_dirty = True
+                    self.deferred_customize_count += 1
+                    deferred_now = True
+                    gate_reason = (
+                        "deferred_outside_corridor"
+                        if has_active_corridor
+                        else "deferred_no_active_sessions"
+                    )
+                else:
+                    if corridor_mask is not None and not bool(np.any(changed_global)):
+                        self.cch_lazy_dirty = False
+                        self.dirty_cell_mask.fill(False)
+                        self.pending_cand_speed_mult = None
+                    gate_reason = "below_threshold"
 
         cch_customized = False
         cust_ms = 0.0
+        redis_published = False
         if should_apply and customize_cch:
             cch_customized, cust_ms = self._push_multipliers_to_cch(cand_sp, source=source_tag, now_u=now_u)
             if cch_customized:
                 self.last_applied_speed_mult = cand_sp.copy()
+                self.cch_lazy_dirty = False
+                self.dirty_cell_mask.fill(False)
+                self.pending_cand_speed_mult = None
+                redis_published = self.last_publish_error is None and self.redis_client is not None and self.last_published_version == self.weather_version
+        elif force_publish:
+            self.weather_version += 1
+            redis_published = self._publish_multipliers_to_redis_locked(
+                self.last_applied_speed_mult,
+                version=self.weather_version,
+                source=f"{source_tag}-sync",
+                now_u=now_u,
+            )
 
         self.last_gate_reason = gate_reason
 
@@ -545,9 +1246,63 @@ class Phase7WeatherService:
             "max_rel_diff": round(max_rel_diff, 5),
             "improve_streak": self.improve_streak,
             "cch_customized": cch_customized,
+            "cch_lazy_dirty": self.cch_lazy_dirty,
+            "dirty_cells": int(np.count_nonzero(self.dirty_cell_mask)),
+            "deferred_customize": deferred_now,
             "customize_ms": round(cust_ms, 2),
             "metric_version": int(self.cch_ctx.metric_version()) if self.cch_ctx else 0,
+            "weather_version": self.weather_version,
+            "redis_published": redis_published,
         }
+
+    def _build_multiplier_pairs_payload(self, speed_mult_arr: np.ndarray) -> List[List[Any]]:
+        if len(self.pairs) == 0:
+            return []
+        sanitized = sanitize_speed_mult_array(speed_mult_arr)
+        return [
+            [int(cid), int(rc), round(float(sp), 4)]
+            for cid, rc, sp in zip(
+                self.pair_cids.tolist(),
+                self.pair_rc_codes.tolist(),
+                sanitized.tolist(),
+            )
+        ]
+
+    def _publish_multipliers_to_redis_locked(
+        self,
+        speed_mult_arr: np.ndarray,
+        *,
+        version: int,
+        source: str,
+        now_u: datetime,
+    ) -> bool:
+        if self.redis_client is None:
+            return False
+        try:
+            pairs_payload = self._build_multiplier_pairs_payload(speed_mult_arr)
+            payload_obj = {
+                "version": int(version),
+                "source": str(source),
+                "timestamp_utc": now_u.astimezone(timezone.utc).isoformat(),
+                "pairs": pairs_payload,
+            }
+            update_obj = {
+                "version": int(version),
+                "source": str(source),
+            }
+            payload_json = json.dumps(payload_obj, separators=(",", ":"))
+            update_json = json.dumps(update_obj, separators=(",", ":"))
+            self.redis_client.set(self.redis_multipliers_key, payload_json)
+            self.redis_client.publish(self.redis_updates_channel, update_json)
+            self.last_published_version = int(version)
+            self.publish_count += 1
+            self.last_publish_utc = now_u
+            self.last_publish_error = None
+            return True
+        except Exception as exc:
+            self.last_publish_error = str(exc)
+            logger.warning("Failed to publish weather multipliers to Redis: %s", exc)
+            return False
 
     def _push_multipliers_to_cch(
         self,
@@ -556,21 +1311,29 @@ class Phase7WeatherService:
         source: str,
         now_u: datetime,
     ) -> Tuple[bool, float]:
+        sanitized = sanitize_speed_mult_array(speed_mult_arr)
         if (
             self.routing_engine_mod is None
             or self.cch_ctx is None
             or self.weather_grid is None
             or not hasattr(self.routing_engine_mod, "apply_weather_grid_overrides")
         ):
+            self.weather_version += 1
             self.cch_apply_count += 1
             self.last_cch_apply_utc = now_u
             self.last_cch_customize_ms = 0.0
+            self._publish_multipliers_to_redis_locked(
+                sanitized,
+                version=self.weather_version,
+                source=source,
+                now_u=now_u,
+            )
             return True, 0.0
 
-        mask = np.abs(speed_mult_arr - 1.0) > 1e-4
+        mask = np.abs(sanitized - 1.0) > 1e-4
         cids_m = self.pair_cids[mask].tolist()
         rcs_m = self.pair_rc_codes[mask].tolist()
-        sps_m = speed_mult_arr[mask].tolist()
+        sps_m = sanitized[mask].tolist()
         ov_dict: Dict[Tuple[int, int], float] = dict(zip(zip(cids_m, rcs_m), sps_m))
 
         with self._cch_lock:
@@ -586,9 +1349,16 @@ class Phase7WeatherService:
             cpp_ms = float(self.cch_ctx.customize_ms()) if hasattr(self.cch_ctx, "customize_ms") else wall_ms
             cust_ms = cpp_ms if cpp_ms > 0.0 else wall_ms
 
+        self.weather_version += 1
         self.cch_apply_count += 1
         self.last_cch_apply_utc = now_u
         self.last_cch_customize_ms = cust_ms
+        self._publish_multipliers_to_redis_locked(
+            sanitized,
+            version=self.weather_version,
+            source=source,
+            now_u=now_u,
+        )
         return True, cust_ms
 
     def run_cycle(
@@ -600,6 +1370,7 @@ class Phase7WeatherService:
         provider_override: Optional[WeatherProvider] = None,
         sessions: Optional[Sequence[Any]] = None,
         customize_cch: bool = True,
+        force_publish: bool = False,
     ) -> Dict[str, Any]:
         """
         Execute one complete server weather cycle:
@@ -715,6 +1486,15 @@ class Phase7WeatherService:
             )
             self.weather_stale = is_stale
 
+            corridor_mask: Optional[np.ndarray] = None
+            if (
+                sessions is not None
+                or self.session_manager_getter is not None
+                or self.corridor_cells_getter is not None
+                or self.redis_client is not None
+            ):
+                corridor_mask = self.collect_active_corridor_mask(sessions=sessions)
+
             eval_res = self._evaluate_and_customize_locked(
                 weather_by_cell=merged,
                 weather_sources=sources,
@@ -723,6 +1503,8 @@ class Phase7WeatherService:
                 source_tag=f"phase7-{self.model.mode}",
                 customize_cch=customize_cch,
                 write_log=True,
+                corridor_mask=corridor_mask,
+                force_publish=force_publish,
             )
             return {
                 **eval_res,
@@ -756,6 +1538,9 @@ class Phase7WeatherService:
         current_time_str: Optional[str] = None,
         customize_cch: bool = True,
         bypass_improve_hysteresis: bool = False,
+        respect_corridor: bool = False,
+        sessions: Optional[Sequence[Any]] = None,
+        force_publish: bool = False,
     ) -> Dict[str, Any]:
         """
         Inject synthetic weather (`clear`, `light`, `minor_shift`, `storm`, `snow_ice`, ...) for `target_cells`
@@ -764,7 +1549,9 @@ class Phase7WeatherService:
         """
         w_name = wave.strip().lower()
         t_u = self._sim_clock_to_utc(current_time_str)
-        chosen = {int(c) for c in target_cells}
+        n_total = max(1, int(self.grid_rows * self.grid_cols))
+        chosen = self._sanitize_corridor_cell_ids(target_cells)
+        chosen_set = set(chosen)
 
         with self._lock:
             def _make_clear_map() -> Dict[int, Dict[str, float]]:
@@ -818,6 +1605,8 @@ class Phase7WeatherService:
                     )
             else:
                 for cid in chosen:
+                    if not (0 <= cid < n_total):
+                        continue
                     cm = self.cell_meta.get(cid)
                     if cm is None and self.weather_grid is not None:
                         b = self.weather_grid.get_cell_bbox(cid)
@@ -826,15 +1615,19 @@ class Phase7WeatherService:
                         self.sim_cell_weather[cid] = build_wave_weather_record(
                             w_name, float(cm["center_lat"]), float(cm["center_lon"]), t_u
                         )
-                self.storm_active = w_name in ("storm", "heavy", "snow_ice")
+                self.storm_active = bool(chosen_set) and w_name in ("storm", "heavy", "snow_ice")
 
-            sources = {cid: ("simulation_target" if cid in chosen else "simulation_bg") for cid in self.sim_cell_weather}
+            sources = {cid: ("simulation_target" if cid in chosen_set else "simulation_bg") for cid in self.sim_cell_weather}
             self.merged_weather = dict(self.sim_cell_weather)
             self.weather_sources = sources
             self.weather_stale = False
 
             if bypass_improve_hysteresis:
                 self.improve_streak = max(self.improve_streak, self.improve_hysteresis_cycles - 1)
+
+            corridor_mask: Optional[np.ndarray] = None
+            if respect_corridor:
+                corridor_mask = self.collect_active_corridor_mask(sessions=sessions)
 
             res = self._evaluate_and_customize_locked(
                 weather_by_cell=self.sim_cell_weather,
@@ -844,8 +1637,10 @@ class Phase7WeatherService:
                 source_tag=f"phase7-sim-{w_name}",
                 customize_cch=customize_cch,
                 write_log=False,
+                corridor_mask=corridor_mask,
+                force_publish=force_publish,
             )
-            return {**res, "wave": w_name, "storm_active": self.storm_active, "target_cells_count": len(chosen)}
+            return {**res, "wave": w_name, "storm_active": self.storm_active, "target_cells_count": len(chosen_set)}
 
     def apply_admin_override(
         self,
@@ -860,19 +1655,21 @@ class Phase7WeatherService:
         restores the ML baseline when reset (`global_multiplier == 1.0` and empty `cell_multipliers`).
         """
         t_u = datetime.now(timezone.utc)
-        g_sp = max(0.2, min(1.5, float(global_multiplier)))
+        g_sp = clamp_speed_mult(global_multiplier, default=1.0)
         is_reset = (not cell_multipliers) and (abs(g_sp - 1.0) <= 1e-4)
         with self._lock:
-            base_ml = self.last_ml_speed_mult.copy()
+            base_ml = sanitize_speed_mult_array(self.last_ml_speed_mult)
             if is_reset:
                 cand_sp = base_ml
             else:
-                cand_sp = np.clip(base_ml * g_sp, 0.2, 1.5)
+                cand_sp = sanitize_speed_mult_array(base_ml * g_sp)
                 if cell_multipliers:
+                    sanitized_cells = {int(k): clamp_speed_mult(v, default=1.0) for k, v in cell_multipliers.items()}
                     for i, cid in enumerate(self.pair_cids):
-                        if int(cid) in cell_multipliers:
-                            c_sp = max(0.2, min(1.5, float(cell_multipliers[int(cid)])))
-                            cand_sp[i] = min(cand_sp[i], max(0.2, min(1.5, base_ml[i] * c_sp)))
+                        c_int = int(cid)
+                        if c_int in sanitized_cells:
+                            c_sp = sanitized_cells[c_int]
+                            cand_sp[i] = min(cand_sp[i], clamp_speed_mult(base_ml[i] * c_sp))
 
             cch_customized, cust_ms = self._push_multipliers_to_cch(
                 cand_sp, source=f"admin-{model_version}", now_u=t_u
@@ -881,6 +1678,9 @@ class Phase7WeatherService:
             self.last_cand_speed_mult = cand_sp.copy()
             self.last_alpha = np.clip(1.0 / np.maximum(cand_sp, 1e-6), 0.5, 5.0)
             self.improve_streak = 0
+            self.cch_lazy_dirty = False
+            self.dirty_cell_mask.fill(False)
+            self.pending_cand_speed_mult = None
             self.admin_override_active = not is_reset
             self.admin_model_version = None if is_reset else model_version
             self.last_gate_reason = "admin_override_reset" if is_reset else "admin_manual_override"
@@ -889,6 +1689,8 @@ class Phase7WeatherService:
                 "cch_customized": cch_customized,
                 "customize_ms": round(cust_ms, 2),
                 "metric_version": int(self.cch_ctx.metric_version()) if self.cch_ctx else 0,
+                "weather_version": self.weather_version,
+                "redis_published": self.redis_client is not None and self.last_publish_error is None and self.last_published_version == self.weather_version,
             }
 
     def _write_live_log_safe(
@@ -1033,11 +1835,28 @@ class Phase7WeatherService:
                 "last_cycle_utc": self.last_cycle_utc.isoformat() if self.last_cycle_utc else None,
                 "weather_stale": self.weather_stale,
                 "last_fetch_error": self.last_fetch_error,
+                "weather_version": self.weather_version,
+                "redis": {
+                    "configured": self.redis_client is not None,
+                    "last_published_version": self.last_published_version,
+                    "publish_count": self.publish_count,
+                    "last_publish_utc": self.last_publish_utc.isoformat() if self.last_publish_utc else None,
+                    "last_publish_error": self.last_publish_error,
+                    "last_corridor_error": self.last_corridor_error,
+                    "last_corridor_source": self.last_corridor_source,
+                },
                 "cch": {
                     "metric_version": int(self.cch_ctx.metric_version()) if self.cch_ctx else 0,
                     "has_arc_classes": bool(getattr(self.cch_ctx, "has_arc_classes", False)) if self.cch_ctx else False,
                     "apply_count": self.cch_apply_count,
                     "cycle_count": self.cycle_count,
+                    "customize_threads": self.customize_threads,
+                    "corridor_halo_cells": self.corridor_halo_cells,
+                    "corridor_cells_active": int(np.count_nonzero(self.active_corridor_mask)),
+                    "lazy_dirty": self.cch_lazy_dirty,
+                    "dirty_cells": int(np.count_nonzero(self.dirty_cell_mask)),
+                    "deferred_customize_count": self.deferred_customize_count,
+                    "lazy_sync_count": self.lazy_sync_count,
                     "last_apply_utc": self.last_cch_apply_utc.isoformat() if self.last_cch_apply_utc else None,
                     "last_customize_ms": round(self.last_cch_customize_ms, 2),
                     "last_gate_reason": self.last_gate_reason,
